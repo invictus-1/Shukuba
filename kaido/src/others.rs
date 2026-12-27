@@ -150,7 +150,11 @@ mod inside {
         let r = (|| { let i: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(f), None::<&windows::Win32::System::Com::IBindCtx>)?; let d: windows::Win32::System::Com::IDataObject = i.BindToHandler(None::<&windows::Win32::System::Com::IBindCtx>, &BHID_DataObject)?; h.Invoke(&d) })(); r.map_or_else(|e: windows::core::Error| e.code().0, |_| 0)
     } }
     /// Fills a menu inside another one: most do it only when somebody opens them.
-    unsafe fn fill(k: u32) -> Vec<Entry> { unsafe { let Some((c, m, at)) = NOW.with(|n| n.borrow().as_ref().and_then(|n| n.more.get(k as usize).map(|m| (n.menu.clone(), m.0, m.1)))) else { return vec![] }; tell(&c, WM_INITMENUPOPUP, WPARAM(m.0 as usize), LPARAM(at as isize)); list(Some(k)) } }
+    unsafe fn fill(k: u32) -> Vec<Entry> { unsafe { let Some((c, m, at)) = NOW.with(|n| n.borrow().as_ref().and_then(|n| n.more.get(k as usize).map(|m| (n.menu.clone(), m.0, m.1)))) else { return vec![] }; tell(&c, WM_INITMENUPOPUP, WPARAM(m.0 as usize), LPARAM(at as isize)); let t = NOW.with(|n| n.borrow().as_ref().map(|n| n.ticket)); settled(m); /* Another file's menu can have come meanwhile. */ if NOW.with(|n| n.borrow().as_ref().map(|n| n.ticket)) == t { list(Some(k)) } else { vec![] } } }
+    /// "Send to" goes on filling itself while messages are taken: until nothing has come for a while, 0.4 seconds at most. Kaidō's window doesn't wait for it.
+    unsafe fn settled(m: HMENU) { unsafe {
+        let began = Instant::now(); let (mut n, mut at) = (GetMenuItemCount(Some(m)), began); while at.elapsed().as_millis() < 60 && began.elapsed().as_millis() < 400 { let mut g = MSG::default(); while PeekMessageW(&mut g, None, 0, 0, PM_REMOVE).as_bool() { if g.message == WM_QUIT { PostQuitMessage(g.wParam.0 as i32); return; } let _ = TranslateMessage(&g); DispatchMessageW(&g); } std::thread::sleep(Duration::from_millis(4)); let now = GetMenuItemCount(Some(m)); if now != n { (n, at) = (now, Instant::now()); } }
+    } }
     unsafe fn list(k: Option<u32>) -> Vec<Entry> { unsafe {
         let Some((c, m)) = NOW.with(|n| n.borrow().as_ref().and_then(|n| Some((n.menu.clone(), match k { None => n.handle, Some(k) => n.more.get(k as usize)?.0 })))) else { return vec![] };
         (0..GetMenuItemCount(Some(m)).clamp(0, 400) as u32).filter_map(|p| {

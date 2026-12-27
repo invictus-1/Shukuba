@@ -46,8 +46,8 @@ fn resources(ico: &[u8]) -> Vec<u8> {
     let (hi, lo) = (v[0] << 16 | v[1], v[2] << 16);
     let fixed: Vec<u8> = [0xfeef_04bd, 0x10000, hi, lo, hi, lo, 0x3f, 0, 0x40004, 1, 0, 0, 0].iter().flat_map(|v: &u32| v.to_le_bytes()).collect();
     let text = |k: &str, s: &str| node(k, 1, s.encode_utf16().chain([0]).flat_map(|c| c.to_le_bytes()).collect(), &[]);
-    // Everything before 1.0.0 is a trial and says so in its properties.
-    let trial = version.starts_with("0."); let (shown, exe) = if trial { ("Kaidō (trial)", "Kaido trial.exe") } else { ("Kaidō", "Kaido.exe") };
+    // Only build.ps1 makes what other people get. Everything else is a trial and says so in its properties.
+    println!("cargo:rerun-if-env-changed=KAIDO_RELEASE"); let trial = env::var_os("KAIDO_RELEASE").is_none(); let (shown, exe) = if trial { ("Kaidō (trial)", "Kaido trial.exe") } else { ("Kaidō", "Kaido.exe") };
     let strings = [text("CompanyName", "invictus-1"), text("FileDescription", shown), text("FileVersion", &version), text("LegalCopyright", "© 2026 invictus-1. GPLv3"), text("OriginalFilename", exe), text("ProductName", shown), text("ProductVersion", &version)];
     let table = node("StringFileInfo", 1, vec![], &[node("040904b0", 1, vec![], &strings)]);
     let lang = node("VarFileInfo", 1, vec![], &[node("Translation", 0, vec![0x09, 0x04, 0xb0, 0x04], &[])]);

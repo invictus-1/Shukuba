@@ -7,7 +7,7 @@ description = "A fast file manager"
 publish = false
 
 [features]
-place = [] # the switch for Explorer's place. Bitdefender stopped trial 5 the moment it was used (25 December 2026), so ordinary builds leave it out
+place = [] # the switch for Explorer's place. build.ps1 has it; a plain build leaves it out
 breaks = ["place"] # only for the tests of the way back: KAIDO_BREAK makes it crash or hang
 
 [dependencies]

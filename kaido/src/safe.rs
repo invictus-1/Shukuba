@@ -1,0 +1,239 @@
+//! Every file and folder is opened as itself, and from then on it is that one thing: what is moved or deleted is what was looked at.
+//! A folder is opened through the folder it is in, never again by its path, so a link that somebody puts there in between leads nowhere.
+use std::{collections::BinaryHeap, ffi::c_void, ptr::{null, null_mut}, sync::{atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering::*}, Arc, Mutex}, thread, time::Duration};
+use windows_sys::{
+    Wdk::{Foundation::OBJECT_ATTRIBUTES, Storage::FileSystem::{NtCreateFile, NtSetInformationFile, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT}},
+    Win32::{Foundation::*, Storage::FileSystem::*, System::IO::IO_STATUS_BLOCK},
+};
+
+/// Why something was left alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why { NotThere, /** Its drive was pulled out. */ NoDrive, Taken, InUse, Denied, OtherDrive, /** Not what it was when it was listed. */ Changed, /** Worked on since it was copied. */ Since, Link, /** The path leads somewhere else. */ Elsewhere, /** Never touched, and what it is. */ Lock(&'static str), NoBin, /** A folder into itself. */ Inside, Stopped, /** Windows can't read it any more: the drive or its lists are damaged there. Never the same as empty or gone. */ Torn(u32), Other(u32) }
+impl Why {
+    pub fn of(code: u32) -> Why { match code {
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_DELETE_PENDING => Why::NotThere, ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS => Why::Taken,
+        ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION | ERROR_USER_MAPPED_FILE => Why::InUse, ERROR_ACCESS_DENIED | ERROR_PRIVILEGE_NOT_HELD => Why::Denied, ERROR_NOT_SAME_DEVICE => Why::OtherDrive,
+        // Not a drive, not ready, no such device, removed, the volume changed, not connected.
+        15 | 21 | 55 | 433 | 1006 | 1167 => Why::NoDrive,
+        // A sum that is wrong, a place on the drive that can't be found or read, the hardware, the drive's kind isn't recognized, the device, a damaged file or folder, a damaged drive.
+        23 | 27 | 30 | 483 | 1005 | 1117 | 1392 | 1393 => Why::Torn(code), c => Why::Other(c) } }
+    pub fn torn(self) -> bool { matches!(self, Why::Torn(_)) }
+    pub fn last() -> Why { Why::of(unsafe { GetLastError() }) }
+    fn nt(s: NTSTATUS) -> Why { Why::of(unsafe { RtlNtStatusToDosError(s) }) }
+    pub fn code(self) -> u32 { match self { Why::Other(c) | Why::Torn(c) => c, Why::NotThere => 2, Why::NoDrive => 433, Why::Denied => 5, Why::InUse => 32, Why::Taken => 183, Why::OtherDrive => 17, _ => 0 } }
+}
+pub type Res<T> = Result<T, Why>;
+
+pub fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+fn long(s: &str) -> Vec<u16> { wide(&format!(r"\\?\{s}")) }
+
+/// Something open. It can be closed before its owner ends.
+pub struct Handle(AtomicIsize);
+impl Handle {
+    pub(crate) fn new(h: HANDLE) -> Handle { Handle(AtomicIsize::new(h as isize)) }
+    pub(crate) fn get(&self) -> HANDLE { self.0.load(Acquire) as HANDLE }
+    pub fn close(&self) { let h = self.0.swap(0, AcqRel); if h != 0 { unsafe { CloseHandle(h as HANDLE); } } }
+}
+impl Drop for Handle { fn drop(&mut self) { self.close(); } }
+
+const SHARE: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+const LOOK: u32 = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+pub const DIR: u32 = FILE_ATTRIBUTE_DIRECTORY;
+/// A reparse point that stands for something elsewhere: a junction, a symbolic link, a mounted drive. Others, such as cloud files, are the thing itself.
+pub fn is_link(attr: u32, tag: u32) -> bool { attr & FILE_ATTRIBUTE_REPARSE_POINT != 0 && tag & 0x2000_0000 != 0 }
+
+/// Attributes, and the kind of reparse point.
+pub fn kind(h: &Handle) -> Res<(u32, u32)> { unsafe { let mut i: FILE_ATTRIBUTE_TAG_INFO = std::mem::zeroed(); if GetFileInformationByHandleEx(h.get(), FileAttributeTagInfo, &mut i as *mut _ as *mut c_void, 8) == 0 { return Err(Why::last()); } Ok((i.FileAttributes, i.ReparseTag)) } }
+/// Where it really is, such as C:\Users\Aya\Desktop.
+pub fn real(h: &Handle) -> Res<String> { unsafe {
+    let mut b = vec![0u16; 32768];
+    let n = GetFinalPathNameByHandleW(h.get(), b.as_mut_ptr(), b.len() as u32, 0) as usize;
+    if n == 0 || n >= b.len() { return Err(Why::last()); }
+    let s = String::from_utf16(&b[..n]).map_err(|_| Why::Other(123))?;
+    Ok(s.strip_prefix(r"\\?\").unwrap_or(&s).to_string())
+} }
+/// Opens a folder by its path, wherever that leads. Only for looking around.
+pub fn follow(path: &str) -> Res<Handle> { open(path, 0) }
+/// Whether this drive is NTFS and on this PC, so that its table can be read.
+pub fn has_table(c: char) -> bool { unsafe { let p = wide(&format!("{c}:\\")); if !matches!(GetDriveTypeW(p.as_ptr()), 2 | 3) { return false; } let mut n = [0u16; 32]; GetVolumeInformationW(p.as_ptr(), null_mut(), 0, null_mut(), null_mut(), null_mut(), n.as_mut_ptr(), 32) != 0 && String::from_utf16_lossy(&n).trim_end_matches('\0') == "NTFS" } }
+/// When something was made and changed, and what else is noted about it. A link isn't followed.
+pub struct Facts { pub size: u64, pub made: i64, pub changed: i64, pub attr: u32, pub link: bool }
+pub fn facts(path: &str) -> Option<Facts> { unsafe { let mut d: WIN32_FILE_ATTRIBUTE_DATA = std::mem::zeroed(); if GetFileAttributesExW(long(path).as_ptr(), GetFileExInfoStandard, &mut d as *mut _ as *mut c_void) == 0 { return None; } let t = |f: FILETIME| (f.dwHighDateTime as i64) << 32 | f.dwLowDateTime as i64; let mut tag = 0; if d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 { let mut w: WIN32_FIND_DATAW = std::mem::zeroed(); let h = FindFirstFileW(long(path).as_ptr(), &mut w); if h != INVALID_HANDLE_VALUE { tag = w.dwReserved0; FindClose(h); } } Some(Facts { size: (d.nFileSizeHigh as u64) << 32 | d.nFileSizeLow as u64, made: t(d.ftCreationTime), changed: t(d.ftLastWriteTime), attr: d.dwFileAttributes, link: is_link(d.dwFileAttributes, tag) }) } }
+/// Opens a folder only to read the names in it. Never through a link.
+pub fn look(path: &str) -> Res<Handle> { let h = open(path, FILE_FLAG_OPEN_REPARSE_POINT)?; let (a, t) = kind(&h)?; if is_link(a, t) { Err(Why::Link) } else { Ok(h) } }
+fn open(path: &str, more: u32) -> Res<Handle> { unsafe {
+    let h = CreateFileW(long(path).as_ptr(), LOOK, SHARE, null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | more, null_mut());
+    if h == INVALID_HANDLE_VALUE { return Err(Why::last()); }
+    Ok(Handle::new(h))
+} }
+/// Opens a folder and makes sure that it is exactly the one that was meant: no link, and no link on the way there.
+pub fn exactly(path: &str) -> Res<Handle> {
+    let h = open(path, FILE_FLAG_OPEN_REPARSE_POINT)?;
+    let (a, t) = kind(&h)?;
+    if is_link(a, t) { return Err(Why::Link); }
+    if a & DIR == 0 { return Err(Why::Changed); }
+    if real(&h)?.trim_end_matches('\\') != path.trim_end_matches('\\') { return Err(Why::Elsewhere); }
+    Ok(h)
+}
+/// Opens what lies in an open folder, as itself.
+fn within(dir: &Handle, name: &[u16], access: u32, how: u32, more: u32) -> Res<Handle> { unsafe {
+    if name.is_empty() || name.contains(&(b'\\' as u16)) || name.contains(&(b'/' as u16)) || name == [46] || name == [46, 46] { return Err(Why::Changed); }
+    let n = UNICODE_STRING { Length: name.len() as u16 * 2, MaximumLength: name.len() as u16 * 2, Buffer: name.as_ptr() as *mut u16 };
+    let o = OBJECT_ATTRIBUTES { Length: size_of::<OBJECT_ATTRIBUTES>() as u32, RootDirectory: dir.get(), ObjectName: &n, Attributes: 0, SecurityDescriptor: null(), SecurityQualityOfService: null() };
+    let (mut h, mut io): (HANDLE, IO_STATUS_BLOCK) = (null_mut(), std::mem::zeroed());
+    let s = NtCreateFile(&mut h, access | SYNCHRONIZE | FILE_READ_ATTRIBUTES, &o, &mut io, null(), 0, SHARE, how, FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT | more, null(), 0);
+    if s < 0 { return Err(Why::nt(s)); }
+    Ok(Handle::new(h))
+} }
+pub fn child(dir: &Handle, name: &str) -> Res<Handle> { within(dir, &name.encode_utf16().collect::<Vec<_>>(), DELETE, FILE_OPEN, 0) }
+pub fn child_dir(dir: &Handle, name: &str) -> Res<Handle> { let h = within(dir, &name.encode_utf16().collect::<Vec<_>>(), DELETE | LOOK, FILE_OPEN, FILE_DIRECTORY_FILE)?; let (a, t) = kind(&h)?; if is_link(a, t) { Err(Why::Link) } else { Ok(h) } }
+/// A new folder. Fails if something of that name is there.
+pub fn new_dir(dir: &Handle, name: &str) -> Res<Handle> { within(dir, &name.encode_utf16().collect::<Vec<_>>(), DELETE | LOOK, FILE_CREATE, FILE_DIRECTORY_FILE) }
+
+/// Gives an open thing a new place on the same drive. Never replaces anything.
+pub fn put(h: &Handle, dir: &Handle, name: &str) -> Res<()> { unsafe {
+    let n: Vec<u16> = name.encode_utf16().collect();
+    // Room for FILE_RENAME_INFORMATION and the name behind it, on a border of 8.
+    let mut b = vec![0u64; (20 + n.len() * 2 + 2).div_ceil(8).max(3)];
+    let p = b.as_mut_ptr() as *mut u8;
+    *(p.add(8) as *mut isize) = dir.get() as isize;
+    *(p.add(16) as *mut u32) = n.len() as u32 * 2;
+    std::ptr::copy_nonoverlapping(n.as_ptr() as *const u8, p.add(20), n.len() * 2);
+    let mut io: IO_STATUS_BLOCK = std::mem::zeroed();
+    let s = NtSetInformationFile(h.get(), &mut io, p as *const c_void, (b.len() * 8) as u32, 10);
+    if s < 0 { Err(Why::nt(s)) } else { Ok(()) }
+} }
+/// Deletes the open thing itself. A folder has to be empty.
+pub fn erase(h: &Handle) -> Res<()> { unsafe {
+    let i = FILE_DISPOSITION_INFO_EX { Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE };
+    let ok = SetFileInformationByHandle(h.get(), FileDispositionInfoEx, &i as *const _ as *const c_void, 4) != 0;
+    let r = if ok { Ok(()) } else { Err(Why::last()) };
+    h.close();
+    r
+} }
+
+pub struct Entry<'a> { pub name: &'a [u16], pub size: u64, /** What it takes up on the drive. */ pub disk: u64, pub time: i64, pub attr: u32, pub tag: u32 }
+/// Only for tests: a folder with this at the end of its name can't be read, or only its first part.
+#[cfg(test)]
+pub fn broken(h: &Handle, first: bool) -> bool { real(h).is_ok_and(|p| p.ends_with("(torn)") && first || p.ends_with("(half torn)") && !first) }
+#[cfg(not(test))]
+pub fn broken(_: &Handle, _: bool) -> bool { false }
+/// What is in an open folder.
+pub fn list(h: &Handle, mut each: impl FnMut(Entry)) -> Res<()> { unsafe {
+    let mut b = vec![0u64; 8192];
+    let mut what = FileFullDirectoryRestartInfo;
+    loop {
+        if broken(h, what == FileFullDirectoryRestartInfo) { return Err(Why::Torn(1392)); }
+        if GetFileInformationByHandleEx(h.get(), what, b.as_mut_ptr() as *mut c_void, 65536) == 0 { return match GetLastError() { ERROR_NO_MORE_FILES => Ok(()), ERROR_FILE_NOT_FOUND if what == FileFullDirectoryRestartInfo => Ok(()), c => Err(Why::of(c)) }; }
+        what = FileFullDirectoryInfo;
+        let mut p = b.as_ptr() as *const u8;
+        loop {
+            let i = &*(p as *const FILE_FULL_DIR_INFO);
+            let name = std::slice::from_raw_parts(p.add(std::mem::offset_of!(FILE_FULL_DIR_INFO, FileName)) as *const u16, i.FileNameLength as usize / 2);
+            if name != [46] && name != [46, 46] { each(Entry { name, size: i.EndOfFile as u64, disk: i.AllocationSize as u64, time: i.LastWriteTime, attr: i.FileAttributes, tag: if i.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 { i.EaSize } else { 0 } }); }
+            if i.NextEntryOffset == 0 { break; }
+            p = p.add(i.NextEntryOffset as usize);
+        }
+    }
+} }
+
+/// How far something is, for the window to show while it runs.
+#[derive(Default)]
+pub struct Tally { pub files: AtomicU64, pub bytes: AtomicU64, pub folders: AtomicU64, pub links: AtomicU64, pub failed: AtomicU64, pub stop: AtomicBool }
+impl Tally {
+    pub fn stopped(&self) -> bool { self.stop.load(Relaxed) }
+    fn add(&self, a: u32, t: u32, size: u64) { if is_link(a, t) { self.links.fetch_add(1, Relaxed); } else if a & DIR != 0 { self.folders.fetch_add(1, Relaxed); } else { self.files.fetch_add(1, Relaxed); self.bytes.fetch_add(size, Relaxed); } }
+}
+
+/// A folder on the way. It counts what is still in it: whoever takes out the last thing removes the folder, and so on upwards.
+struct Dir { h: Handle, up: Option<Arc<Dir>>, left: AtomicUsize, /** Something in it stayed. */ kept: AtomicBool }
+enum Job { Look(Arc<Dir>, Vec<u16>), Files(Arc<Dir>, Vec<(Vec<u16>, u64, u32, u32)>) }
+
+/// Pictures, documents and the like. Virus scanners look at each of them before it may go, one after the other, however many hands there are.
+/// So they get a line of their own, and nothing else waits behind them. This only says what goes first: a wrong guess does no harm.
+fn watched(name: &[u16]) -> bool {
+    let Some(i) = name.iter().rposition(|c| *c == b'.' as u16) else { return false }; let e = &name[i + 1..]; if e.is_empty() || e.len() > 5 { return false; }
+    let mut b = [0u8; 5]; for (b, c) in b.iter_mut().zip(e) { if *c > 127 { return false; } *b = (*c as u8).to_ascii_lowercase(); }
+    matches!(&b[..e.len()], b"png" | b"jpg" | b"jpeg" | b"gif" | b"bmp" | b"tif" | b"tiff" | b"heic" | b"psd" | b"ai" | b"svg" | b"raw" | b"txt" | b"rtf" | b"pdf" | b"doc" | b"docx" | b"docm" | b"dot" | b"dotx" | b"xls" | b"xlsx" | b"xlsm" | b"csv" | b"ppt" | b"pptx" | b"odt" | b"ods" | b"odp" | b"zip" | b"rar" | b"7z" | b"mp3" | b"wav" | b"mp4" | b"mov" | b"avi" | b"xml" | b"html" | b"htm" | b"css" | b"js" | b"py" | b"cpp" | b"c" | b"h" | b"bin" | b"db")
+}
+/// Files that have to wait for a scanner, the largest first.
+struct Slow { most: u64, d: Arc<Dir>, v: Vec<(Vec<u16>, u64, u32, u32)> }
+impl PartialEq for Slow { fn eq(&self, o: &Slow) -> bool { self.most == o.most } }
+impl Eq for Slow {}
+impl PartialOrd for Slow { fn partial_cmp(&self, o: &Slow) -> Option<std::cmp::Ordering> { Some(self.cmp(o)) } }
+impl Ord for Slow { fn cmp(&self, o: &Slow) -> std::cmp::Ordering { self.most.cmp(&o.most) } }
+/// Every one that waits keeps its folder open, so there is a limit to how many may.
+const WAITING: usize = 50_000;
+
+/// Goes through everything in `top` with many threads at once, and deletes it if `delete`. `top` itself goes last. Links are deleted and never followed.
+fn through(top: Handle, threads: usize, t: &Tally, delete: bool) {
+    let q = Mutex::new(Vec::<Job>::new()); let later = Mutex::new(BinaryHeap::<Slow>::new());
+    let open = AtomicUsize::new(1);
+    let less = |d: Arc<Dir>, n: usize| {
+        let (mut d, mut n) = (d, n);
+        while d.left.fetch_sub(n, AcqRel) == n {
+            let mut kept = d.kept.load(Acquire);
+            if delete && !kept && !t.stopped() { if erase(&d.h).is_err() { t.failed.fetch_add(1, Relaxed); kept = true; } else if d.up.is_some() { t.folders.fetch_add(1, Relaxed); } }
+            d.h.close();
+            let Some(u) = d.up.clone() else { break };
+            if kept { u.kept.store(true, Release); }
+            (d, n) = (u, 1);
+        }
+    };
+    let look = |d: Arc<Dir>| {
+        let (mut jobs, mut files) = (vec![], vec![]);
+        let r = list(&d.h, |e| if e.attr & DIR != 0 && !is_link(e.attr, e.tag) { jobs.push(Job::Look(d.clone(), e.name.to_vec())); } else if delete { files.push((e.name.to_vec(), e.size, e.attr, e.tag)); } else { t.add(e.attr, e.tag, e.size); });
+        if r.is_err() { t.failed.fetch_add(1, Relaxed); d.kept.store(true, Release); }
+        d.left.fetch_add(jobs.len() + files.len(), AcqRel);
+        let mut slow: Vec<_> = if delete && later.lock().unwrap().len() < WAITING { let (s, f) = files.into_iter().partition(|f| watched(&f.0)); files = f; s } else { vec![] };
+        slow.sort_unstable_by_key(|f| f.1); let mut wait = vec![]; while !slow.is_empty() { let v = slow.split_off(slow.len().saturating_sub(4)); wait.push(Slow { most: v.last().map_or(0, |f| f.1), d: d.clone(), v }); }
+        while !files.is_empty() { let rest = files.split_off(files.len().min(64)); jobs.push(Job::Files(d.clone(), std::mem::replace(&mut files, rest))); }
+        open.fetch_add(jobs.len() + wait.len(), AcqRel);
+        q.lock().unwrap().extend(jobs); if !wait.is_empty() { later.lock().unwrap().extend(wait); }
+        less(d, 1);
+    };
+    look(Arc::new(Dir { h: top, up: None, left: AtomicUsize::new(1), kept: AtomicBool::new(false) }));
+    open.fetch_sub(1, AcqRel);
+    let (q, later, open, look, less) = (&q, &later, &open, &look, &less);
+    thread::scope(|s| for hand in 0..threads { s.spawn(move || { let mut idle = 0;
+        while open.load(Acquire) > 0 && !t.stopped() {
+            // Two hands look after those that wait. The others only when nothing else is left.
+            let one = || q.lock().unwrap().pop(); let two = || later.lock().unwrap().pop().map(|s| Job::Files(s.d, s.v));
+            let Some(j) = (if hand < 2 { two().or_else(one) } else { one().or_else(|| if idle > 20 { two() } else { None }) }) else { idle += 1; thread::sleep(Duration::from_micros(200)); continue }; idle = 0;
+            match j {
+                Job::Look(up, name) => match within(&up.h, &name, if delete { DELETE | LOOK } else { LOOK }, FILE_OPEN, FILE_DIRECTORY_FILE).and_then(|h| { let (a, g) = kind(&h)?; if is_link(a, g) { Err(Why::Link) } else { Ok(h) } }) {
+                    Ok(h) => { if !delete { t.folders.fetch_add(1, Relaxed); } look(Arc::new(Dir { h, up: Some(up), left: AtomicUsize::new(1), kept: AtomicBool::new(false) })); }
+                    Err(_) => { t.failed.fetch_add(1, Relaxed); up.kept.store(true, Release); less(up, 1); }
+                },
+                Job::Files(d, v) => { let n = v.len(); for (name, size, a, g) in v {
+                    if t.stopped() { d.kept.store(true, Release); break; }
+                    if within(&d.h, &name, DELETE, FILE_OPEN, 0).and_then(|h| erase(&h)).is_ok() { t.add(a, g, size); } else { t.failed.fetch_add(1, Relaxed); d.kept.store(true, Release); }
+                } less(d, n); }
+            }
+            open.fetch_sub(1, AcqRel);
+        }
+    }); });
+}
+/// Work behind the scenes gives way to whatever the person does.
+pub fn calm() { use windows_sys::Win32::System::Threading::*; unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); } }
+/// Deletes an open folder with everything in it, for good. Only `bin.rs` calls this, and only for what lies in our own bin.
+pub(crate) fn sweep(top: Handle, t: &Tally) { let n = AT_ONCE.load(Relaxed); large_first(&top, n, t); through(top, n, t, true) }
+/// Files from this size on go first, the largest at the very beginning: most of the space is free long before the last small file is gone.
+const LARGE: u64 = 1 << 20;
+fn large_first(top: &Handle, threads: usize, t: &Tally) {
+    type Large = (Arc<Handle>, Vec<u16>, u64, u32, u32);
+    let (q, found, open) = (Mutex::new(Vec::<(Arc<Handle>, Vec<u16>)>::new()), Mutex::new(Vec::<Large>::new()), AtomicUsize::new(0));
+    // Each folder is opened through the one it is in, as everywhere here. Only those with large files stay open.
+    let look = |h: Arc<Handle>| { let (mut dirs, mut large) = (vec![], vec![]); let _ = list(&h, |e| if is_link(e.attr, e.tag) {} else if e.attr & DIR != 0 { dirs.push((h.clone(), e.name.to_vec())); } else if e.size >= LARGE && !watched(e.name) { large.push((h.clone(), e.name.to_vec(), e.size, e.attr, e.tag)); }); open.fetch_add(dirs.len(), AcqRel); q.lock().unwrap().extend(dirs); found.lock().unwrap().extend(large); };
+    let Ok(own) = again(top) else { return }; look(Arc::new(own));
+    thread::scope(|s| for _ in 0..8 { s.spawn(|| while open.load(Acquire) > 0 && !t.stopped() { let Some((up, name)) = q.lock().unwrap().pop() else { thread::sleep(Duration::from_micros(200)); continue }; if let Ok(h) = within(&up, &name, LOOK, FILE_OPEN, FILE_DIRECTORY_FILE) { if kind(&h).is_ok_and(|k| !is_link(k.0, k.1)) { look(Arc::new(h)); } } open.fetch_sub(1, AcqRel); }); });
+    let mut v = found.into_inner().unwrap(); v.sort_unstable_by_key(|l| l.2); let v = Mutex::new(v);
+    // What doesn't work here is tried once more, and counted, when its folder has its turn.
+    thread::scope(|s| for _ in 0..threads { s.spawn(|| while !t.stopped() { let Some((h, name, size, a, g)) = v.lock().unwrap().pop() else { break }; if within(&h, &name, DELETE, FILE_OPEN, 0).and_then(|f| erase(&f)).is_ok() { t.add(a, g, size); } }); });
+}
+/// The same open folder once more.
+fn again(h: &Handle) -> Res<Handle> { unsafe { let me = windows_sys::Win32::System::Threading::GetCurrentProcess(); let mut n: HANDLE = null_mut(); if DuplicateHandle(me, h.get(), me, &mut n, 0, 0, DUPLICATE_SAME_ACCESS) == 0 { return Err(Why::last()); } Ok(Handle::new(n)) } }
+/// How many files are deleted at once.
+pub static AT_ONCE: AtomicUsize = AtomicUsize::new(16);
+/// Counts what is in an open folder. Changes nothing.
+pub fn count(top: Handle, t: &Tally) { through(top, 8, t, false) }

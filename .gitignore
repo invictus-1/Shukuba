@@ -1,0 +1,6 @@
+target/
+dist/
+older trials/
+__pycache__/
+*.exe
+*.sig

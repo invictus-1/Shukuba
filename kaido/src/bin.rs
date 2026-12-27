@@ -1,0 +1,262 @@
+//! Kaidō's own bin: a folder on the same drive, so that what is deleted only gets a new place, however big it is.
+//! Each deletion has a folder of its own there: `note.txt` says where everything was and is written first, the things are called 0, 1, 2 …
+//! So after a crash or a power cut it is always clear what is where. Whatever is deleted for good lies in here first: nothing else can be.
+use crate::words::key;
+use crate::safe::{self, count, erase, exactly, put, sweep, Handle, Res, Tally, Why};
+use std::{fs, io::Write, os::windows::fs::OpenOptionsExt, path::PathBuf, ptr::null_mut, sync::{atomic::{AtomicUsize, Ordering::*}, Mutex, OnceLock}, thread, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use windows_sys::Win32::{Foundation::*, Security::{Authorization::*, *}, Storage::FileSystem::*, System::Threading::{GetCurrentProcess, OpenProcessToken}, UI::Shell::*};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item { pub name: String, pub dir: bool, pub size: u64 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum State { Here, /** Being deleted for good. */ Going, Gone(u64), Back(u64) }
+/// One deletion.
+#[derive(Clone, Debug)]
+pub struct Batch { pub id: String, /** The bin it is in. */ pub bin: String, pub from: String, pub when: u64, pub items: Vec<Item>, pub state: State, /** Files and bytes, once counted. */ pub sum: Option<(u64, u64)> }
+#[derive(Debug, Default)]
+pub struct Report { pub id: String, pub moved: usize, pub failed: Vec<(String, Why)> }
+
+pub fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
+
+// ---- where things are ----
+
+/// Kaidō's own folder. Tests give it another one.
+pub fn home() -> &'static PathBuf { static H: OnceLock<PathBuf> = OnceLock::new(); H.get_or_init(|| std::env::var_os("KAIDO_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(known(&FOLDERID_LocalAppData).or_else(|| std::env::var("LOCALAPPDATA").ok()).unwrap_or_default()).join("Kaido"))) }
+fn past() -> PathBuf { home().join("History") }
+pub fn known(id: &windows_sys::core::GUID) -> Option<String> { unsafe {
+    let mut p = null_mut();
+    let r = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY as u32, null_mut(), &mut p);
+    let s = (r == 0 && !p.is_null()).then(|| { let mut n = 0; while *p.add(n) != 0 { n += 1; } String::from_utf16_lossy(std::slice::from_raw_parts(p, n)) });
+    windows_sys::Win32::System::Com::CoTaskMemFree(p as *const _);
+    s
+} }
+pub fn who() -> Option<String> { unsafe {
+    let mut t = null_mut();
+    if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t) == 0 { return None; }
+    let (mut b, mut n) = (vec![0u64; 64], 0);
+    let ok = GetTokenInformation(t, TokenUser, b.as_mut_ptr() as *mut _, 512, &mut n) != 0;
+    CloseHandle(t);
+    if !ok { return None; }
+    let mut p = null_mut();
+    if ConvertSidToStringSidW((*(b.as_ptr() as *const TOKEN_USER)).User.Sid, &mut p) == 0 { return None; }
+    let mut n = 0; while *p.add(n) != 0 { n += 1; }
+    let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
+    LocalFree(p as *mut _);
+    Some(s)
+} }
+fn drive_of(p: &str) -> Option<char> { let b = p.as_bytes(); (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\').then(|| b[0].to_ascii_uppercase() as char) }
+/// Drives that can do what the bin needs.
+fn able(d: char) -> bool { unsafe {
+    let root = safe::wide(&format!("{d}:\\"));
+    if !matches!(GetDriveTypeW(root.as_ptr()), 2 | 3) { return false; } // removable or fixed
+    let mut f = [0u16; 32];
+    GetVolumeInformationW(root.as_ptr(), null_mut(), 0, null_mut(), null_mut(), null_mut(), f.as_mut_ptr(), 32) != 0 && matches!(String::from_utf16_lossy(&f).trim_end_matches('\0'), "NTFS" | "ReFS")
+} }
+/// The bin on a drive, open, and where it is. `make` makes it if it isn't there yet.
+fn open_bin(d: char, make: bool) -> Res<(String, Handle)> {
+    let own = fs::canonicalize(home()).ok().and_then(|p| p.to_str().map(|s| s.trim_start_matches(r"\\?\").to_string()));
+    let place = match own {
+        Some(h) if drive_of(&h) == Some(d) => { let p = format!(r"{h}\Bin"); if make { let _ = fs::create_dir(&p); } p }
+        _ => {
+            if !able(d) { return Err(Why::NoBin); }
+            let (top, sid) = (format!(r"{d}:\.kaido"), who().ok_or(Why::NoBin)?);
+            let p = format!(r"{top}\{sid}");
+            if make && exactly(&p).is_err() {
+                if !std::path::Path::new(&top).is_dir() { fs::create_dir(&top).map_err(|_| Why::NoBin)?; unsafe { SetFileAttributesW(safe::wide(&top).as_ptr(), FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_DIRECTORY); } }
+                exactly(&top)?;
+                private(&p, &sid)?;
+            }
+            p
+        }
+    };
+    if !able(d) { return Err(Why::NoBin); }
+    let h = exactly(&place).map_err(|w| if w == Why::NotThere || w.torn() { w } else { Why::NoBin })?;
+    Ok((place, h))
+}
+/// A new folder that only this person, Windows and administrators may look into.
+fn private(p: &str, sid: &str) -> Res<()> { unsafe {
+    let mut sd = null_mut();
+    if ConvertStringSecurityDescriptorToSecurityDescriptorW(safe::wide(&format!("D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")).as_ptr(), SDDL_REVISION_1, &mut sd, null_mut()) == 0 { return Err(Why::last()); }
+    let a = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
+    let ok = CreateDirectoryW(safe::wide(p).as_ptr(), &a) != 0;
+    let w = Why::last();
+    LocalFree(sd);
+    if ok { Ok(()) } else { Err(w) }
+} }
+fn bins() -> Vec<(String, Handle)> { let m = unsafe { GetLogicalDrives() }; (0..26).filter(|i| m >> i & 1 == 1).filter_map(|i| open_bin((b'A' + i as u8) as char, false).ok()).collect() }
+
+// ---- what is never touched ----
+
+/// Whether something may go into the bin: `Err` says what it is. Paths are the real ones, as Windows names them.
+pub fn may(path: &str) -> Result<(), Why> {
+    let p = path.trim_end_matches('\\');
+    if drive_of(path).is_none() || path.starts_with(r"\\") { return Err(Why::Lock(key("it is not on a drive of this PC"))); }
+    let parts = p[2..].split('\\').filter(|s| !s.is_empty()).count();
+    if parts == 0 { return Err(Why::Lock(key("it is a whole drive"))); }
+    if parts == 1 { return Err(Why::Lock(key("it lies directly on a drive"))); }
+    let low = p.to_lowercase();
+    let is = |q: &str| low == q; let inside = |q: &str| low.strip_prefix(q).is_some_and(|r| r.starts_with('\\')); let above = |q: &str| q.strip_prefix(&low).is_some_and(|r| r.starts_with('\\'));
+    for (q, whole, name) in locks() { if is(q) || above(q) || *whole && inside(q) { return Err(Why::Lock(name)); } }
+    Ok(())
+}
+/// What is locked, in small letters: only itself and what it lies in, or also everything in it.
+fn locks() -> &'static Vec<(String, bool, &'static str)> { static L: OnceLock<Vec<(String, bool, &'static str)>> = OnceLock::new(); L.get_or_init(|| {
+    let mut v: Vec<(String, bool, &'static str)> = vec![];
+    let mut add = |p: Option<String>, whole: bool, name: &'static str| if let Some(p) = p { let p = p.trim_end_matches('\\').to_string(); if p.len() < 4 { return; }
+        // Both as it is written and where it really is.
+        if let Some(r) = safe::follow(&p).ok().and_then(|h| safe::real(&h).ok()) { v.push((r.to_lowercase(), whole, name)); } v.push((p.to_lowercase(), whole, name)); };
+    add(Some(r"D:\生活 Suite".into()), true, key("it belongs to the 生活 Suite"));
+    add(home().to_str().map(String::from), true, key("it belongs to Kaidō"));
+    for d in b'A'..=b'Z' { add(Some(format!(r"{}:\.kaido", d as char)), true, key("it belongs to Kaidō")); }
+    for (id, name) in [(&FOLDERID_Windows, key("it belongs to Windows")), (&FOLDERID_ProgramFiles, key("it belongs to installed programs")), (&FOLDERID_ProgramFilesX86, key("it belongs to installed programs")), (&FOLDERID_ProgramData, key("it belongs to installed programs"))] { add(known(id), true, name); }
+    for id in [&FOLDERID_Profile, &FOLDERID_Public, &FOLDERID_Desktop, &FOLDERID_Documents, &FOLDERID_Downloads, &FOLDERID_Pictures, &FOLDERID_Music, &FOLDERID_Videos, &FOLDERID_RoamingAppData, &FOLDERID_LocalAppData, &FOLDERID_LocalAppDataLow, &FOLDERID_SkyDrive] { add(known(id), false, key("it is one of Windows' own folders, or holds one")); }
+    add(std::env::current_exe().ok().and_then(|p| p.to_str().map(String::from)), false, key("Kaidō itself is in it"));
+    v
+}) }
+
+// ---- the notes ----
+
+fn write_note(b: &Batch) -> String {
+    let mut s = format!("kaido 1\nwhen={}\nfrom={}\n", b.when, b.from);
+    match b.state { State::Going => s += "going=1\n", State::Gone(t) => s += &format!("gone={t}\n"), State::Back(t) => s += &format!("back={t}\n"), State::Here => {} }
+    if let Some((f, n)) = b.sum { s += &format!("sum={f} {n}\n"); }
+    for i in &b.items { s += &format!("{} {} {}\n", if i.dir { "folder" } else { "file" }, i.size, i.name); }
+    s + "end\n"
+}
+fn read_note(id: &str, bin: &str, s: &str) -> Option<Batch> {
+    let mut b = Batch { id: id.into(), bin: bin.into(), from: String::new(), when: 0, items: vec![], state: State::Here, sum: None };
+    let mut l = s.split('\n');
+    if l.next() != Some("kaido 1") { return None; }
+    for l in l {
+        if l == "end" { return (!b.from.is_empty() && !b.items.is_empty()).then_some(b); }
+        if let Some((k, v)) = l.split_once('=').filter(|x| !x.0.contains(' ')) { match k {
+            "when" => b.when = v.parse().ok()?, "from" => b.from = v.into(), "going" => b.state = State::Going, "gone" => b.state = State::Gone(v.parse().ok()?), "back" => b.state = State::Back(v.parse().ok()?),
+            "sum" => b.sum = two(v), _ => return None } continue; }
+        let mut p = l.splitn(3, ' ');
+        let (k, n, name) = (p.next()?, p.next()?.parse().ok()?, p.next()?);
+        b.items.push(Item { name: name.into(), dir: match k { "folder" => true, "file" => false, _ => return None }, size: n });
+    }
+    None // cut off: nothing had been moved yet
+}
+fn two(s: &str) -> Option<(u64, u64)> { let (a, b) = s.trim().split_once(' ')?; Some((a.parse().ok()?, b.parse().ok()?)) }
+/// Writes a file completely, or not at all.
+fn keep(p: &std::path::Path, s: &str) -> std::io::Result<()> { let n = p.with_extension("new"); let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).open(&n)?; f.write_all(s.as_bytes())?; f.sync_all()?; drop(f); fs::rename(&n, p) }
+fn remember(b: &Batch) { let _ = fs::create_dir_all(past()); let _ = keep(&past().join(format!("{}.txt", b.id)), &write_note(b)); }
+/// Forgets what is over: put back, or gone for good. Only our own notes about that. What is in a bin has its note there, and isn't touched.
+pub fn forget_past() -> usize { fs::read_dir(past()).into_iter().flatten().flatten().filter(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".txt")).filter(|i| is_id(i)).and_then(|i| read_note(i, "", &fs::read_to_string(e.path()).ok()?)).is_some_and(|b| matches!(b.state, State::Gone(_) | State::Back(_)))).filter(|e| fs::remove_file(e.path()).is_ok()).count() }
+/// Only names that we gave ourselves.
+fn is_id(s: &str) -> bool { s.len() == 26 && s.bytes().all(|c| c.is_ascii_digit() || c == b'-') }
+fn new_id() -> String { static N: AtomicUsize = AtomicUsize::new(0); let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default(); format!("{:013}-{:06}-{:05}", d.as_millis(), std::process::id() % 1_000_000, N.fetch_add(1, Relaxed) % 100_000) }
+
+// ---- into the bin, and back ----
+
+/// Puts things from one folder into the bin. Everything that didn't work stays where it was.
+pub fn away(from: &str, items: &[Item], stop: &Tally) -> Report {
+    let mut rep = Report::default();
+    let all = |w: Why| Report { failed: items.iter().map(|i| (i.name.clone(), w)).collect(), ..Default::default() };
+    let mut ok = vec![];
+    for i in items { let bad = i.name.is_empty() || i.name.chars().any(|c| (c as u32) < 32 || c == '\\' || c == '/'); match if bad { Err(Why::Other(123)) } else { may(&format!(r"{}\{}", from.trim_end_matches('\\'), i.name)) } { Ok(()) => ok.push(i.clone()), Err(w) => rep.failed.push((i.name.clone(), w)) } }
+    if ok.is_empty() { return rep; }
+    let Some(d) = drive_of(from) else { return all(Why::Lock(key("it is not on a drive of this PC"))) };
+    let src = match exactly(from) { Ok(h) => h, Err(w) => return all(w) };
+    let (bin, bh) = match open_bin(d, true) { Ok(b) => b, Err(_) => return all(Why::NoBin) };
+    let b = Batch { id: new_id(), bin, from: from.into(), when: now(), items: ok, state: State::Here, sum: None };
+    let to = match safe::new_dir(&bh, &b.id) { Ok(h) => h, Err(w) => return all(w) };
+    if keep(&PathBuf::from(format!(r"{}\{}\note.txt", b.bin, b.id)), &write_note(&b)).is_err() { let _ = erase(&to); return all(Why::NoBin); }
+    let t = Instant::now();
+    let r = many(b.items.len(), |i| { let it = &b.items[i]; loop {
+        if stop.stopped() { return Err(Why::Stopped); }
+        let r = safe::child(&src, &it.name).and_then(|h| { let (a, g) = safe::kind(&h)?; if (a & safe::DIR != 0) != it.dir { return Err(Why::Changed); } let _ = g; put(&h, &to, &i.to_string()) });
+        // A virus scanner or the search may be looking at it for a moment.
+        if matches!(r, Err(Why::Denied | Why::InUse)) && t.elapsed() < Duration::from_secs(2) { thread::sleep(Duration::from_millis(100)); continue; }
+        return r;
+    } });
+    for (i, r) in r.into_iter().enumerate() { match r { Ok(()) => rep.moved += 1, Err(w) => rep.failed.push((b.items[i].name.clone(), w)) } }
+    if rep.moved == 0 { clear(&to); } else { rep.id = b.id; }
+    rep
+}
+/// Does many small things side by side, and gives every answer in its place.
+fn many(n: usize, f: impl Fn(usize) -> Res<()> + Sync) -> Vec<Res<()>> {
+    let (at, out) = (AtomicUsize::new(0), Mutex::new(vec![Ok(()); n]));
+    let work = || loop { let i = at.fetch_add(1, Relaxed); if i >= n { break; } let r = f(i); if r.is_err() { out.lock().unwrap()[i] = r; } };
+    if n < 3 { work(); } else { thread::scope(|s| for _ in 0..8.min(n) { s.spawn(work); }); }
+    out.into_inner().unwrap()
+}
+/// Removes the folder of a deletion that holds nothing any more.
+fn clear(dir: &Handle) { let _ = safe::child(dir, "note.txt").and_then(|h| erase(&h)); let _ = safe::child(dir, "count.txt").and_then(|h| erase(&h)); let _ = erase(dir); }
+fn open_batch(b: &Batch) -> Res<(Handle, Handle)> { if !is_id(&b.id) { return Err(Why::Changed); } let bh = exactly(&b.bin)?; let h = safe::child_dir(&bh, &b.id)?; Ok((bh, h)) }
+
+/// Puts everything of a deletion back where it was. Never over something that is there now.
+pub fn back(b: &Batch) -> Report {
+    let all = |w: Why| Report { id: b.id.clone(), failed: b.items.iter().map(|i| (i.name.clone(), w)).collect(), ..Default::default() };
+    let (_bh, h) = match open_batch(b) { Ok(x) => x, Err(w) => return all(w) };
+    let to = match exactly(&b.from) { Ok(h) => h, Err(w) => return all(w) };
+    let t = Instant::now();
+    let r = many(b.items.len(), |i| loop {
+        let r = safe::child(&h, &i.to_string()).and_then(|x| put(&x, &to, &b.items[i].name));
+        if matches!(r, Err(Why::Denied | Why::InUse)) && t.elapsed() < Duration::from_secs(2) { thread::sleep(Duration::from_millis(100)); continue; }
+        return r;
+    });
+    let mut rep = Report { id: b.id.clone(), ..Default::default() };
+    let mut left = 0;
+    for (i, r) in r.into_iter().enumerate() { match r { Ok(()) => rep.moved += 1, /* never got here, or is back already */ Err(Why::NotThere) => {} Err(w) => { left += 1; rep.failed.push((b.items[i].name.clone(), w)); } } }
+    if left == 0 { remember(&Batch { state: State::Back(now()), ..b.clone() }); clear(&h); }
+    rep
+}
+
+// ---- for good ----
+
+/// Marks a deletion: from here on it can't be put back. The work itself is `finish`.
+pub fn give_up(b: &Batch) -> Res<()> {
+    let (bh, h) = open_batch(b)?;
+    put(&h, &bh, &format!("{}.going", b.id))?;
+    remember(&Batch { state: State::Going, ..b.clone() });
+    Ok(())
+}
+/// Deletions that were given up and aren't gone yet, also from before the last restart.
+pub fn waiting() -> Vec<(String, String)> { let mut v = vec![]; for (p, h) in bins() { let _ = safe::list(&h, |e| { let n = String::from_utf16_lossy(e.name); if n.strip_suffix(".going").is_some_and(is_id) { v.push((p.clone(), n)); } }); } v.sort(); v }
+/// Deletes one of `waiting` for good. True if nothing of it is left.
+pub fn finish(bin: &str, name: &str, t: &Tally) -> bool {
+    let Some(id) = name.strip_suffix(".going").filter(|n| is_id(n)) else { return false };
+    let Ok(h) = exactly(bin).and_then(|b| safe::child_dir(&b, name)) else { return false };
+    let old = fs::read_to_string(past().join(format!("{id}.txt"))).ok().and_then(|s| read_note(id, bin, &s));
+    sweep(h, t);
+    let gone = !t.stopped() && matches!(exactly(bin).and_then(|b| safe::child_dir(&b, name)), Err(Why::NotThere));
+    if let (true, Some(b)) = (gone, old) { remember(&Batch { state: State::Gone(now()), ..b }); }
+    gone
+}
+/// Counts a deletion and writes it down, for the list. Stops when `t.stop` is set.
+pub fn measure(b: &Batch, t: &Tally) -> Option<(u64, u64)> {
+    let (_bh, h) = open_batch(b).ok()?;
+    for (i, it) in b.items.iter().enumerate() { if t.stopped() { return None; } if it.dir { if let Ok(x) = safe::child_dir(&h, &i.to_string()) { count(x, t); } } else if safe::child(&h, &i.to_string()).is_ok() { t.files.fetch_add(1, Relaxed); t.bytes.fetch_add(it.size, Relaxed); } }
+    if t.stopped() { return None; }
+    let s = (t.files.load(Relaxed), t.bytes.load(Relaxed));
+    let _ = keep(&PathBuf::from(format!(r"{}\{}\count.txt", b.bin, b.id)), &format!("{} {}\n", s.0, s.1));
+    Some(s)
+}
+
+/// So many deletions have a note that can't be read, though it is there: they are never taken for gone. And drives whose bin can't be read at all.
+pub static TORN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(not(test))]
+fn note_in(d: &str) -> std::io::Result<String> { fs::read_to_string(format!(r"{d}\note.txt")) }
+#[cfg(test)]
+fn note_in(d: &str) -> std::io::Result<String> { if std::path::Path::new(d).join("torn").exists() { Err(std::io::Error::from_raw_os_error(1392)) } else { fs::read_to_string(format!(r"{d}\note.txt")) } }
+fn torn_code(e: &std::io::Error) -> bool { e.raw_os_error().is_some_and(|c| Why::of(c as u32).torn()) }
+/// Everything that was deleted, the newest first: what is in the bins, and what is gone or back.
+pub fn all() -> Vec<Batch> {
+    let mut v = vec![]; let m = unsafe { GetLogicalDrives() }; let mut torn = (0..26).filter(|i| m >> i & 1 == 1).filter(|i| open_bin((b'A' + *i as u8) as char, false).is_err_and(|w| w.torn())).count();
+    for (p, h) in bins() {
+        let mut ids = vec![];
+        let r = safe::list(&h, |e| { let n = String::from_utf16_lossy(e.name); if is_id(&n) { ids.push(n); } }); torn += r.is_err_and(|w| w.torn()) as usize;
+        for id in ids { let d = format!(r"{p}\{id}"); let s = note_in(&d); torn += s.as_ref().is_err_and(torn_code) as usize; if let Some(mut b) = s.ok().and_then(|s| read_note(&id, &p, &s)) { b.sum = fs::read_to_string(format!(r"{d}\count.txt")).ok().and_then(|s| two(&s)); v.push(b); } }
+    }
+    let mut old: Vec<Batch> = fs::read_dir(past()).into_iter().flatten().flatten().filter_map(|e| { let n = e.file_name().into_string().ok()?; let id = n.strip_suffix(".txt").filter(|i| is_id(i))?; read_note(id, "", &fs::read_to_string(e.path()).ok()?) }).collect();
+    old.sort_by(|a, b| b.id.cmp(&a.id));
+    // The list keeps the last 500. Only our own notes about what is gone or back.
+    for b in old.iter().skip(500).filter(|b| b.state != State::Going) { let _ = fs::remove_file(past().join(format!("{}.txt", b.id))); }
+    old.truncate(500);
+    old.retain(|b| !v.iter().any(|x| x.id == b.id));
+    v.extend(old);
+    v.sort_by(|a, b| b.id.cmp(&a.id));
+    TORN.store(torn, std::sync::atomic::Ordering::Relaxed); v
+}

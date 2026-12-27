@@ -1,0 +1,6 @@
+Kaidō carries small subsets of this font, renamed. It is under the SIL Open Font License 1.1 (OFL.txt): https://openfontlicense.org
+
+== ibm-plex-sans
+Copyright 2019 IBM Corp. All rights reserved. IBMPlexSans-Italic[wdth,wght].ttf: Copyright 2019 IBM Corp. All rights reserved.
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.

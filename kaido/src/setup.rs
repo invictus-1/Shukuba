@@ -1,0 +1,198 @@
+//! Installs and removes Kaidō, only for this Windows account and without an administrator. The setup is Kaidō's own file: called
+//! "Kaido Setup …" it opens `doorway.rs`, and installing copies that same file. Nothing is downloaded, nothing starts with Windows unless
+//! somebody switched that on in Kaidō, and nothing is started unseen. The rules are Hikyaku's (`../../飛脚/src/setup.rs`): the new file is proven before the old one goes, only our
+//! own things are taken away, a link in place of a folder stops everything.
+//!
+//! Removing never touches what somebody deleted but still has in Kaidō's bin, nor a copy that isn't finished: those stay, with their lists.
+//! `--silent` works without a window and answers with its exit code.
+use crate::{bin, place, safe::wide, words::tr};
+use std::{fs, io, os::windows::fs::OpenOptionsExt, path::{Path, PathBuf}, ptr::{null, null_mut}, time::{Duration, Instant}};
+use windows::{core::{Interface, PCWSTR}, Win32::{System::Com::*, UI::Shell::{IShellLinkW, ShellLink, SLGP_RAWPATH}}};
+use windows_sys::Win32::{Foundation::*, Security::*, System::{Registry::*, Threading::*}, UI::{Shell::*, WindowsAndMessaging::*}};
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const EXE: &str = "Kaido.exe"; const BACK: &str = "Back to Windows.cmd"; const LOGO: &str = "Logo"; const LISTED: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Kaido";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mode { Install, Remove }
+/// Whether this start is the setup's: by its argument, or by its name.
+pub fn mode(args: &[String], exe: &Path) -> Option<Mode> { let has = |s: &str| args.iter().any(|a| a == s); if has("--uninstall") { Some(Mode::Remove) } else if has("--setup") || exe.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase().contains("setup")) { Some(Mode::Install) } else { None } }
+
+/// Where everything goes. One value holds all of it, so that a test never reaches the real one.
+#[derive(Clone)]
+pub struct Place { pub program: PathBuf, pub home: PathBuf, menu: PathBuf, desktop: Option<PathBuf> }
+impl Place {
+    pub fn get() -> Option<Place> { let f = |id| bin::known(id).map(PathBuf::from).filter(|p| p.is_absolute()); Some(Place { program: f(&FOLDERID_LocalAppData)?.join(r"Programs\Kaido"), home: bin::home().clone(), menu: f(&FOLDERID_Programs)?.join("Kaidō.lnk"), desktop: f(&FOLDERID_Desktop).map(|d| d.join("Kaidō.lnk")) }) }
+    pub fn exe(&self) -> PathBuf { self.program.join(EXE) }
+    fn fresh(&self) -> PathBuf { self.program.join("Kaido.new.exe") }
+    /// The version that is there. Empty if it is there and Windows' list doesn't know it.
+    pub fn installed(&self) -> Option<String> { self.exe().is_file().then(|| read("DisplayVersion").unwrap_or_default()) }
+    pub fn on_desktop(&self) -> bool { self.desktop.as_ref().is_some_and(|d| d.is_file()) }
+    /// A link in place of one of these could lead our work somewhere else. (A file that OneDrive keeps isn't one.)
+    fn plain(&self) -> bool { [&self.program, &self.exe(), &self.fresh(), &self.program.join(BACK), &self.home, &self.menu].into_iter().chain(self.desktop.as_ref()).all(|p| match fs::symlink_metadata(p) { Ok(m) => !m.file_type().is_symlink(), Err(e) => e.kind() == io::ErrorKind::NotFound }) }
+}
+#[derive(Debug, PartialEq, Clone)]
+pub enum Stop { /** It is open and doesn't close, a copy runs for example. */ Open, Newer, Link, Windows(i32), /** Removing: Windows doesn't let go of the program. */ Held(i32) }
+impl Stop {
+    fn code(&self) -> i32 { match self { Stop::Windows(_) | Stop::Held(_) => 1, Stop::Open => 2, Stop::Newer => 3, Stop::Link => 4 } }
+    pub fn text(&self) -> String { match self {
+        Stop::Open => tr("Kaidō is still open. Let its copying finish or stop it, close the window, then try again.").into(), Stop::Newer => tr("A newer Kaidō is installed already. Remove it first if you really want this older one.").into(),
+        Stop::Link => tr("Kaidō's folder or shortcut is a link to somewhere else, so nothing was changed.").into(), Stop::Windows(c) => crate::fill!("Windows didn't allow it (error {c}). Nothing was changed.", c = c), Stop::Held(c) => crate::fill!("Windows holds on to the program (error {c}). Kaidō is still there, and folders open in Explorer. Try again in a moment.", c = c) } }
+}
+fn no(e: io::Error) -> Stop { Stop::Windows(e.raw_os_error().unwrap_or(0)) }
+/// A scanner may hold a new file for a moment.
+fn patient<T>(mut work: impl FnMut() -> io::Result<T>) -> io::Result<T> { let end = Instant::now() + Duration::from_secs(5); loop { match work() { Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) && Instant::now() < end => std::thread::sleep(Duration::from_millis(100)), r => return r } } }
+fn gone(p: &Path) -> io::Result<()> { patient(|| match fs::remove_file(p) { Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()), r => r }) }
+fn numbers(v: &str) -> Vec<u32> { v.split(['.', '-']).map_while(|n| n.parse().ok()).collect() }
+
+// ---- Windows' list of apps ----
+
+fn read(name: &str) -> Option<String> { if cfg!(test) { return None; } unsafe { let mut b = [0u16; 512]; let mut n = 1024; (RegGetValueW(HKEY_CURRENT_USER, wide(LISTED).as_ptr(), wide(name).as_ptr(), RRF_RT_REG_SZ, null_mut(), b.as_mut_ptr() as _, &mut n) == 0).then(|| String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)])) } }
+fn list(p: &Place) -> bool {
+    if cfg!(test) { return true; } let exe = p.exe(); let k = wide(LISTED); let out = format!("\"{}\" --uninstall", exe.display());
+    let s = |n: &str, v: &str| { let v = wide(v); unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), wide(n).as_ptr(), REG_SZ, v.as_ptr() as _, v.len() as u32 * 2) == 0 } }; let d = |n: &str, v: u32| unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), wide(n).as_ptr(), REG_DWORD, &v as *const _ as _, 4) == 0 };
+    [("DisplayName", "Kaidō"), ("DisplayVersion", VERSION), ("Publisher", "invictus-1"), ("DisplayIcon", &exe.display().to_string()), ("InstallLocation", &p.program.display().to_string()), ("UninstallString", &out), ("QuietUninstallString", &format!("{out} --silent"))].iter().fold(true, |a, (n, v)| s(n, v) && a) & d("EstimatedSize", fs::metadata(&exe).map_or(0, |m| m.len().div_ceil(1024) as u32)) & d("NoModify", 1) & d("NoRepair", 1)
+}
+
+// ---- shortcuts ----
+
+/// COM wants a thread of its own.
+fn com<T: Send + 'static>(f: impl FnOnce() -> windows::core::Result<T> + Send + 'static) -> Option<T> { std::thread::spawn(move || unsafe { if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() { return None; } let r = f().ok(); CoUninitialize(); r }).join().ok().flatten() }
+fn link(p: &Place, at: &Path) -> bool {
+    // One of that name that leads to something else is somebody's own.
+    if at.is_file() && !leads(at).is_some_and(|t| t.rsplit('\\').next().is_some_and(|f| f.starts_with("kaid") && f.ends_with(".exe"))) { return true; }
+    if let Some(d) = at.parent() { let _ = fs::create_dir_all(d); } let (at, exe, dir, about) = (wide(&at.to_string_lossy()), wide(&p.exe().to_string_lossy()), wide(&p.program.to_string_lossy()), wide(tr("Opens folders at once, deletes without waiting, finds every file")));
+    com(move || unsafe { let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?; l.SetPath(PCWSTR(exe.as_ptr()))?; l.SetWorkingDirectory(PCWSTR(dir.as_ptr()))?; l.SetDescription(PCWSTR(about.as_ptr()))?; l.cast::<IPersistFile>()?.Save(PCWSTR(at.as_ptr()), true) }).is_some()
+}
+/// The logo as a file, for a theme other than the green one, which the program file has already. Each theme has a file of its own: Windows remembers a picture by its place.
+fn logo(p: &Place) -> Option<PathBuf> {
+    let t = crate::theme::index(); if t == crate::mark::GREEN { return None; } let d = p.home.join(LOGO); fs::create_dir_all(&d).ok()?; if !fs::symlink_metadata(&d).ok()?.is_dir() { return None; }
+    let at = d.join(format!("{}.ico", crate::theme::ALL[t].name)); let b = crate::mark::file(t, &[16, 20, 24, 32, 40, 48, 64, 96, 128, 256]); if !fs::read(&at).is_ok_and(|o| o == b) { fs::write(&at, &b).ok()?; } Some(at)
+}
+/// Our own shortcut on the desktop gets the logo in the theme's colours. The one in Start stays green: Windows keeps the first picture it saw there. Those on the taskbar belong to Windows.
+fn dye(p: &Place) -> bool {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(()); let _one = ONE.lock().unwrap_or_else(|e| e.into_inner()); let exe = p.exe(); let me = exe.to_string_lossy().to_lowercase();
+    let Some(at) = p.desktop.as_ref().filter(|at| at.is_file() && leads(at).as_deref() == Some(&me)) else { return false };
+    let of = wide(&logo(p).unwrap_or(exe).to_string_lossy()); let at = wide(&at.to_string_lossy()); com(move || unsafe {
+        let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?; let f = l.cast::<IPersistFile>()?; f.Load(PCWSTR(at.as_ptr()), STGM_READWRITE)?; let (mut b, mut n) = ([0u16; 1024], 0); l.GetIconLocation(&mut b, &mut n)?; let k = b.iter().position(|c| *c == 0).unwrap_or(0); if b[..k] == of[..of.len() - 1] { return Ok(false); }
+        l.SetIconLocation(PCWSTR(of.as_ptr()), 0)?; f.Save(PCWSTR(at.as_ptr()), true)?; SHChangeNotify(SHCNE_UPDATEITEM as i32, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, at.as_ptr() as _, null_mut()); Ok(true) }) == Some(true)
+}
+pub fn am_installed() -> bool { matches!((Place::get(), std::env::current_exe()), (Some(p), Ok(me)) if me.to_string_lossy().to_lowercase() == p.exe().to_string_lossy().to_lowercase()) }
+/// The theme changed. Only the Kaidō that is installed has shortcuts; the last theme wins, however fast somebody clicks.
+pub fn follow() { std::thread::spawn(|| if am_installed() { if let Some(p) = Place::get() { dye(&p); } }); }
+/// Where a shortcut leads, in small letters.
+fn leads(at: &Path) -> Option<String> { let a = wide(&at.to_string_lossy()); com(move || unsafe { let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?; l.cast::<IPersistFile>()?.Load(PCWSTR(a.as_ptr()), STGM_READ)?; let mut b = [0u16; 1024]; l.GetPath(&mut b, null_mut(), SLGP_RAWPATH.0 as u32)?; let n = b.iter().position(|c| *c == 0).unwrap_or(0); Ok(String::from_utf16_lossy(&b[..n]).to_lowercase()) }) }
+/// Only a shortcut to this program goes.
+fn unlink(p: &Place, at: &Path) { if at.is_file() && leads(at) == Some(p.exe().to_string_lossy().to_lowercase()) { let _ = gone(at); } }
+
+// ---- a Kaidō that is open ----
+
+/// Windows of the program at `exe`, this one aside. Not the helpers nobody sees, but one that waits beside the clock.
+fn windows_of(exe: &Path) -> Vec<(HWND, u32)> { unsafe {
+    unsafe extern "system" fn each(h: HWND, l: isize) -> i32 { unsafe { let mut id = 0; GetWindowThreadProcessId(h, &mut id); let mut c = [0u16; 7]; let n = GetClassNameW(h, c.as_mut_ptr(), 7); let own = n == 6 && String::from_utf16_lossy(&c[..6]) == "Kaido-"; if (own || IsWindowVisible(h) != 0) && GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW == 0 && id != GetCurrentProcessId() { (*(l as *mut Vec<(HWND, u32)>)).push((h, id)); } 1 } }
+    let mut v: Vec<(HWND, u32)> = vec![]; EnumWindows(Some(each), &mut v as *mut _ as isize); let want = exe.to_string_lossy().to_lowercase();
+    v.retain(|(_, id)| { let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, *id); if p.is_null() { return false; } let (mut b, mut n) = ([0u16; 1024], 1024); let ok = QueryFullProcessImageNameW(p, 0, b.as_mut_ptr(), &mut n) != 0; CloseHandle(p); ok && String::from_utf16_lossy(&b[..n as usize]).to_lowercase() == want }); v
+} }
+/// Asks them to close. One that copies stays.
+fn close_open(exe: &Path) -> Result<Was, Stop> { unsafe {
+    let v = windows_of(exe); if v.is_empty() { return Ok(Was::Closed); } let seen = v.iter().any(|w| IsWindowVisible(w.0) != 0); let p: Vec<HANDLE> = v.iter().map(|w| OpenProcess(PROCESS_SYNCHRONIZE, 0, w.1)).filter(|h| !h.is_null()).collect(); for w in &v { PostMessageW(w.0, WM_CLOSE, 0, 0); }
+    let end = Instant::now() + Duration::from_secs(6); for h in p { WaitForSingleObject(h, end.saturating_duration_since(Instant::now()).as_millis() as u32); CloseHandle(h); } if windows_of(exe).is_empty() { Ok(if seen { Was::Open } else { Was::Waiting }) } else { Err(Stop::Open) }
+} }
+
+// ---- the work ----
+
+/// How the older one was found: with a window, or beside the clock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Was { Closed, Open, Waiting }
+pub struct Installed { pub was: Was, /** Shortcuts and the entry in Windows' list are there. */ pub whole: bool }
+/// Writes a file beside its place and reads it back. Nobody may change ours while it is read.
+fn stage(p: &Place, me: &Path) -> io::Result<()> {
+    let to = p.fresh(); gone(&to)?; let mut mine = vec![]; io::Read::read_to_end(&mut fs::OpenOptions::new().read(true).share_mode(1).open(me)?, &mut mine)?;
+    { let mut f = fs::File::create_new(&to)?; io::Write::write_all(&mut f, &mine)?; f.sync_all()?; } if patient(|| fs::read(&to))? != mine { return Err(io::Error::from_raw_os_error(ERROR_CRC as i32)); } Ok(())
+}
+/// `desktop`: None leaves the shortcut as it is.
+pub fn install(p: &Place, me: &Path, desktop: Option<bool>) -> Result<Installed, Stop> {
+    if !p.plain() { return Err(Stop::Link); } if p.installed().is_some_and(|v| numbers(&v) > numbers(VERSION)) { return Err(Stop::Newer); }
+    let first = !p.program.exists(); fs::create_dir_all(&p.program).map_err(no)?;
+    // Kaidō may stay open until the new one lies ready and is proven. Then one step: the old one or the new one is there, never neither.
+    let r = stage(p, me).map_err(no).and_then(|()| { let was = close_open(&p.exe())?; patient(|| fs::rename(p.fresh(), p.exe())).map_err(|e| if matches!(e.raw_os_error(), Some(5 | 32)) { Stop::Open } else { no(e) })?; Ok(was) });
+    let was = match r { Ok(v) => v, Err(e) => { let _ = gone(&p.fresh()); if first { let _ = fs::remove_dir(&p.program); } return Err(e); } };
+    // The switch of another Kaidō, one to try out for example, would lead to nothing once that one is thrown away.
+    if !cfg!(test) { place::moved(&p.exe()); }
+    let mut whole = fs::write(p.program.join(BACK), include_bytes!("../assets/Back to Windows.cmd")).is_ok(); whole &= list(p); whole &= link(p, &p.menu);
+    if let (Some(at), Some(want)) = (&p.desktop, desktop) { if want { whole &= link(p, at); } else { unlink(p, at); } } dye(p); Ok(Installed { was, whole })
+}
+/// What somebody would miss if it went, so it stays: things in the bin, copies that aren't finished, and what is only half gone.
+#[derive(Debug, Default, PartialEq, Clone, Copy)]
+pub struct Kept { pub bin: usize, pub copies: usize, pub going: usize }
+pub fn kept(p: &Place) -> Kept { Kept { bin: bin::all().iter().filter(|b| b.state == bin::State::Here).map(|b| b.items.len()).sum(), copies: fs::read_dir(p.home.join("Transfers")).map_or(0, |d| d.flatten().count()), going: bin::waiting().len() } }
+/// Takes the program away, and the list of names, which is made anew any time. `everything`: the settings too.
+pub fn remove(p: &Place, everything: bool) -> Result<(), Stop> {
+    if !p.plain() { return Err(Stop::Link); } close_open(&p.exe())?;
+    // First folders go back to Explorer: nothing may lead to a program that is gone.
+    if !cfg!(test) { let _ = place::turn(false); } aside(p).map_err(|e| Stop::Held(e.raw_os_error().unwrap_or(0)))?; if !cfg!(test) { unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(LISTED).as_ptr()); } }
+    unlink(p, &p.menu); if let Some(d) = &p.desktop { unlink(p, d); } let _ = gone(&p.fresh()); let _ = gone(&p.program.join(BACK)); let _ = fs::remove_dir(&p.program);
+    for d in ["Names", "Opening", LOGO].iter().chain(everything.then_some(&"Problems")) { clear(&p.home.join(d)); }
+    if everything { for f in ["theme.txt", "language.txt", "views.txt", "views.new", "folder views.txt", "save key.txt", "place.txt", "place before.txt", "gave back.txt"] { let _ = gone(&p.home.join(f)); } }
+    // These two go only when they are empty.
+    for d in ["Bin", "History", "Transfers"] { let _ = fs::remove_dir(p.home.join(d)); } let _ = fs::remove_dir(&p.home); Ok(())
+}
+/// One of our own folders with only files in it. Never through a link.
+fn clear(d: &Path) { if fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()) { if let Ok(v) = fs::read_dir(d) { for f in v.flatten() { if f.file_type().is_ok_and(|t| t.is_file()) { let _ = gone(&f.path()); } } } let _ = fs::remove_dir(d); } }
+/// A running program can't be deleted, but it can be moved. Windows clears its folder for temporary files itself.
+fn aside(p: &Place) -> io::Result<()> { let exe = p.exe(); if fs::remove_file(&exe).is_ok() || !exe.exists() { return Ok(()); } let n = format!("kaido-removed-{}.tmp", std::process::id()); patient(|| fs::rename(&exe, std::env::temp_dir().join(&n)).or_else(|_| fs::rename(&exe, p.program.with_file_name(&n)))) }
+
+/// Started with "Run as administrator" while the person's other programs have fewer rights. Nothing here needs them.
+fn raised() -> bool { unsafe { let mut t = null_mut(); if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t) == 0 { return false; } let (mut k, mut n) = (0i32, 0); let ok = GetTokenInformation(t, TokenElevationType, &mut k as *mut _ as _, 4, &mut n) != 0; CloseHandle(t); ok && k == TokenElevationTypeFull } }
+fn tell(s: &str) { unsafe { MessageBoxW(null_mut(), wide(s).as_ptr(), wide("Kaidō").as_ptr(), MB_OK | MB_ICONWARNING); } }
+pub fn open(p: &Place) -> bool { again(p, Was::Open) }
+/// Starts the new one the way the older one was found.
+fn again(p: &Place, was: Was) -> bool { let mut c = std::process::Command::new(p.exe()); if was == Was::Waiting { c.arg(crate::early::QUIET); } was != Was::Closed && c.current_dir(&p.program).spawn().is_ok() }
+
+/// Runs the setup and returns its exit code. None: this start isn't the setup's.
+pub fn run() -> Option<i32> {
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect(); let me = std::env::current_exe().ok()?; let mode = mode(&args, &me)?; let quiet = args.iter().any(|a| a == "--silent"); crate::theme::load(); crate::words::load();
+    let refuse = |s: &str, c| { if !quiet { tell(s); } Some(c) }; if raised() { return refuse(tr("Kaidō is only for your own Windows account and needs no administrator. Open this file with a double click."), 6); }
+    let Some(p) = Place::get() else { return refuse(tr("Windows didn't say where your programs belong."), 1) }; unsafe { CreateMutexW(null(), 0, wide("Local\\Kaido.Setup").as_ptr()); if GetLastError() == ERROR_ALREADY_EXISTS { return refuse(tr("Kaidō's setup is open already."), 7); } }
+    if quiet { return Some(match mode { Mode::Install => install(&p, &me, None).map(|d| { again(&p, d.was); }), Mode::Remove => remove(&p, false) }.map_or_else(|e| e.code(), |()| 0)); }
+    Some(crate::doorway::show(mode, p, me))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn made_up(n: &str) -> (PathBuf, Place) { let b = bin::home().join(n); fs::create_dir_all(&b).unwrap(); let p = Place { program: b.join("Programs").join("Kaido"), home: b.join("Kaido"), menu: b.join("Menu").join("Kaidō.lnk"), desktop: Some(b.join("Kaidō.lnk")) }; (b, p) }
+    #[test]
+    fn a_name_or_a_word_makes_it_the_setup() {
+        let m = |a: &[&str], e: &str| mode(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>(), Path::new(e)); assert_eq!(m(&[], r"C:\d\Kaido Setup 0.9.0.exe"), Some(Mode::Install)); assert_eq!(m(&["--uninstall"], r"C:\p\Kaido.exe"), Some(Mode::Remove)); assert_eq!(m(&[], r"C:\Setups\Kaido.exe"), None); assert_eq!(m(&["--open", r"C:\setup"], r"C:\p\Kaido.exe"), None);
+        assert!(numbers("1.10.0") > numbers("1.9.9") && numbers("1.0") < numbers("1.0.1"));
+    }
+    fn foreign(to: &Path, at: &Path) { let (t, a) = (wide(&to.to_string_lossy()), wide(&at.to_string_lossy())); com(move || unsafe { let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?; l.SetPath(PCWSTR(t.as_ptr()))?; l.cast::<IPersistFile>()?.Save(PCWSTR(a.as_ptr()), true) }).unwrap(); }
+    #[test]
+    fn puts_in_and_takes_out_only_its_own() {
+        let (b, p) = made_up("setup"); let me = b.join("Kaido Setup.exe"); fs::write(&me, b"made up, one").unwrap(); let r = install(&p, &me, Some(true)).unwrap(); assert!(r.was == Was::Closed && r.whole); assert_eq!(fs::read(p.exe()).unwrap(), b"made up, one"); assert!(p.menu.is_file() && p.on_desktop() && p.program.join(BACK).is_file() && !p.fresh().exists());
+        // Again with another file, and the shortcut on the desktop goes on wish.
+        fs::write(&me, b"made up, two").unwrap(); install(&p, &me, None).unwrap(); assert!(p.on_desktop()); install(&p, &me, Some(false)).unwrap(); assert!(!p.on_desktop()); assert_eq!(fs::read(p.exe()).unwrap(), b"made up, two");
+        // What isn't ours stays: a shortcut to something else, a file somebody put there, the bin with its lists, an unfinished copy.
+        let other = b.join("elsewhere.exe"); fs::write(&other, "x").unwrap(); foreign(&other, p.desktop.as_ref().unwrap()); fs::write(p.program.join("mine.txt"), "x").unwrap();
+        for d in ["Names", "Opening", "Problems", "Bin", "History", "Transfers"] { fs::create_dir_all(p.home.join(d)).unwrap(); fs::write(p.home.join(d).join("a"), "x").unwrap(); } fs::write(p.home.join("theme.txt"), "Umi").unwrap(); assert_eq!(kept(&p).copies, 1);
+        install(&p, &me, Some(true)).unwrap(); assert_eq!(leads(p.desktop.as_ref().unwrap()), Some(other.to_string_lossy().to_lowercase())); remove(&p, false).unwrap(); assert!(!p.exe().exists() && !p.menu.exists() && p.on_desktop() && p.program.join("mine.txt").exists() && !p.program.join(BACK).exists()); let is = |s: &str| p.home.join(s).exists(); assert!(!is("Names") && !is("Opening") && is("Problems") && is("theme.txt") && is(r"Bin\a") && is(r"History\a") && is(r"Transfers\a"));
+        remove(&p, true).unwrap(); assert!(!is("Problems") && !is("theme.txt") && is(r"Bin\a") && is(r"History\a") && is(r"Transfers\a"));
+    }
+    /// The shortcut on the desktop follows the theme, each with a file of its own, and only ours.
+    #[test]
+    fn the_shortcut_wears_the_theme() {
+        let shows = |at: &Path| { let a = wide(&at.to_string_lossy()); com(move || unsafe { let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?; l.cast::<IPersistFile>()?.Load(PCWSTR(a.as_ptr()), STGM_READ)?; let (mut b, mut n) = ([0u16; 1024], 0); l.GetIconLocation(&mut b, &mut n)?; Ok(PathBuf::from(String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)]))) }).unwrap() };
+        let (b, p) = made_up("dyed"); let me = b.join("Kaido Setup.exe"); fs::write(&me, "made up").unwrap(); crate::theme::try_on(2); install(&p, &me, Some(true)).unwrap(); let d = p.desktop.clone().unwrap(); let dusk = p.home.join(LOGO).join("Dusk.ico"); assert_eq!((shows(&d), shows(&p.menu)), (dusk.clone(), PathBuf::new())); assert_eq!(fs::read(&dusk).unwrap()[..6], [0, 0, 1, 0, 10, 0]);
+        let when = fs::metadata(&dusk).unwrap().modified().unwrap(); assert!(!dye(&p)); crate::theme::try_on(7); assert!(dye(&p)); assert!(shows(&d).ends_with("Sumi.ico") && leads(&d) == leads(&p.menu)); crate::theme::try_on(crate::mark::GREEN); assert!(dye(&p)); assert_eq!(shows(&d), p.exe()); assert!(!p.home.join(LOGO).join("Pine.ico").exists());
+        // An update keeps the colours, a shortcut to something else is left alone.
+        crate::theme::try_on(2); install(&p, &me, None).unwrap(); assert_eq!(shows(&d), dusk); assert_eq!(fs::metadata(&dusk).unwrap().modified().unwrap(), when); let other = b.join("elsewhere.exe"); fs::write(&other, "x").unwrap(); foreign(&other, &d); crate::theme::try_on(0); assert!(!dye(&p)); assert_eq!(shows(&d), PathBuf::new());
+        remove(&p, false).unwrap(); assert!(!p.home.join(LOGO).exists() && d.exists()); crate::theme::try_on(0);
+    }
+    #[test]
+    fn a_link_stops_it() {
+        let (b, p) = made_up("linked"); let me = b.join("Setup.exe"); fs::write(&me, "x").unwrap(); let to = b.join("elsewhere"); fs::create_dir_all(&to).unwrap(); fs::create_dir_all(p.program.parent().unwrap()).unwrap(); let ok = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&p.program).arg(&to).output().unwrap().status.success(); assert!(ok);
+        assert_eq!(install(&p, &me, None).err(), Some(Stop::Link)); assert_eq!(remove(&p, true), Err(Stop::Link)); assert_eq!(fs::read_dir(&to).unwrap().count(), 0); fs::remove_dir(&p.program).unwrap();
+        assert!(matches!(install(&p, &b.join("not there.exe"), None), Err(Stop::Windows(2)))); assert!(!p.program.exists());
+    }
+}

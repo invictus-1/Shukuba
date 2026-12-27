@@ -1,0 +1,143 @@
+//! The first tests of all: what must never happen. Only made-up folders, in a folder of our own.
+use crate::{bin::*, safe::*};
+use std::{fs, path::{Path, PathBuf}, process::Command, sync::Mutex};
+
+/// One after the other: they share the bin.
+static ONE: Mutex<()> = Mutex::new(());
+pub fn ground(name: &str) -> (std::sync::MutexGuard<'static, ()>, PathBuf) {
+    let g = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(std::env::var_os("KAIDO_HOME").is_some(), "tests need a KAIDO_HOME of their own");
+    let _ = fs::create_dir_all(home());
+    let d = home().parent().unwrap().join("ground").join(format!("{name} {}", now()));
+    fs::create_dir_all(&d).unwrap();
+    (g, PathBuf::from(fs::canonicalize(&d).unwrap().to_str().unwrap().trim_start_matches(r"\\?\")))
+}
+fn junction(at: &Path, to: &Path) { assert!(Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output().unwrap().status.success()); }
+fn item(n: &str, dir: bool) -> Item { Item { name: n.into(), dir, size: 0 } }
+fn s(p: &Path) -> &str { p.to_str().unwrap() }
+fn find(id: &str) -> Batch { all().into_iter().find(|b| b.id == id).unwrap() }
+fn for_good(id: &str) -> Tally { let b = find(id); give_up(&b).unwrap(); let t = Tally::default(); assert!(finish(&b.bin, &format!("{id}.going"), &t), "something stayed"); t }
+fn n(a: &std::sync::atomic::AtomicU64) -> u64 { a.load(std::sync::atomic::Ordering::Relaxed) }
+fn long(p: &Path) -> PathBuf { PathBuf::from(format!(r"\\?\{}", s(p))) }
+
+#[test]
+fn never_through_a_link() {
+    let (_g, d) = ground("links");
+    let (out, x) = (d.join("outside"), d.join("gone"));
+    fs::create_dir_all(out.join("deep")).unwrap(); fs::create_dir_all(x.join("a")).unwrap();
+    for f in ["one.txt", "deep/two.txt", "hard.txt"] { fs::write(out.join(f), "stays").unwrap(); }
+    junction(&x.join("node_modules"), &out); junction(&x.join("a").join("to deep"), &out.join("deep")); junction(&x.join("a").join("loop"), &x);
+    fs::hard_link(out.join("hard.txt"), x.join("second name.txt")).unwrap();
+    fs::write(x.join("protected.txt"), "x").unwrap(); let mut p = fs::metadata(x.join("protected.txt")).unwrap().permissions(); p.set_readonly(true); fs::set_permissions(x.join("protected.txt"), p).unwrap();
+    for f in ["dot.", "space ", "桜の庭.txt", "con"] { fs::write(long(&x).join(f), "x").unwrap(); }
+    let mut deep = long(&x); for i in 0..9 { deep = deep.join(format!("{i} {}", "long ".repeat(9).trim())); fs::create_dir(&deep).unwrap(); } fs::write(deep.join("end.txt"), "x").unwrap();
+    assert!(s(&deep).len() > 300);
+    let r = away(s(&d), &[item("gone", true)], &Tally::default());
+    assert_eq!((r.moved, r.failed.len()), (1, 0)); assert!(!x.exists());
+    let t = for_good(&r.id);
+    assert_eq!((n(&t.files), n(&t.links), n(&t.failed)), (8, 3, 0)); // 7 of its own and the note
+    for f in ["one.txt", "deep/two.txt", "hard.txt"] { assert_eq!(fs::read_to_string(out.join(f)).unwrap(), "stays"); }
+    // Symbolic links, where Windows lets us make them (the throwaway Windows does).
+    fs::create_dir(d.join("sym")).unwrap();
+    if std::os::windows::fs::symlink_dir(&out, d.join("sym").join("folder")).is_ok() {
+        std::os::windows::fs::symlink_file(out.join("one.txt"), d.join("sym").join("file.txt")).unwrap(); std::os::windows::fs::symlink_dir(&out, d.join("sym alone")).unwrap();
+        let r = away(s(&d), &[item("sym", true), item("sym alone", true)], &Tally::default()); assert_eq!(r.moved, 2); let t = for_good(&r.id); assert_eq!((n(&t.links), n(&t.failed)), (3, 0)); println!("symbolic links tried");
+    } else { println!("symbolic links NOT tried"); }
+    // A link chosen by itself: only the link goes, and it comes back as a link.
+    junction(&d.join("alone"), &out);
+    let r = away(s(&d), &[item("alone", true)], &Tally::default()); assert_eq!(r.moved, 1); assert_eq!(back(&find(&r.id)).moved, 1); assert!(d.join("alone").join("one.txt").exists());
+    let r = away(s(&d), &[item("alone", true)], &Tally::default()); for_good(&r.id);
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 3); assert_eq!(fs::read_to_string(out.join("one.txt")).unwrap(), "stays");
+}
+
+/// Somebody swaps folders for links, over and over, while everything is being deleted.
+#[test]
+fn never_through_a_link_put_there_meanwhile() {
+    let (_g, d) = ground("race");
+    let out = d.join("outside"); fs::create_dir(&out).unwrap(); for i in 0..200 { fs::write(out.join(format!("item {i}.uasset")), "stays").unwrap(); }
+    let mut swapped = 0;
+    for round in 0..6 {
+        let x = d.join("gone"); for k in 0..40 { fs::create_dir_all(x.join(format!("f{k}")).join("in")).unwrap(); for i in 0..30 { fs::write(x.join(format!("f{k}")).join("in").join(format!("item {i}.uasset")), "x").unwrap(); } }
+        let r = away(s(&d), &[item("gone", true)], &Tally::default()); assert_eq!(r.moved, 1);
+        let b = find(&r.id); give_up(&b).unwrap(); let name = format!("{}.going", b.id);
+        let place = PathBuf::from(&b.bin).join(&name).join("0"); let over = std::sync::atomic::AtomicBool::new(false);
+        swapped += std::thread::scope(|sc| {
+            let h = sc.spawn(|| { let mut c = 0; let mut k = round; while !over.load(std::sync::atomic::Ordering::Relaxed) { k = (k + 7) % 40; let f = place.join(format!("f{k}")).join("in"); if fs::rename(&f, d.join(format!("taken {round} {k} {c}"))).is_ok() && Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&f).arg(&out).output().is_ok_and(|o| o.status.success()) { c += 1; } if c > 25 { break; } } c });
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            for _ in 0..5 { let t = Tally::default(); if finish(&b.bin, &name, &t) { break; } }
+            over.store(true, std::sync::atomic::Ordering::Relaxed); h.join().unwrap()
+        });
+        for _ in 0..3 { if finish(&b.bin, &name, &Tally::default()) { break; } }
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 200);
+    }
+    println!("{swapped} folders swapped for links meanwhile"); assert!(swapped > 0);
+}
+
+#[test]
+fn never_the_wrong_folder() {
+    let (_g, d) = ground("wrong");
+    let sys = std::env::var("SystemRoot").unwrap(); let me = std::env::var("USERPROFILE").unwrap();
+    for p in [r"C:\", "C:", r"D:\", r"C:\Something", r"D:\生活 Suite", r"d:\生活 suite", r"D:\生活 Suite\Zakki", r"D:\生活 Suite\街道\src", r"\\server\share\x", r"\\?\C:\a\b", r"relative\x", "", &sys, &format!(r"{sys}\System32"), r"C:\Program Files\X", r"C:\ProgramData\X", &me, &format!(r"{me}\Desktop"), &format!(r"{me}\Documents"), &format!(r"{me}\AppData"), &format!(r"{me}\AppData\Local"), s(home()), &format!(r"{}\Bin\x", s(home())), r"D:\.kaido\x", std::env::current_exe().unwrap().parent().unwrap().to_str().unwrap()] { assert!(may(p).is_err(), "{p}"); }
+    // The one it's for, and things with nearly the same name.
+    for p in [&format!(r"{me}\Desktop\生活 Suite") as &str, r"D:\生活 Suite 2\x", r"D:\Other\生活 Suite", &format!(r"{me}\Desktop\x")] { assert_eq!(may(p), Ok(()), "{p}"); }
+    // A path through a link, a link as the folder, a file as the folder, one that isn't there.
+    fs::create_dir_all(d.join("real").join("x")).unwrap(); junction(&d.join("way"), &d.join("real"));
+    let r = away(s(&d.join("way")), &[item("x", true)], &Tally::default()); assert_eq!(r.failed[0].1, Why::Link);
+    fs::create_dir(d.join("real").join("x").join("y")).unwrap(); let r = away(&format!(r"{}\way\x", s(&d)), &[item("y", true)], &Tally::default()); assert_eq!(r.failed[0].1, Why::Elsewhere);
+    assert_eq!(away(&format!(r"{}\none", s(&d)), &[item("y", true)], &Tally::default()).failed[0].1, Why::NotThere);
+    // Names that lead somewhere, and something else of the same name.
+    for name in ["..", ".", r"x\y", "x/y", "", "a\nb"] { let r = away(s(&d.join("real")), &[item(name, true)], &Tally::default()); assert_eq!((r.moved, r.failed.len()), (0, 1), "{name:?}"); }
+    assert_eq!(away(s(&d.join("real")), &[item("x", false)], &Tally::default()).failed[0].1, Why::Changed);
+    assert!(d.join("real").join("x").join("y").exists());
+    // Only what lies in the bin under a name of ours is ever deleted for good.
+    assert!(!finish(s(&d), "real", &Tally::default())); assert!(!finish(s(&d), "real.going", &Tally::default())); assert!(d.join("real").exists());
+}
+
+#[test]
+fn back_again() {
+    let (_g, d) = ground("back");
+    fs::create_dir_all(d.join("a").join("b")).unwrap(); fs::write(d.join("a").join("b").join("桜.txt"), "words").unwrap(); let before = fs::metadata(d.join("a").join("b").join("桜.txt")).unwrap().modified().unwrap();
+    for i in 0..300 { fs::write(d.join(format!("f {i}.png")), "x").unwrap(); }
+    let r = away(s(&d), &[item("a", true)], &Tally::default()); let b = find(&r.id); assert_eq!(b.from, s(&d));
+    assert_eq!(measure(&b, &Tally::default()), Some((1, 5))); assert_eq!(find(&r.id).sum, Some((1, 5)));
+    // Something new is in its place: it stays in the bin, and nothing is overwritten.
+    fs::write(d.join("a"), "new").unwrap(); let q = back(&b); assert_eq!((q.moved, q.failed[0].1), (0, Why::Taken)); assert_eq!(fs::read_to_string(d.join("a")).unwrap(), "new");
+    fs::remove_file(d.join("a")).unwrap(); let q = back(&b); assert_eq!((q.moved, q.failed.len()), (1, 0));
+    assert_eq!(fs::metadata(d.join("a").join("b").join("桜.txt")).unwrap().modified().unwrap(), before); assert!(matches!(find(&r.id).state, State::Back(_)));
+    // Many files, one missing.
+    let mut v: Vec<Item> = (0..300).map(|i| item(&format!("f {i}.png"), false)).collect(); v.push(item("not there.png", false));
+    let r = away(s(&d), &v, &Tally::default()); assert_eq!((r.moved, r.failed.len()), (300, 1)); assert_eq!(fs::read_dir(&d).unwrap().count(), 1);
+    let q = back(&find(&r.id)); assert_eq!((q.moved, q.failed.len()), (300, 0)); assert_eq!(fs::read_dir(&d).unwrap().count(), 301);
+    // Stopped before it began: everything stays, and the bin has no empty rest.
+    let t = Tally::default(); t.stop.store(true, std::sync::atomic::Ordering::Relaxed); let r = away(s(&d), &v, &t); assert_eq!(r.moved, 0); assert_eq!(fs::read_dir(&d).unwrap().count(), 301);
+    // Something in it is open: Windows refuses, and nothing changes.
+    let f = fs::File::open(d.join("a").join("b").join("桜.txt")).unwrap(); let r = away(s(&d), &[item("a", true)], &Tally::default()); assert_eq!((r.moved, r.failed[0].1), (0, Why::Denied)); drop(f);
+    // Interrupted while deleting for good: the rest goes the next time.
+    let r = away(s(&d), &v, &Tally::default()); let b = find(&r.id); give_up(&b).unwrap(); assert!(back(&b).moved == 0); let t = Tally::default(); t.stop.store(true, std::sync::atomic::Ordering::Relaxed); assert!(!finish(&b.bin, &format!("{}.going", b.id), &t));
+    assert!(matches!(find(&r.id).state, State::Going)); let w = waiting(); assert_eq!(w.len(), 1); assert!(finish(&w[0].0, &w[0].1, &Tally::default())); assert!(matches!(find(&r.id).state, State::Gone(_))); assert!(waiting().is_empty());
+}
+
+/// What is damaged is said to be damaged: never empty, never gone, never something Windows doesn't allow.
+#[test]
+fn damaged_is_neither_empty_nor_gone() {
+    use std::sync::atomic::Ordering::Relaxed; for c in [23, 1117, 1392, 1393] { assert!(Why::of(c).torn() && Why::of(c).code() == c); } for c in [2, 3, 5, 21, 32, 145] { assert!(!Why::of(c).torn()); }
+    let (_g, d) = ground("torn"); for f in ["whole", "all (torn)", "part (half torn)"] { fs::create_dir(d.join(f)).unwrap(); for i in 0..1500 { fs::write(d.join(f).join(format!("a fairly long name, so that one look isn't enough {i}.txt")), "x").unwrap(); } }
+    let l = |f: &str| crate::list::read(s(&d.join(f))); assert_eq!(l("all (torn)").err(), Some(Why::Torn(1392))); let (_, v, t) = l("part (half torn)").unwrap(); assert!(!v.is_empty() && v.len() < 1500 && t == Some(Why::Torn(1392))); let (_, v, t) = l("whole").unwrap(); assert!(v.len() == 1500 && t.is_none());
+    fs::create_dir(d.join("empty (half torn)")).unwrap(); // Empty, and the end can't be read: that is an error, too.
+    let x = l("empty (half torn)"); assert!(x.is_err() || x.unwrap().1.is_empty());
+    let v = crate::space::Live::default(); crate::space::run(&[s(&d).into()], true, &v); assert_eq!((n(&v.torn), n(&v.shut)), (3, 0)); assert!(n(&v.files) >= 1500 && n(&v.files) < 3000);
+    let w = crate::deep::Deep::start(s(&d), "fairly", std::sync::Arc::new(|| {})); while !w.done() && w.torn() < 3 { std::thread::sleep(std::time::Duration::from_millis(5)); } assert_eq!(w.torn(), 3);
+    // It goes into the bin as one thing, and comes back.
+    let r = away(s(&d), &[item("all (torn)", true)], &Tally::default()); assert_eq!(r.moved, 1); assert_eq!(back(&find(&r.id)).moved, 1); assert!(d.join("all (torn)").is_dir());
+    // In the bin a note that can't be read is counted, and the others are still there.
+    all(); assert_eq!(TORN.load(Relaxed), 0); let r = away(s(&d), &[item("whole", true)], &Tally::default()); let b = find(&r.id); let mark = Path::new(&b.bin).join(&b.id).join("torn"); fs::write(&mark, "").unwrap();
+    assert!(!all().iter().any(|x| x.id == b.id)); assert_eq!(TORN.load(Relaxed), 1); fs::remove_file(&mark).unwrap(); assert_eq!(back(&find(&r.id)).moved, 1); assert_eq!(TORN.load(Relaxed), 0);
+}
+
+/// The large files go first, and by then nothing else has gone. Links are left to the rest.
+#[test]
+fn large_ones_first() {
+    let (_g, d) = ground("large"); let out = d.join("outside"); fs::create_dir(&out).unwrap(); fs::write(out.join("big.bin"), vec![1u8; 3 << 20]).unwrap(); let x = d.join("gone");
+    for i in 0..20 { let p = x.join(format!("f{i}")).join("in"); fs::create_dir_all(&p).unwrap(); fs::write(p.join("big.bin"), vec![1u8; (1 << 20) + i * 1000]).unwrap(); for k in 0..20 { fs::write(p.join(format!("s{k}")), "x").unwrap(); } } junction(&x.join("way"), &out);
+    let r = away(s(&d), &[item("gone", true)], &Tally::default()); assert_eq!(r.moved, 1); let t = for_good(&r.id); assert_eq!((n(&t.files), n(&t.links), n(&t.failed)), (20 * 21 + 1, 1, 0)); assert_eq!(fs::metadata(out.join("big.bin")).unwrap().len(), 3 << 20);
+}

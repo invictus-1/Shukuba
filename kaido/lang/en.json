@@ -1,0 +1,150 @@
+{
+ "Almost all of it is gone. {n} files couldn't be deleted. Kaidō tries again the next time it starts.": [
+  "Almost all of it is gone. {n} file couldn't be deleted. Kaidō tries again the next time it starts.",
+  "Almost all of it is gone. {n} files couldn't be deleted. Kaidō tries again the next time it starts."
+ ],
+ "Rename {n} things": [
+  "Rename {n} thing",
+  "Rename {n} things"
+ ],
+ "Stopped. {n} files are finished and stay in “{to}”.": [
+  "Stopped. {n} file is finished and stays in “{to}”.",
+  "Stopped. {n} files are finished and stay in “{to}”."
+ ],
+ "in {n} folders": [
+  "in {n} folder",
+  "in {n} folders"
+ ],
+ "the first {n} are shown": [
+  "the first {n} is shown",
+  "the first {n} are shown"
+ ],
+ "{a} of {n} files": [
+  "{a} of {n} file",
+  "{a} of {n} files"
+ ],
+ "{a} of {n} things": [
+  "{a} of {n} thing",
+  "{a} of {n} things"
+ ],
+ "{n} chosen": [
+  "{n} chosen",
+  "{n} chosen"
+ ],
+ "{n} deleted things are still in Kaidō's bin. They stay there until you install Kaidō again. To put them back or delete them for good, open Kaidō first.": [
+  "{n} deleted thing is still in Kaidō's bin. It stays there until you install Kaidō again. To put it back or delete it for good, open Kaidō first.",
+  "{n} deleted things are still in Kaidō's bin. They stay there until you install Kaidō again. To put them back or delete them for good, open Kaidō first."
+ ],
+ "{n} deletions": [
+  "{n} deletion",
+  "{n} deletions"
+ ],
+ "{n} deletions can't be read: the drive is damaged there.": [
+  "{n} deletion can't be read: the drive is damaged there.",
+  "{n} deletions can't be read: the drive is damaged there."
+ ],
+ "{n} entries in the drive's table couldn't be read.": [
+  "{n} entry in the drive's table couldn't be read.",
+  "{n} entries in the drive's table couldn't be read."
+ ],
+ "{n} files": [
+  "{n} file",
+  "{n} files"
+ ],
+ "{n} files are there already": [
+  "{n} file is there already",
+  "{n} files are there already"
+ ],
+ "{n} files couldn't be copied. “{a}”: {why}": [
+  "{n} file couldn't be copied. “{a}”: {why}",
+  "{n} files couldn't be copied. “{a}”: {why}"
+ ],
+ "{n} files were left out.": [
+  "{n} file was left out.",
+  "{n} files were left out."
+ ],
+ "{n} folders": [
+  "{n} folder",
+  "{n} folders"
+ ],
+ "{n} folders are damaged and couldn't be read": [
+  "{n} folder is damaged and couldn't be read",
+  "{n} folders are damaged and couldn't be read"
+ ],
+ "{n} folders are damaged on the drive, so what is in them isn't counted.": [
+  "{n} folder is damaged on the drive, so what is in it isn't counted.",
+  "{n} folders are damaged on the drive, so what is in them isn't counted."
+ ],
+ "{n} folders couldn't be read.": [
+  "{n} folder couldn't be read.",
+  "{n} folders couldn't be read."
+ ],
+ "{n} folders on {d} are damaged, “{p}” is one of them.": [
+  "{n} folder on {d} is damaged: “{p}”.",
+  "{n} folders on {d} are damaged, “{p}” is one of them."
+ ],
+ "{n} folders that Windows doesn't let you see": [
+  "{n} folder that Windows doesn't let you see",
+  "{n} folders that Windows doesn't let you see"
+ ],
+ "{n} folders, not counted along": [
+  "{n} folder, not counted along",
+  "{n} folders, not counted along"
+ ],
+ "{n} links: only the links go, not what they lead to.": [
+  "{n} link: only the link goes, not what it leads to.",
+  "{n} links: only the links go, not what they lead to."
+ ],
+ "{n} minutes left": [
+  "{n} minute left",
+  "{n} minutes left"
+ ],
+ "{n} more after this": [
+  "{n} more after this",
+  "{n} more after this"
+ ],
+ "{n} more that are waiting have not begun yet and won't be done.": [
+  "One more that is waiting has not begun yet and won't be done.",
+  "{n} more that are waiting have not begun yet and won't be done."
+ ],
+ "{n} names can't be like that. Nothing is renamed until they can.": [
+  "{n} name can't be like that. Nothing is renamed until it can.",
+  "{n} names can't be like that. Nothing is renamed until they can."
+ ],
+ "{n} seconds left": [
+  "{n} second left",
+  "{n} seconds left"
+ ],
+ "{n} things": [
+  "{n} thing",
+  "{n} things"
+ ],
+ "{n} things are back where each was, {long}.": [
+  "{n} thing is back where it was, {long}.",
+  "{n} things are back where each was, {long}."
+ ],
+ "{n} things have new names.": [
+  "{n} thing has a new name.",
+  "{n} things have new names."
+ ],
+ "{place}, {n} times": [
+  "{place}, {n} time",
+  "{place}, {n} times"
+ ],
+ "{s} ({n} bytes)": [
+  "{s} ({n} byte)",
+  "{s} ({n} bytes)"
+ ],
+ "{what}: {n} files found so far, {all}": [
+  "{what}: {n} file found so far, {all}",
+  "{what}: {n} files found so far, {all}"
+ ],
+ "“{a}” and {n} more": [
+  "“{a}” and {n} more",
+  "“{a}” and {n} more"
+ ],
+ "“{a}” stayed as it was, and {n} more. {why}": [
+  "“{a}” stayed as it was, and {n} more. {why}",
+  "“{a}” stayed as it was, and {n} more. {why}"
+ ]
+}

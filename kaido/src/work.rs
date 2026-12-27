@@ -1,0 +1,156 @@
+//! What happens behind the window, so that it never waits: one thread for the bin, one that frees the space, short ones for looking.
+use crate::{bin::{self, *}, courier::{self, Clash, Courier, Left}, list::{self, By, Row}, problem_list::Problem, problems::{note, Detail}, safe::{self, Tally, Why}, shift::{self, Shifted}};
+use std::{collections::HashSet, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::*}, mpsc::*, Arc, Mutex}, thread::{self, JoinHandle}, time::{Duration, Instant}};
+use windows_sys::Win32::Storage::FileSystem::*;
+
+pub enum Do { /** Into the bin; for good if `good`. */ Away { from: String, items: Vec<Item>, good: bool, wait: Option<JoinHandle<()>> }, Back(Batch), Give(Vec<Batch>), /** A new place or name, or that taken back. */ Shift { from: String, to: String, v: Vec<(Item, String)>, undo: bool }, Make(String), Unmake(String, String), /** A new file of a kind, and that one into the bin again unless somebody worked on it. */ Blank(String, Arc<crate::kin::Blank>), Unblank(String, String, u64), /** Copied and checked: what was to move leaves its old place, into the bin. */ Settle(courier::Done, courier::Away, courier::Busy), /** Copies into the bin again. What was moved comes back first. */ Uncarry { batches: Vec<Batch>, to: String, tops: Vec<(Item, u64)> }, /** The history of the bin, what is over. */ Forget, Tell }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Did { Away, Good, Back, Give }
+pub struct Drive { pub at: String, pub free: u64, pub all: u64 }
+pub enum News { Listed(u64, Result<(String, Vec<Row>, Option<Why>), Why>), Did(Did, Report, Duration), Bin(Vec<Batch>), Drives(Vec<Drive>), /** Something was freed, or not all of it could be. */ Freed { left: u64 }, Unopened, Shifted { from: String, to: String, r: Shifted, undo: bool, v: Vec<Item> }, Made(String, Result<String, Why>), Unmade(Result<(), Why>), Blank(String, Result<(String, u64), Why>), Unblank(Result<(), Why>), /** From the programs behind the right button. */ Others(crate::others::Said), Clash(Clash), Carried(courier::Done), /** What isn't finished and can go on. */ Lefts(Vec<Left>), Uncarried(bool, Result<(), Why>), Seen(String, crate::look::Seen), /** The key for "Save as" was pressed, for this folder. */ Saved(String, crate::saveas::How) }
+/// What is being freed right now.
+#[derive(Clone)]
+pub struct Freeing { pub t: Arc<Tally>, pub all: Option<(u64, u64)> }
+
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+pub struct Work { pub courier: Courier, /** The menus of other programs. */ pub others: Sender<crate::others::Ask>, pub news: Receiver<News>, tell: Sender<News>, wake: Wake, jobs: Sender<Do>, pending: Arc<AtomicUsize>, counting: Arc<Mutex<Option<Arc<Tally>>>>, moving: Arc<Tally>, sweep: Sender<()>, pub freeing: Arc<Mutex<Option<Freeing>>>, pub paused: Arc<AtomicBool>, over: Arc<AtomicBool>, hands: Vec<JoinHandle<()>> }
+
+fn wrong(p: Problem, w: Why) { note(p, match w.code() { 0 => Detail::None, c => Detail::System(c as i32) }); }
+
+impl Work {
+    pub fn start(wake: Wake) -> Work {
+        let (tell, news) = channel(); let (jobs, todo) = channel::<Do>(); let (sweep, go) = channel::<()>();
+        let (pending, counting, moving) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(None::<Arc<Tally>>)), Arc::new(Tally::default()));
+        // Two workers send the list of the bin. Reading and sending is one step, so an older list never arrives after a newer one.
+        let lists = Arc::new(Mutex::new(())); let (freeing, paused, over) = (Arc::new(Mutex::new(None::<Freeing>)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let mut hands = vec![];
+        { // the bin
+            let (lists, tell, wake, pending, counting, moving, over, sweep) = (lists.clone(), tell.clone(), wake.clone(), pending.clone(), counting.clone(), moving.clone(), over.clone(), sweep.clone());
+            hands.push(thread::spawn(move || {
+                let say = |n: News| { let _ = tell.send(n); wake(); };
+                let mut uncounted: Vec<Batch> = vec![];
+                loop {
+                    // With nothing to do, it counts what is in the bin. The next job comes first, always: an open folder can't be moved.
+                    let job = match todo.try_recv() { Ok(j) => j, Err(TryRecvError::Disconnected) => break, Err(TryRecvError::Empty) => {
+                        if let Some(b) = uncounted.pop() {
+                            let t = Arc::new(Tally::default()); *counting.lock().unwrap() = Some(t.clone());
+                            if pending.load(Acquire) == 0 { bin::measure(&b, &t); }
+                            *counting.lock().unwrap() = None;
+                            if t.stopped() { uncounted.push(b); } else if uncounted.is_empty() { let _hold = lists.lock().unwrap(); say(News::Bin(bin::all())); }
+                            continue;
+                        }
+                        match todo.recv() { Ok(j) => j, Err(_) => break }
+                    } };
+                    if over.load(Acquire) { break; }
+                    let t = Instant::now();
+                    let done = match job {
+                        Do::Away { from, items, good, wait } => {
+                            if let Some(w) = wait { let _ = w.join(); }
+                            let quiet = crate::pics::hold(); let mut r = bin::away(&from, &items, &moving); drop(quiet);
+                            let d = t.elapsed();
+                            for (_, w) in r.failed.iter().filter(|f| !matches!(f.1, Why::Lock(_) | Why::NotThere | Why::Stopped)).take(3) { wrong(Problem::Away, *w); }
+                            if good && r.moved > 0 { if let Some(b) = bin::all().into_iter().find(|b| b.id == r.id) { match bin::give_up(&b) { Ok(()) => { let _ = sweep.send(()); } Err(w) => { wrong(Problem::Free, w); r.failed.push((String::new(), w)); } } } }
+                            Some(News::Did(if good { Did::Good } else { Did::Away }, r, d))
+                        }
+                        Do::Back(b) => { let r = bin::back(&b); for (_, w) in r.failed.iter().filter(|f| f.1 != Why::Taken).take(3) { wrong(Problem::Back, *w); } Some(News::Did(Did::Back, r, t.elapsed())) }
+                        Do::Give(v) => { let mut r = Report::default(); for b in &v { match bin::give_up(b) { Ok(()) => r.moved += 1, Err(w) => { wrong(Problem::Free, w); r.failed.push((b.items[0].name.clone(), w)); } } } let _ = sweep.send(()); Some(News::Did(Did::Give, r, t.elapsed())) }
+                        Do::Shift { from, to, v, undo } => { let quiet = crate::pics::hold(); let r = shift::shift(&from, &to, &v); drop(quiet); for (_, w) in r.failed.iter().filter(|f| matches!(f.1, Why::Denied | Why::InUse | Why::Other(_))).take(3) { wrong(Problem::Shift, *w); } Some(News::Shifted { from, to, r, undo, v: v.into_iter().map(|x| x.0).collect() }) }
+                        Do::Make(d) => { let r = shift::make(&d); if let Err(w @ (Why::Denied | Why::Other(_))) = r { wrong(Problem::Shift, w); } Some(News::Made(d, r)) }
+                        Do::Blank(d, b) => { let r = crate::kin::make(&d, &b).and_then(|n| courier::mark(&d, &n).ok_or(Why::NotThere).map(|m| (n, m))); if let Err(w @ (Why::Denied | Why::Other(_))) = r { wrong(Problem::Shift, w); } Some(News::Blank(d, r)) }
+                        Do::Unblank(d, n, m) => Some(News::Unblank(if courier::mark(&d, &n) != Some(m) { Err(Why::Since) } else { bin::away(&d, &[Item { name: n, dir: false, size: 0 }], &moving).failed.first().map_or(Ok(()), |f| Err(f.1)) })),
+                        Do::Unmake(d, n) => Some(News::Unmade(shift::unmake(&d, &n))),
+                        Do::Settle(mut d, away, _busy) => { let quiet = crate::pics::hold(); for (from, items) in away {
+                            // It may have waited here for a while. What changed in that time stays.
+                            let n = items.len(); let items: Vec<Item> = items.into_iter().filter(|(i, m)| courier::mark(&from, &i.name) == Some(*m)).map(|i| i.0).collect(); d.stayed += n - items.len(); if items.is_empty() { continue; } let r = bin::away(&from, &items, &moving); d.stayed += r.failed.len(); if r.moved > 0 { d.batches.push(r.id); } for (_, w) in r.failed.iter().take(1) { wrong(Problem::Away, *w); } } drop(quiet); Some(News::Carried(d)) }
+                        Do::Uncarry { batches, to, tops } => {
+                            // Somebody may have worked on the copies, or put something else under that name. Then nothing is touched.
+                            let since = tops.iter().any(|(i, m)| courier::mark(&to, &i.name) != Some(*m)); let tops: Vec<Item> = tops.into_iter().map(|t| t.0).collect(); let r = if since { Err(Why::Since) } else { batches.iter().try_for_each(|b| bin::back(b).failed.first().map_or(Ok(()), |f| Err(f.1))).and_then(|_| if tops.is_empty() { Ok(()) } else { bin::away(&to, &tops, &moving).failed.first().map_or(Ok(()), |f| Err(f.1)) }) }; if let Err(w) = r { if w != Why::Since { wrong(Problem::Back, w); } } Some(News::Uncarried(!batches.is_empty(), r)) }
+                        Do::Forget => { bin::forget_past(); None }
+                        Do::Tell => None
+                    };
+                    let hold = lists.lock().unwrap(); let all = bin::all();
+                    uncounted = all.iter().filter(|b| b.state == State::Here && b.sum.is_none()).rev().cloned().collect();
+                    // The bin first: whoever hears that it is done must never put back an older thing instead.
+                    say(News::Bin(all)); drop(hold); if let Some(d) = done { say(d); } say(News::Drives(drives())); pending.fetch_sub(1, AcqRel); wake();
+                }
+            }));
+        }
+        { // freeing the space
+            let (lists, tell, wake, freeing, paused, over) = (lists.clone(), tell.clone(), wake.clone(), freeing.clone(), paused.clone(), over.clone());
+            hands.push(thread::spawn(move || {
+                let mut tried: HashSet<String> = HashSet::new();
+                loop {
+                    // What couldn't be deleted is tried again at the next start, not over and over.
+                    while !over.load(Acquire) && !paused.load(Acquire) {
+                        let Some((p, n)) = bin::waiting().into_iter().find(|x| !tried.contains(&x.1)) else { break };
+                        let t = Arc::new(Tally::default());
+                        *freeing.lock().unwrap() = Some(Freeing { t: t.clone(), all: bin::all().into_iter().find(|b| n.starts_with(&b.id)).and_then(|b| b.sum) });
+                        if over.load(Acquire) || paused.load(Acquire) { t.stop.store(true, Release); }
+                        wake();
+                        let gone = bin::finish(&p, &n, &t);
+                        *freeing.lock().unwrap() = None;
+                        if !gone && !t.stopped() { tried.insert(n); note(Problem::Free, Detail::None); }
+                        if !t.stopped() { let _ = tell.send(News::Freed { left: if gone { 0 } else { t.failed.load(Relaxed).max(1) } }); }
+                        { let _hold = lists.lock().unwrap(); let _ = tell.send(News::Bin(bin::all())); } let _ = tell.send(News::Drives(drives())); wake();
+                    }
+                    if over.load(Acquire) || go.recv().is_err() { break; }
+                }
+            }));
+        }
+        let (courier, hand) = Courier::start(tell.clone(), wake.clone(), jobs.clone(), pending.clone()); hands.push(hand); let (others, hand) = crate::others::start(tell.clone(), wake.clone()); hands.push(hand);
+        Work { courier, others, news, tell, wake, jobs, pending, counting, moving, sweep, freeing, paused, over, hands }
+    }
+    pub fn give(&self, d: Do) { self.pending.fetch_add(1, AcqRel); if let Some(t) = &*self.counting.lock().unwrap() { t.stop.store(true, Release); } let _ = self.jobs.send(d); }
+    pub fn look(&self, ticket: u64, path: String, by: By, down: bool) { let (tell, wake) = (self.tell.clone(), self.wake.clone()); thread::spawn(move || { let r = list::read(&path).map(|mut x| { list::sort(&mut x.1, by, down); x }); match &r { Err(w) if !matches!(w, Why::Denied | Why::NotThere) => wrong(Problem::Look, *w), Ok((_, _, Some(w))) => wrong(Problem::Look, *w), _ => {} } let _ = tell.send(News::Listed(ticket, r)); wake(); }); }
+    /// Whether a job for the bin is waiting or being done.
+    pub fn busy(&self) -> bool { self.pending.load(Acquire) > 0 }
+    /// Counts what someone is about to delete, for the question.
+    pub fn weigh(&self, from: String, items: Vec<Item>) -> (Arc<Tally>, Arc<AtomicBool>, JoinHandle<()>) {
+        let (t, done, wake) = (Arc::new(Tally::default()), Arc::new(AtomicBool::new(false)), self.wake.clone()); let (t2, d2) = (t.clone(), done.clone());
+        (t, done, thread::spawn(move || {
+            let Ok(h) = safe::exactly(&from) else { return };
+            for i in items { if t2.stopped() { return; } if i.dir { if let Ok(x) = safe::child_dir(&h, &i.name) { safe::count(x, &t2); } } else { t2.files.fetch_add(1, Relaxed); t2.bytes.fetch_add(i.size, Relaxed); } }
+            d2.store(true, Release); wake();
+        }))
+    }
+    /// A page of the suite, in the browser.
+    pub fn web(&self, page: String) { if !page.starts_with("https://github.com/") { return; } #[cfg(not(test))] thread::spawn(move || unsafe {
+        use windows_sys::Win32::{System::Com::*, UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL}}; CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        let r = ShellExecuteW(std::ptr::null_mut(), std::ptr::null(), safe::wide(&page).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) as isize; if r <= 32 { note(Problem::Shell, Detail::System(r as i32)); } CoUninitialize(); }); }
+    pub fn open(&self, path: String) { let (tell, wake) = (self.tell.clone(), self.wake.clone()); thread::spawn(move || unsafe {
+        use windows_sys::Win32::{System::Com::*, UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL}};
+        CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        let dir = path.rsplit_once('\\').map_or("C:\\".to_string(), |x| format!("{}\\", x.0));
+        let r = ShellExecuteW(std::ptr::null_mut(), std::ptr::null(), safe::wide(&path).as_ptr(), std::ptr::null(), safe::wide(&dir).as_ptr(), SW_SHOWNORMAL) as isize;
+        if r <= 32 { note(Problem::Shell, Detail::System(r as i32)); let _ = tell.send(News::Unopened); wake(); }
+        CoUninitialize();
+    }); }
+    fn aside(&self, f: impl FnOnce() -> i32 + Send + 'static) { let (tell, wake) = (self.tell.clone(), self.wake.clone()); thread::spawn(move || unsafe {
+        use windows_sys::Win32::System::Com::*; CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32); let e = f(); if e != 0 { note(Problem::Shell, Detail::System(e)); let _ = tell.send(News::Unopened); wake(); } CoUninitialize();
+    }); }
+    /// Windows' own question: which program should open it?
+    pub fn open_with(&self, path: String) { self.aside(move || unsafe {
+        use windows_sys::Win32::UI::Shell::*; let p = safe::wide(&path); let r = SHOpenWithDialog(std::ptr::null_mut(), &OPENASINFO { pcszFile: p.as_ptr(), pcszClass: std::ptr::null(), oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_EXEC });
+        // Somebody thought better of it.
+        if r >= 0 || r as u32 == 0x800704c7 { 0 } else { r }
+    }); }
+    /// Windows' terminal in this folder, or its older window if there is none.
+    pub fn terminal(&self, dir: String) { self.aside(move || unsafe {
+        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL}; let d = safe::wide(&dir); let mut r = 0;
+        for (p, a) in [("wt.exe", "-d ."), ("powershell.exe", "-NoLogo")] { r = ShellExecuteW(std::ptr::null_mut(), std::ptr::null(), safe::wide(p).as_ptr(), safe::wide(a).as_ptr(), d.as_ptr(), SW_SHOWNORMAL) as isize as i32; if r > 32 { return 0; } } r.max(1)
+    }); }
+    /// False: another one is still on its way there.
+    /** Into the window in front, or into `top`. */ pub fn save_as(&self, folder: String, top: isize) -> bool { let (tell, wake) = (self.tell.clone(), self.wake.clone()); let f = folder.clone(); crate::saveas::go(folder, top, move |h| { let _ = tell.send(News::Saved(f, h)); wake(); }) }
+    pub fn peek(&self, path: String, dir: bool, attr: u32) { let (tell, wake) = (self.tell.clone(), self.wake.clone()); thread::spawn(move || { let s = crate::look::into(&path, dir, attr); let _ = tell.send(News::Seen(path, s)); wake(); }); }
+    pub fn drives(&self) { let (tell, wake) = (self.tell.clone(), self.wake.clone()); thread::spawn(move || { let _ = tell.send(News::Drives(drives())); wake(); }); }
+    pub fn pause(&self, on: bool) { self.paused.store(on, Release); if on { if let Some(f) = &*self.freeing.lock().unwrap() { f.t.stop.store(true, Release); } } else { let _ = self.sweep.send(()); } }
+    /// Ends everything soon. What isn't done goes on at the next start.
+    pub fn end(&mut self) {
+        self.over.store(true, Release); self.moving.stop.store(true, Release); self.courier.end();
+        if let Some(t) = &*self.counting.lock().unwrap() { t.stop.store(true, Release); }
+        if let Some(f) = &*self.freeing.lock().unwrap() { f.t.stop.store(true, Release); }
+        let _ = self.sweep.send(()); let _ = self.jobs.send(Do::Tell); let _ = self.others.send(crate::others::Ask::End);
+        let t = Instant::now(); while t.elapsed() < Duration::from_secs(5) && self.hands.iter().any(|h| !h.is_finished()) { thread::sleep(Duration::from_millis(5)); }
+    }
+}
+fn drives() -> Vec<Drive> { unsafe { let m = GetLogicalDrives(); (0..26u8).filter(|i| m >> i & 1 == 1).filter_map(|i| { let at = format!("{}:\\", (b'A' + i) as char); let w = safe::wide(&at); if !matches!(GetDriveTypeW(w.as_ptr()), 2 | 3) { return None; } let (mut free, mut all) = (0, 0); (GetDiskFreeSpaceExW(w.as_ptr(), &mut free, &mut all, std::ptr::null_mut()) != 0).then_some(Drive { at, free, all }) }).collect() } }

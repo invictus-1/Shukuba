@@ -1,0 +1,78 @@
+# 宿場 Shukuba
+
+**Two free programs for 64-bit Windows 10 and 11 that take over from Explorer and the Start menu, and give both back whenever you like.**
+
+| | |
+|---|---|
+| **街道 Kaidō** | A file manager. Opens folders at once, deletes and puts back in a moment, finds every file on every drive while you type. |
+| **暖簾 Noren** | A Start menu. On the screen at once, also when the PC is busy, and finds programs, settings and files while you type. |
+
+A *shukuba* (宿場) was a post town: the place on the old highways of Japan where travellers found a bed, fresh horses and a meal. *Kaidō* (街道) is the highway, *Noren* (暖簾) the cloth over the door. Both are part of the free 生活 (Seikatsu) Suite. Each works without the other.
+
+## Kaidō
+
+![A folder with photos in Kaidō, in the theme Momiji](docs/kaido-pictures.png)
+
+- **Its own bin.** Deleting a folder with thousands of files takes a moment, and Ctrl + Z brings it back. The bin never empties by itself.
+- **Search.** Every name on all NTFS drives, as you type, without administrator rights.
+- **Two folders side by side**, each with its own tabs. F9.
+- **Many new names at once**, all of them shown before anything happens. One Ctrl + Z takes them back.
+- **One box for everything.** Ctrl + P, then a word: a command, a setting or a folder.
+- **What takes up the space**, as a map. A whole drive in seconds, if you allow it to read the drive's table.
+- **Copies that are checked.** To another drive, Hikyaku's engine copies and reads everything back before an original goes into the bin.
+- **A preview** beside the list or with the space bar, eight views, pictures of videos.
+- **Eight themes**, each with an accent colour of your choice, soft transparency, and seven languages: English, German, Spanish, Russian, Chinese, Japanese and Korean.
+
+| Two folders side by side | Many new names at once |
+|---|---|
+| ![Two folders side by side](docs/kaido-two-sides.png) | ![Every new name is shown before anything changes](docs/kaido-names.png) |
+| **One box for everything** | **What takes up the space** |
+| ![The box with commands and settings](docs/kaido-box.png) | ![A map of a folder's files by size, in the theme Snow](docs/kaido-space.png) |
+
+### In Explorer's place
+
+Only if you switch it on, under Settings, With Windows. Then folders, drives, Win + E and "Show in folder" of other programs open in Kaidō. No file of Windows is changed and nothing is loaded into other programs. If Kaidō ever fails to open three times in two minutes, it gives everything back to Explorer by itself. **Back to Windows.cmd** does it without Kaidō, and so does removing it.
+
+What stays Windows' own: the desktop, the taskbar, and the "Save as" windows of other programs. A bar under those can take you to a folder that is open in Kaidō.
+
+## Noren
+
+![Noren's menu in the look Curtain: pinned programs, files opened last, folders](docs/noren-curtain.png)
+
+- **Fast, above all.** The menu waits ready-made in memory: about 40 thousandths of a second from the Windows key to the screen. It is a program of its own, so it opens even while Explorer hangs.
+- **Type to find** programs, Windows' settings and files on all NTFS drives. Sums too: `200 + 15%`.
+- **The right mouse button on everything:** as administrator, open with, properties, and Windows' own full menu one click away. Other apps of the suite show up where they fit, if you have them: Shimatsu uninstalls, Zakki edits, Shoko packs, Saihai says what is locking a file.
+- **Three looks:** a curtain, a wide hall, and the classic one with two columns. Pinned programs can be put into groups.
+- **See-through** in ten steps, or not at all. Words stay readable at every step.
+- **Eight themes,** a picture of your own behind the menu, small movements that never make you wait, and the same seven languages as Kaidō.
+- **For the keyboard and for screen readers** as much as for the mouse.
+
+| Type to find | The right mouse button |
+|---|---|
+| ![Programs, settings and files that begin with har](docs/noren-search.png) | ![The menu of a program, with uninstalling and properties](docs/noren-right-click.png) |
+
+![The look Hall, with pinned programs in groups](docs/noren-hall.png)
+
+### In the Start menu's place
+
+Noren answers the Windows key and lays its own sign over the Start button. Both can be switched off, each by itself. No file of Windows is changed and nothing is loaded into Explorer. Windows' own menu is always there with Ctrl + Esc. If Noren fails three times in two minutes, it leaves the key to Windows, and **Back to Windows.cmd** does that at any time. It starts with Windows only if you tick that.
+
+## Installing
+
+![Kaidō's setup, with a courier under the moon](docs/kaido-setup.png)
+
+Take `Kaido-Setup-….exe` or `Noren-Setup-….exe` from the [newest release](https://github.com/invictus-1/Shukuba/releases/latest). Neither needs an administrator. Removing works like with every program, under Windows' settings. Kaidō leaves its bin where it is and tells you.
+
+The setups aren't signed for Windows, so SmartScreen may warn you the first time. Every setup has a `.sig` beside it, made with the suite's key; the programs check it before they offer an update.
+
+## Privacy
+
+Nothing is counted, sent or collected. The programs go online for one thing only: to ask GitHub whether there is a newer version, on a click or once a day while you use them. You can switch the daily look off. The problem log stays on your PC, and names of your files never get into it.
+
+## Building it
+
+Rust, and Hikyaku's source in a folder `飛脚` beside this one: Kaidō uses its engine for copying. Then `pwsh -File build.ps1` in `kaido`, which puts the setup into `kaido/dist`, and `cargo build --release` in `noren`.
+
+## Licence
+
+GPL-3.0-only. The fonts in it are under the SIL Open Font License.

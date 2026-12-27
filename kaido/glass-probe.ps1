@@ -1,0 +1,21 @@
+# How bright and dark Windows' blurred transparency gets, whether it stays when the window isn't in front, and a title bar of our own. Only in the throwaway Windows.
+if ($env:USERNAME -ne 'WDAGUtilityAccount') { "only in the throwaway Windows"; exit 1 }
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+Add-Type -ReferencedAssemblies System.Drawing, System.Windows.Forms @"
+using System; using System.Drawing; using System.Runtime.InteropServices; using System.Windows.Forms;
+public class Glass : Form { [DllImport("user32")] public static extern bool SetProcessDpiAwarenessContext(IntPtr c); [DllImport("dwmapi")] static extern int DwmSetWindowAttribute(IntPtr h, int k, ref int v, int n); [DllImport("dwmapi")] static extern int DwmExtendFrameIntoClientArea(IntPtr h, int[] m); [DllImport("user32")] static extern int GetWindowLongW(IntPtr h, int i); [DllImport("user32")] static extern int SetWindowLongW(IntPtr h, int i, int v); [DllImport("user32")] static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int g, uint f);
+bool stay, own; public Glass(bool dark, bool stay, bool own, bool nosys, string t) { this.stay = stay; this.own = own; Text = t; StartPosition = FormStartPosition.Manual; Size = new Size(460, 260); SetStyle(ControlStyles.Opaque | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true); var h = Handle; if (nosys) SetWindowLongW(h, -16, GetWindowLongW(h, -16) & ~0x80000); int d = dark ? 1 : 0, k = 3; DwmSetWindowAttribute(h, 20, ref d, 4); DwmExtendFrameIntoClientArea(h, new[] { -1, -1, -1, -1 }); DwmSetWindowAttribute(h, 38, ref k, 4); SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x27); }
+protected override void WndProc(ref Message m) { if (m.Msg == 0x86 && stay) m.WParam = (IntPtr)1; if (m.Msg == 0x83 && own && m.WParam != IntPtr.Zero) { int top = Marshal.ReadInt32(m.LParam, 4); base.WndProc(ref m); Marshal.WriteInt32(m.LParam, 4, top); m.Result = IntPtr.Zero; return; } base.WndProc(ref m); }
+protected override void OnPaintBackground(PaintEventArgs e) { } protected override void OnPaint(PaintEventArgs e) { e.Graphics.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy; e.Graphics.Clear(Color.FromArgb(0, 0, 0, 0)); } }
+public class Wall : Form { public Wall() { FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; Bounds = Screen.PrimaryScreen.Bounds; } }
+"@
+[Glass]::SetProcessDpiAwarenessContext([IntPtr]-4) | Out-Null
+Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' EnableTransparency 1
+$w = New-Object Wall; $w.Show(); $v = @(); $i = 0
+foreach ($a in @($true, $false, $false, $false, 'dark'), @($false, $false, $false, $false, 'light'), @($true, $true, $false, $false, 'dark stays'), @($false, $true, $false, $false, 'light stays'), @($true, $true, $true, $false, 'own bar'), @($true, $true, $true, $true, 'own bar no menu')) { $g = New-Object Glass $a; $g.Left = 40 + 500 * ($i % 3); $g.Top = 60 + 320 * [Math]::Floor($i / 3); $g.Show(); $v += $g; $i++ }
+function Rest($ms) { $t = [Diagnostics.Stopwatch]::StartNew(); while ($t.ElapsedMilliseconds -lt $ms) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 15 } }
+function At($x, $y) { $b = New-Object Drawing.Bitmap 1, 1; $c = [Drawing.Graphics]::FromImage($b); $c.CopyFromScreen($x, $y, 0, 0, $b.Size); $q = $b.GetPixel(0, 0); $c.Dispose(); $b.Dispose(); '{0:x2}{1:x2}{2:x2}' -f $q.R, $q.G, $q.B }
+function Shot($n) { $all = New-Object Drawing.Bitmap 1600, 760; $c = [Drawing.Graphics]::FromImage($all); $c.CopyFromScreen(0, 0, 0, 0, $all.Size); $all.Save("C:\out\$n.png"); $c.Dispose(); $all.Dispose() }
+foreach ($c in 'White', 'Black', 'OrangeRed', 'Lime') { $w.BackColor = [Drawing.Color]::$c; $w.Refresh(); Rest 400; $o = foreach ($g in $v) { $g.Activate(); Rest 450; $f = At ($g.Left + 230) ($g.Top + 150); $n = $v[(([array]::IndexOf($v, $g)) + 1) % $v.Count]; $n.Activate(); Rest 450; "$($g.Text): front $f, behind $(At ($g.Left + 230) ($g.Top + 150))" }; "$c  $($o -join ' | ')"; Shot $c }
+Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' EnableTransparency 0; Rest 1500; "Windows' own switch off: $(($v | % { "$($_.Text) $(At ($_.Left + 230) ($_.Top + 150))" }) -join ', ')"
+'done'

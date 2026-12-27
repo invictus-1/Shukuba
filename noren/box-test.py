@@ -1,0 +1,31 @@
+"""Runs the finished Noren in the throwaway Windows, with real key presses. Nothing of it touches this PC.
+    python box-test.py <new folder name> [parts...]     parts: calm cpu memory drive explorer ways alone button button2 search many beside broken looks moves speak setup logo motion sign cover film; all without any"""
+import pathlib, shutil, sys, time
+sys.stdout.reconfigure(encoding="utf-8")
+H = pathlib.Path(__file__).parent; sys.path.insert(0, str(H.parent.parent/'Security'/'fast')); from box import Box
+out = pathlib.Path.home()/'Desktop'/'To Delete'/'Noren building 2026-12-27'/sys.argv[1]; out.mkdir(parents=True)
+FIRST = r'''if ($env:USERNAME -ne 'WDAGUtilityAccount') { exit 1 }
+New-Item -ItemType Directory -Force C:\t, C:\t\home | Out-Null; Copy-Item C:\mine\* C:\t -Force -Recurse; Rename-Item C:\t\noren.exe Noren.exe -EA 0
+$l = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Plain window.lnk"; $s = (New-Object -ComObject WScript.Shell).CreateShortcut($l); $s.TargetPath = 'C:\t\plain.exe'; $s.Save()
+$more = Get-ChildItem "$env:ProgramData\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter *.lnk | Select-Object -First 23; [IO.File]::WriteAllLines('C:\t\home\pins.txt', @("Plain window`t$l") + @($more | % { "$($_.BaseName)`t$($_.FullName)" }))
+Get-Process notepad, mmc -EA 0 | Stop-Process -Force; "Windows $([Environment]::OSVersion.Version), $((Get-CimInstance Win32_Processor | Measure-Object NumberOfLogicalProcessors -Sum).Sum) processors, screen $((Get-CimInstance Win32_VideoController)[0].CurrentHorizontalResolution)"'''
+PICS = r'''Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+Add-Type 'using System; using System.Runtime.InteropServices; public static class K { [DllImport("user32")] public static extern void keybd_event(byte v, byte s, uint f, UIntPtr e); [DllImport("user32")] public static extern bool SetProcessDPIAware(); }'; [K]::SetProcessDPIAware() | Out-Null
+$env:NOREN_HOME = 'C:\t\home2'; $env:NOREN_LOG = 'C:\t\pics.log'; Start-Process C:\t\Noren.exe -ArgumentList --quiet; for ($i = 0; $i -lt 100 -and -not ((Get-Content C:\t\pics.log -EA 0) -match 'icons'); $i++) { Start-Sleep -Milliseconds 100 }; Start-Sleep -Milliseconds 300
+function Tap($v) { [K]::keybd_event($v, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40; [K]::keybd_event($v, 0, 2, [UIntPtr]::Zero); Start-Sleep -Milliseconds 350 }
+function Shot($n) { $s = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $b = New-Object Drawing.Bitmap $s.Width, $s.Height; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save("C:\out\$n.png"); $g.Dispose(); $b.Dispose() }
+Tap 0x5b; Shot 'real 1'; Tap 0x09; Tap 0x0d; Shot 'real 2'; Tap 0x50; Tap 0x41; Shot 'real 3'; Tap 0x1b; Tap 0x1b; Get-Content C:\t\home2\pins.txt | % { $_.Split("`t")[0] }; Get-Content C:\t\pics.log | Select-Object -First 12; Get-Process Noren | Stop-Process -Force'''
+# A small drive of its own: the one of the throwaway Windows is slow, and there merely opening a folder counts as a change.
+DRIVE = r'''"create vdisk file=C:\t\d.vhdx maximum=2000 type=expandable`nselect vdisk file=C:\t\d.vhdx`nattach vdisk`ncreate partition primary`nformat fs=ntfs quick label=Harbour`nassign letter=V" | Set-Content C:\t\d.txt; diskpart /s C:\t\d.txt | Out-Null; fsutil usn createjournal m=33554432 a=4194304 V: | Out-Null; Start-Sleep 1; (New-Object -ComObject Shell.Application).Windows() | % { $_.Quit() }
+'''
+# Five million made-up names: `many_names` in names_test.rs writes them.
+MANY = out.parent/'speed/kept/Names/Q.names'
+parts = sys.argv[2:] or 'pics calm cpu memory drive explorer ways alone button button2 search many broken looks moves speak setup'.split(); t0 = time.time()
+b = Box(patience=1500)
+try:
+    print(f'in line {time.time()-t0:.0f} s', flush=True); print(b.run(FIRST, 60, {'mine/noren.exe': H/'target/release/noren.exe', 'mine/before.exe': H.parent.parent/'暖簾'/'Noren Setup 0.7.0.exe', 'mine/drive.exe': H/'drive/target/release/drive.exe', 'mine/plain.exe': H/'drive/target/release/plain.exe', 'mine/Back to Windows.cmd': H/'Back to Windows.cmd'} | {f'mine/{f}': H/f for f in ('test-tools.ps1', 'speak-test.ps1', 'setup-test.ps1', 'logo-test.ps1', 'motion-test.ps1', 'sign-test.ps1', 'cover-test.ps1', 'film-test.ps1', 'glass-test.ps1', 'shine-test.ps1', 'right-test.ps1', 'ways-test.ps1')} | ({'mine/Q.names': MANY} if {'many', 'beside'} & set(parts) else {})), flush=True)
+    for p in parts:
+        # calm0: the same with the older version.
+        if p in ('calm0', 'calm1'): b.run(rf"Get-Process Noren -EA 0 | Stop-Process -Force; Start-Sleep 1; Copy-Item C:\mine\{'before' if p == 'calm0' else 'noren'}.exe C:\t\Noren.exe -Force", 30); print(p, 'is', p == 'calm0' and 'the older' or 'the new', flush=True); p = 'calm'
+        t = time.time(); r = b.run("$env:NOREN_TRY = 'C:\\mine\\before.exe'; & C:\\mine\\cover-test.ps1" if p == 'cover0' else "$env:NOREN_TRY = 'C:\\mine\\before.exe'; & C:\\mine\\film-test.ps1" if p == 'film0' else "$env:NOREN_TRY = 'C:\\mine\\before.exe'; & C:\\mine\\sign-test.ps1" if p == 'sign0' else PICS if p == 'pics' else '& C:\\mine\\ways-test.ps1' if p == 'glassways' else f'& C:\\mine\\{p}-test.ps1' if p in ('speak', 'setup', 'logo', 'motion', 'sign', 'cover', 'film', 'glass', 'shine', 'right') else (DRIVE if p == 'search' else '') + rf'''& C:\t\drive.exe {p.replace('.', ' ') if p.startswith('asked') else 'speed ' + p if p not in ('ways', 'alone', 'button', 'button2', 'bands', 'bands2', 'front', 'back', 'leave', 'with', 'without', 'search', 'many', 'beside', 'broken', 'looks', 'moves') else p}''', 300 if p in ('setup', 'logo', 'cover', 'cover0') else 160); print(f'--- {p}, {time.time()-t:.0f} s\n{r}', flush=True); [shutil.copy2(f, out) for f in b.out.glob('*.png')]
+finally: b.end()

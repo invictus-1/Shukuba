@@ -12,6 +12,13 @@ pub struct Order { pub groups: Vec<(String, Vec<Item>)>, pub to: String, /** A m
 /// Something that isn't finished: interrupted, or some files couldn't be copied.
 #[derive(Clone, Debug)]
 pub struct Left { id: String, revision: String, pub order: Order, pub files: usize, pub done: usize }
+impl Left {
+    /// The line at the bottom. What couldn't come along (a link to another place) isn't among the files counted, so all of those can be done and something is still missing.
+    pub fn words(&self) -> String {
+        let to = crate::app::last(&self.order.to); if self.done >= self.files { return fill!("Not everything could be copied to “{to}”. You can try again.", to = to); }
+        fill!("Not everything was copied to “{to}”: {files} done.||so many of so many files", to = to, files = count!("{a} of {n} files", self.files, a = crate::list::number(self.done as u64)))
+    }
+}
 enum Load { New(Order), On(Left), Forget(Left), Look }
 /// Files with these names are there already. The engine waits for the answer.
 pub struct Clash { pub n: usize, pub first: String, pub gone: bool, pub to: String, pub tell: Sender<Conflict> }
@@ -214,6 +221,8 @@ mod tests {
         let g = groups([r"C:\a\b.txt", r"C:\a\c", r"D:\x.png", r"C:\", r"\\srv\s\f.txt"].map(String::from).into_iter()); let v: Vec<(&str, Vec<&str>)> = g.iter().map(|g| (g.0.as_str(), g.1.iter().map(|i| i.name.as_str()).collect())).collect();
         assert_eq!(v, [(r"C:\a", vec!["b.txt", "c"]), (r"D:\", vec!["x.png"]), (r"\\srv\s", vec!["f.txt"])]); assert_eq!(plain(Path::new(r"\\?\UNC\srv\s\f")), r"\\srv\s\f"); assert_eq!(plain(Path::new(r"\\?\C:\a")), r"C:\a");
     }
+    #[test]
+    fn what_is_left_in_words() { let l = |files, done| Left { id: String::new(), revision: String::new(), files, done, order: Order { groups: vec![], to: r"V:\Own".into(), gone: true } }.words(); assert_eq!(l(1, 1), "Not everything could be copied to “Own”. You can try again."); assert_eq!(l(4, 1), "Not everything was copied to “Own”: 1 of 4 files done."); }
     /// Nothing in Kaidō is called Recovery. This finds a sentence of the engine that has changed.
     #[test]
     fn no_words_from_elsewhere() { for f in ["transfer.rs", "journal.rs", "engine.rs"] { let s = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../飛脚/src").join(f)).unwrap(); for l in s.lines().filter(|l| l.contains("Recovery") && l.contains('"') && !l.contains("RecoveryAction") && !l.contains("ignore =")) { let t = ours(l); if !l.contains("focus at") && !l.contains("check(") { assert!(!t.contains("Recovery"), "{f}: {t}"); } } } }

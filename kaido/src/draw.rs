@@ -452,7 +452,7 @@ impl App {
             if t == Tone::Bad && self.page == Page::Folder && !self.lefts.is_empty() && !self.work.courier.busy() { let a = tr("Go on"); let w = self.cv.width(BODY, a) + px(28.0); self.button(R::new(r.right() - w, by, w, bh), a, Act::GoOn, true, true); r.w -= w + px(16.0); }
             if self.cv.width(BODY, &s) <= r.w { self.cv.text(BODY, r, c, &s); } else { let h = self.cv.words_h(CAPTION, r.w, 17.0, &s); self.cv.words(CAPTION, R::new(r.x, r.y + ((r.h - h) / 2).max(0), r.w, r.h), c, 17.0, &s); } return; }
         if let (Page::Folder, Some(l)) = (self.page, self.lefts.first()) {
-            let (a, b) = (tr("Go on"), tr("Forget it")); let s = fill!("Not everything was copied to “{to}”: {files} are done.||so many of so many files", to = crate::app::last(&l.order.to), files = count!("{a} of {n} files", l.files, a = list::number(l.done as u64)));
+            let (a, b) = (tr("Go on"), tr("Forget it")); let s = l.words();
             let w = self.cv.width(BODY, b) + px(28.0); self.button(R::new(r.right() - w, by, w, bh), b, Act::LetGo, false, true); r.w -= w + px(8.0); let w = self.cv.width(BODY, a) + px(28.0); self.button(R::new(r.right() - w, by, w, bh), a, Act::GoOn, true, true); r.w -= w + px(16.0);
             let h = self.cv.words_h(BODY, r.w, 18.0, &s); self.cv.words(BODY, R::new(r.x, r.y + ((r.h - h) / 2).max(0), r.w, r.h), ink(), 18.0, &s); return;
         }

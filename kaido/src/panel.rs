@@ -4,7 +4,7 @@ use crate::{draw::*, gfx::*, like::K, look::{Look, Seen}, theme::*};
 
 impl App {
     /// How wide it is. Nothing, if nobody wants it or the list needs the room.
-    pub fn panel_wide(&self, w: i32) -> i32 { if like::get(K::Panel) == 0 || self.page != Page::Folder || self.pair.on && self.pair.fits || w < self.cv.px(620.0) { 0 } else { (w * 32 / 100).clamp(self.cv.px(230.0), self.cv.px(460.0)) } }
+    pub fn panel_wide(&self, w: i32) -> i32 { if like::get(K::Panel) == 0 || self.page != Page::Folder || self.pair.on && self.pair.fits || w < self.cv.px(620.0) { 0 } else { self.panel_of(w) } }
     /// What is in it, into this room. Gives back what there is to say instead, if there is nothing to be seen.
     pub fn insides(&mut self, l: &mut Look, r: R, id: u32, foot: R) -> Option<String> {
         let sc = self.cv.scale; let px = move |v: f32| (v * sc).round() as i32; let d = &self.rows[id as usize]; let (path, dir, odd, attr) = (join(&self.path, &d.name), d.dir(), d.odd, d.attr); let (ww, hh) = ((r.w / 40 * 40).max(40), (r.h / 40 * 40).max(40));

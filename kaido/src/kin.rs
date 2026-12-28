@@ -1,7 +1,7 @@
-//! Our other apps in the menu: Zakki for texts, Shoko for archives, Saihai for what is locked. They are found the way Explorer finds them, by
+//! Our other apps in the menu: Zakki for texts, Dōga for videos, Gazou for pictures, Shoko for archives and so on. They are found the way Explorer finds them, by
 //! what each of them wrote down for itself, so only those that are installed are there and each does what it says. Nothing is started to know that.
 //! And the kinds of new files Windows offers under "New".
-use crate::{bin::may, list::Sort, others::Pic, safe::{self, wide, Why}, words::tr};
+use crate::{bin::may, list::Sort, others::Pic, safe::{self, wide, Why}, words::{key, tr}};
 use std::{collections::HashMap, io::Write, os::windows::{fs::OpenOptionsExt, process::CommandExt}, path::Path, sync::{Arc, Mutex, OnceLock}};
 use windows_sys::Win32::{Foundation::ERROR_SUCCESS, System::Registry::*, UI::Shell::{AssocQueryStringW, ASSOCF_NONE, ASSOCSTR_FRIENDLYDOCNAME}};
 
@@ -28,16 +28,42 @@ fn one(name: &'static str, class: &str) -> Option<Kin> {
     let key = format!(r"{class}\shell\{name}"); if let Some(w) = way(&key) { return Some(Kin { name, words: w.words.clone(), exe: w.exe.clone(), ways: vec![w] }); }
     let mut n = vec![]; below(&format!(r"{key}\shell"), &mut |s| n.push(s.to_string())); n.sort(); let ways: Vec<Way> = n.iter().take(20).filter_map(|s| way(&format!(r"{key}\shell\{s}"))).collect(); Some(Kin { name, words: text(&key, "MUIVerb").unwrap_or(name.into()), exe: ways.first()?.exe.clone(), ways })
 }
+/// Those that open a kind of file: the name, the program, what stands in the menu, and whether it takes several files at once.
+const OPENERS: [(&str, &str, &str, bool); 7] = [("Dōga", "doga.exe", key("Play in {app}||a video or a song"), true), ("Ongaku", "Ongaku.exe", key("Play in {app}||a video or a song"), true), ("Kanade", "kanade.exe", key("Play in {app}||a video or a song"), false), ("Gazou", "Gazou.exe", key("Look at it in {app}||a picture"), false), ("Shorui", "shorui.exe", key("Read in {app}||a document or a book"), true), ("Honryuu", "", key("Add to {app}||a torrent"), false), ("Zakki", "zakki.exe", key("Edit in {app}||a text"), true)];
+/// Each wrote down which endings it opens. Nothing is guessed: what it doesn't name, it doesn't get.
+fn opens(o: &(&'static str, &str, &'static str, bool), end: &str) -> Option<Kin> {
+    if end.is_empty() || end.contains('\\') { return None; }
+    #[cfg(test)] let c = match (o.0, crate::list::sort_of(end)) { ("Dōga", Sort::Film) | ("Ongaku", Sort::Sound) | ("Gazou", Sort::Picture) => r#""C:\nowhere\one.exe" "%1""#.to_string(), ("Zakki", Sort::Text | Sort::Code) if end != "pdf" => r#""C:\nowhere\one.exe" "%1""#.into(), ("Shorui", _) if end == "pdf" => r#""C:\nowhere\one.exe" "%1""#.into(), _ => return None };
+    #[cfg(not(test))] let c = { let k = if o.1.is_empty() { if end != "torrent" { return None; } "Honryuu.Torrent".to_string() } else { let k = format!(r"Applications\{}", o.1); if has(&format!(r"{k}\SupportedTypes"), &format!(".{end}")) { k } else {
+            // Zakki doesn't call itself a program for what Windows would run, such as .bat, but edits it all the same.
+            if o.0 != "Zakki" || !matches!(crate::list::sort_of(end), Sort::Text | Sort::Code) || matches!(end, "pdf" | "docx" | "doc" | "odt" | "rtf" | "epub" | "pptx" | "odp" | "xlsx" | "xls" | "ods") { return None; } let w = way(r"*\shell\Zakki")?; return Some(Kin { name: "Zakki", words: tr(o.2).replace("{app}", "Zakki"), exe: w.exe.clone(), ways: vec![Way { words: tr(o.2).replace("{app}", "Zakki"), ..w }] }); } }; text(&format!(r"{k}\shell\open\command"), "")? };
+    let (exe, args) = cut(&c)?; if !args.contains("%1") || !cfg!(test) && !Path::new(&exe).is_file() { return None; } let words = tr(o.2).replace("{app}", o.0); Some(Kin { name: o.0, words: words.clone(), exe: exe.clone(), ways: vec![Way { words, exe, args }] })
+}
+/// Those for several at once: `v` has the ending of each, or nothing for a folder.
+pub fn several(v: &[Option<String>]) -> Vec<Kin> {
+    let mut ends: Vec<&str> = v.iter().flatten().map(|s| s.as_str()).collect(); ends.sort(); ends.dedup(); if v.is_empty() { return vec![]; } let files = v.iter().all(|e| e.is_some()) && ends.len() <= 40; let mut o = vec![];
+    if files { for k in OPENERS.iter().filter(|o| o.3) { if let Some(first) = opens(k, ends[0]) { if ends[1..].iter().all(|e| opens(k, e).is_some()) { o.push(first); } } } }
+    // Archives alone are unpacked, everything else is packed. What only goes with one of them stays away.
+    let shoko = |e: &str, s| all(e, s).into_iter().find(|k| k.name == "Shoko"); let packed: Vec<Kin> = if files { ends.iter().map_while(|e| shoko(e, crate::list::sort_of(e)).filter(Kin::unpacks)).collect() } else { vec![] };
+    let k = if files && packed.len() == ends.len() { packed.into_iter().max_by_key(|k| k.ways.len()) } else { shoko("", if files { Sort::Other } else { Sort::Folder }) };
+    if let Some(mut k) = k { k.ways.retain(|w| w.args.starts_with("--") && !w.args.starts_with("--extract ")); if !k.ways.is_empty() { o.push(k); } } o
+}
+impl Kin { /** It is about an archive: this app takes it apart. */ pub fn unpacks(&self) -> bool { self.ways.iter().any(|w| w.args.starts_with("--extract")) } }
 /// Those that have something to do with this file or folder. `end`: its ending in small letters.
 pub fn all(end: &str, sort: Sort) -> Vec<Kin> {
-    #[cfg(test)] { let w = |words: &str| Way { words: words.into(), exe: r"C:\nowhere\none.exe".into(), args: "\"%1\"".into() }; let k = |name: &'static str, words: &str, ways: Vec<Way>| Kin { name, words: words.into(), exe: r"C:\nowhere\none.exe".into(), ways }; let _ = one;
-        let mut v = vec![]; if matches!(sort, Sort::Text | Sort::Code) { v.push(k("Zakki", "Edit in Zakki", vec![w("Edit in Zakki")])); } v.push(if sort == Sort::Packed { k("Shoko", "Shoko", vec![w("Open"), w("Extract here"), w("Extract to...")]) } else { k("Shoko", "Shoko", vec![w("Compress to zip"), w("Compress to 7z")]) }); v.push(k("Saihai", "What's locking this?", vec![w("What's locking this?")])); let _ = end; return v; }
+    #[cfg(test)] { let w = |words: &str| Way { words: words.into(), exe: r"C:\nowhere\none.exe".into(), args: match words { "Open" => "\"%1\"", "Extract here" => "--extract-here \"%1\"", "Extract to..." => "--extract \"%1\"", _ => "--other \"%1\"" }.into() }; let k = |name: &'static str, words: &str, ways: Vec<Way>| Kin { name, words: words.into(), exe: r"C:\nowhere\none.exe".into(), ways }; let _ = one;
+        let mut v: Vec<Kin> = if sort == Sort::Folder { vec![] } else { OPENERS.iter().filter_map(|o| opens(o, end)).collect() }; v.push(if sort == Sort::Packed { k("Shoko", "Shoko", vec![w("Open"), w("Extract here"), w("Extract to...")]) } else { k("Shoko", "Shoko", vec![w("Compress to zip"), w("Compress to 7z")]) }); v.push(k("Saihai", "What's locking this?", vec![w("What's locking this?")])); return v; }
     #[cfg(not(test))] { let class = if sort == Sort::Folder { "Directory" } else { "*" }; let own = (!end.is_empty() && !end.contains('\\')).then(|| format!(r"SystemFileAssociations\.{end}"));
         let find = |n: &'static str| own.as_deref().filter(|_| sort != Sort::Folder).and_then(|c| one(n, c)).or_else(|| one(n, class));
-        let mut v = vec![]; if matches!(sort, Sort::Text | Sort::Code) && !matches!(end, "pdf" | "docx" | "doc" | "odt" | "rtf" | "epub" | "xlsx" | "xls" | "ods") { v.extend(find("Zakki")); } v.extend(find("Shoko")); v.extend(find("Saihai")); v }
+        let mut v: Vec<Kin> = if sort == Sort::Folder { vec![] } else { OPENERS.iter().filter_map(|o| opens(o, end)).collect() }; v.extend(find("Shoko")); v.extend(find("Saihai")); v }
 }
-/// Starts it for one path. A quotation mark can't be in a path, so it can't get out of its own.
-pub fn go(w: &Way, path: &str) -> bool { if path.contains('"') { return false; } let mut c = std::process::Command::new(&w.exe); c.raw_arg(w.args.replace("%1", path)); if let Some(d) = Path::new(path).parent().filter(|d| d.is_dir()) { c.current_dir(d); } c.spawn().is_ok() }
+/// What it is started with for these paths. A line has an end at Windows, so very many files are given to it in several goes.
+fn lines(args: &str, v: &[String]) -> Vec<String> {
+    let put = |s: &str| if args.contains("\"%1\"") { args.replace("\"%1\"", s) } else { args.replace("%1", s) }; let mut o = vec![]; let mut n = String::new();
+    for p in v { if !n.is_empty() && n.len() + p.len() > 28_000 { o.push(put(&n)); n.clear(); } if !n.is_empty() { n.push(' '); } n.push('"'); n.push_str(p); /* A drive ends in a stroke, which would take the mark after it with it. */ if p.ends_with('\\') { n.push('\\'); } n.push('"'); } if !n.is_empty() { o.push(put(&n)); } o
+}
+/// Starts it for these paths. A quotation mark can't be in a path, so none can get out of its own.
+pub fn go(w: &Way, v: &[String]) -> bool { if v.is_empty() || v.iter().any(|p| p.contains('"')) { return false; } let d = Path::new(&v[0]).parent().filter(|d| d.is_dir()); lines(&w.args, v).into_iter().all(|l| { let mut c = std::process::Command::new(&w.exe); c.raw_arg(l); if let Some(d) = d { c.current_dir(d); } c.spawn().is_ok() }) }
 
 type Faces = Mutex<HashMap<(String, i32), Option<Arc<Pic>>>>;
 fn faces() -> &'static Faces { static F: OnceLock<Faces> = OnceLock::new(); F.get_or_init(Default::default) }
@@ -86,6 +112,13 @@ mod tests {
     use super::*;
     #[test]
     fn a_command_in_two() { for (c, a, b) in [(r#""C:\a b\x.exe" --zip "%1""#, r"C:\a b\x.exe", r#"--zip "%1""#), (r"C:\x.exe %1", r"C:\x.exe", "%1")] { assert_eq!(cut(c), Some((a.into(), b.into()))); } assert_eq!(cut("\"never closed"), None); assert_eq!(cut(""), None); }
+    #[test]
+    fn many_files_in_one_go() {
+        let p = |s: &str| s.to_string(); assert_eq!(lines("--zip \"%1\"", &[p(r"C:\a b.txt"), p(r"C:\c.txt")]), [r#"--zip "C:\a b.txt" "C:\c.txt""#]); assert_eq!(lines("%1", &[p(r"D:\")]), [r#""D:\\""#]);
+        let v: Vec<String> = (0..5000).map(|i| format!(r"C:\some folder\file number {i}.txt")).collect(); let l = lines("--zip \"%1\"", &v); assert!(l.len() > 3 && l.iter().all(|l| l.len() < 32_000 && l.starts_with("--zip \"C:"))); assert_eq!(l.iter().map(|l| l.matches(".txt\"").count()).sum::<usize>(), 5000);
+        let k = |v: &[Option<&str>]| several(&v.iter().map(|e| e.map(String::from)).collect::<Vec<_>>()).into_iter().map(|k| (k.name, k.ways.into_iter().map(|w| w.words).collect::<Vec<_>>())).collect::<Vec<_>>(); let zip = ("Shoko", vec![p("Compress to zip"), p("Compress to 7z")]);
+        assert_eq!(k(&[Some("mp4"), Some("mkv")]), [("Dōga", vec![p("Play in Dōga")]), zip.clone()]); assert_eq!(k(&[Some("mp4"), Some("txt")]), [zip.clone()]); assert_eq!(k(&[Some("mp4"), None]), [zip.clone()]); assert_eq!(k(&[Some("zip"), Some("7z")]), [("Shoko", vec![p("Extract here")])]); assert_eq!(k(&[Some("zip"), Some("")]), [zip]); assert_eq!(k(&[Some("png"), Some("png")]).len(), 1); assert_eq!(k(&[]), []);
+    }
     #[test]
     fn a_new_file_takes_a_free_name() {
         let (_g, d) = crate::safe_test::ground("Blank"); let s = d.to_str().unwrap(); let b = Blank { end: "txt".into(), words: "Text: Document".into(), from: From::Bytes(b"abc".to_vec()) }; assert_eq!(make(s, &b).unwrap(), "New Text Document.txt"); std::fs::write(d.join("New Text Document.txt"), "mine").unwrap();

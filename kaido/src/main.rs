@@ -2,7 +2,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 #![allow(dead_code)] // gfx.rs and path.rs come from Zakki whole
 #[macro_use] mod words;
-mod app; mod bin; mod catch; mod clip; mod counts; mod courier; mod deep; mod doorway; mod drag; mod early; mod veil; mod theme; mod saveas; mod savebar; mod setup; mod access; mod draw; mod gfx; mod helper; mod hunt; mod journey; mod known; mod like; mod list; mod look; mod names; mod ntfs; mod path; mod pics; mod place; mod others; mod snaps; mod logos; mod mark; mod kin; mod rise; mod problem_list; mod problems; mod safe; mod shift; mod space; mod update; mod work;
+mod app; mod bin; mod cards; mod catch; mod clip; mod counts; mod courier; mod deep; mod doorway; mod drag; mod early; mod veil; mod theme; mod saveas; mod savebar; mod setup; mod access; mod draw; mod gfx; mod helper; mod hunt; mod journey; mod known; mod like; mod list; mod look; mod names; mod ntfs; mod path; mod pics; mod place; mod others; mod snaps; mod logos; mod mark; mod kin; mod rise; mod problem_list; mod problems; mod safe; mod shift; mod space; mod update; mod work;
 #[cfg(test)] mod courier_test;
 #[cfg(test)] mod safe_test;
 #[cfg(test)] mod shots;
@@ -40,7 +40,7 @@ fn part(h: HWND, x: i32, y: i32) -> Option<u32> { unsafe {
     with(|a| { if IsZoomed(h) == 0 && p.y < e { return Some(if p.x < e * 3 { HTTOPLEFT } else if p.x >= r.right - e * 3 { HTTOPRIGHT } else { HTTOP }); } if let Some(i) = a.trio.iter().position(|b| b.has(p.x, p.y)).filter(|i| !a.menu.as_ref().is_some_and(|m| m.covers(a.trio[*i]))) { return Some([HTMINBUTTON, HTMAXBUTTON, HTCLOSE][i]); } a.on_bar(p.x, p.y).then_some(HTCAPTION) }).flatten()
 } }
 /// The mouse left the top or the rest of the window. It may only have gone from one to the other, and says so in any order.
-fn still_on(h: HWND) -> (i32, i32) { unsafe { let mut p = POINT { x: 0, y: 0 }; if GetCursorPos(&mut p) == 0 || WindowFromPoint(p) != h || part(h, p.x, p.y).is_none() { return (-1, -1); } ScreenToClient(h, &mut p); (p.x, p.y) } }
+fn still_on(h: HWND) -> (i32, i32) { unsafe { let mut p = POINT { x: 0, y: 0 }; if GetCursorPos(&mut p) == 0 { return (-1, -1); } let on = WindowFromPoint(p); if !cards::is(on) && (on != h || part(h, p.x, p.y).is_none()) { return (-1, -1); } ScreenToClient(h, &mut p); (p.x, p.y) } }
 fn trio(w: WPARAM) -> Option<u8> { match w as u32 { HTMINBUTTON => Some(0), HTMAXBUTTON => Some(1), HTCLOSE => Some(2), _ => None } }
 /// The button of the window that went down.
 static DOWN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(9);
@@ -143,8 +143,14 @@ fn given(p: &str) -> String { let p = p.split('"').next().unwrap_or(""); if p.le
 fn over(h: isize, x: i32, y: i32, v: &[String], k: u32, may: u32) -> u32 { let r = with(|a| a.over(x, y, v, k, may)).unwrap_or(0); after(h as HWND, true); r }
 fn drop_here(h: isize, x: i32, y: i32, v: &[String], k: u32, may: u32) -> u32 { let r = with(|a| { let r = a.over(x, y, v, k, may); a.dropped(v, r); r }).unwrap_or(0); after(h as HWND, true); r }
 fn gone(h: isize) { with(|a| { a.aimed = None; a.unspring(); }); after(h as HWND, true); }
+/// A menu may go as far as the screen it was opened on.
+fn roomy(h: HWND, a: &mut App) { a.desk = a.menu.as_ref().and_then(|m| cards::room(h, m.x, m.y)); }
+/// Its cards, as they were drawn just now, in windows of their own.
+fn menus(h: HWND) { let v = with(|a| if a.desk.is_some() { a.menu.as_ref().map_or(vec![], |m| m.cards.iter().map(|c| c.at).collect()) } else { vec![] }).unwrap_or_default(); cards::show(h, &v, card); }
+fn card(i: usize, dc: HDC) { with(|a| if let Some(s) = a.sheets.get(i) { unsafe { BitBlt(dc, 0, 0, s.w, s.h, s.dc, 0, 0, SRCCOPY); } }); }
 /// What the window has to do for the app: draw, copy, name itself.
 fn after(h: HWND, draw: bool) { unsafe {
+    if with(|a| a.menu.is_none()) == Some(true) { cards::show(h, &[], card); }
     let Some((copy, files, clear, title, here)) = with(|a| { let t = std::mem::take(&mut a.title); (a.copy.take(), a.files.take(), std::mem::take(&mut a.unclip), t.then(|| format!("{} - Kaidō", app::last(&a.path))), (t && a.placed).then(|| a.path.clone())) }) else { return };
     if let Some(p) = here { if IsWindowVisible(h) != 0 || !catch::is_on() { known::at(h as isize, CHOSEN, &p); } }
     if let Some(on) = with(|a| a.placed) { catch::turn(h, on && place::HERE); }
@@ -180,8 +186,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     match m {
         WM_PAINT => {
             let mut p = std::mem::zeroed(); let dc = BeginPaint(h, &mut p); let mut r = std::mem::zeroed(); GetClientRect(h, &mut r);
-            if r.right > 0 && r.bottom > 0 { with(|a| { a.draw(r.right, r.bottom); if theme::glass() { a.cv.for_windows(); } BitBlt(dc, 0, 0, r.right, r.bottom, a.cv.dc, 0, 0, SRCCOPY); }); }
-            EndPaint(h, &p); place::shown(); access::drawn(|| with(|a| a.describe())); return 0;
+            if r.right > 0 && r.bottom > 0 { with(|a| { roomy(h, a); a.draw(r.right, r.bottom); if theme::glass() { a.cv.for_windows(); } BitBlt(dc, 0, 0, r.right, r.bottom, a.cv.dc, 0, 0, SRCCOPY); }); }
+            EndPaint(h, &p); menus(h); place::shown(); access::drawn(|| with(|a| a.describe())); return 0;
         }
         // Another program opened a folder. It is only looked at, whoever sent it.
         WM_COPYDATA => { let c = &*(l as *const COPYDATASTRUCT); if c.dwData != FOLDER || c.cbData > 65534 || c.cbData % 2 != 0 { return 0; } let p = if c.cbData == 0 { String::new() } else { String::from_utf16_lossy(&(0..c.cbData as usize / 2).map(|i| (c.lpData as *const u16).add(i).read_unaligned()).collect::<Vec<_>>()) }; known::expect(&p); let ok = with(|a| { a.sent(&p); a.title = true; }).is_some(); if ok { catch::show(h); } after(h, true); return ok as LRESULT; }
@@ -219,16 +225,17 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         NEWS => { let d = with(|a| a.news()).unwrap_or(false); after(h, d); return 0; }
         WM_TIMER => { catch::kept(h); if with(|a| a.alive()).unwrap_or(false) { InvalidateRect(h, null(), 0); } return 0; }
         // Somebody may have changed something in the meantime.
-        WM_ACTIVATE => { if w & 0xffff != 0 { clipboard(h); with(|a| if a.page == Page::Folder { a.again(); }); } return 0; }
+        WM_ACTIVATE => { /* A menu goes when another program is in front, as everywhere. */ if w & 0xffff == 0 && with(|a| a.menu.take().is_some()) == Some(true) { after(h, true); } if w & 0xffff != 0 { clipboard(h); if setup::pinned_anew() { setup::follow(); } with(|a| if a.page == Page::Folder { a.again(); }); } return 0; }
+        WM_SETCURSOR if l & 0xffff == HTCLIENT as LPARAM => { let mut p = POINT { x: 0, y: 0 }; GetCursorPos(&mut p); ScreenToClient(h, &mut p); if with(|a| a.on_edge(p.x, p.y)) == Some(true) { SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE)); return 1; } }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => { SetCapture(h); with(|a| a.press(x, y, mods(), m == WM_LBUTTONDBLCLK)); after(h, true); return 0; }
         WM_LBUTTONUP => { with(|a| a.release()); ReleaseCapture(); after(h, true); return 0; }
-        WM_CAPTURECHANGED => { with(|a| { a.drag = None; a.grip = None; a.lasso = None; a.lift = None; a.pair.pulled = false; }); return 0; }
+        WM_CAPTURECHANGED => { with(|a| { a.drag = None; a.grip = None; a.lasso = None; a.lift = None; a.pair.pulled = false; a.pulls = None; }); return 0; }
         WM_HOTKEY if catch::KEYS.contains(&(w as i32)) => { SetForegroundWindow(h); return 0; }
         WM_HOTKEY => { with(|a| { let p = a.tab_path(a.tab).to_string(); a.work.save_as(p, 0); }); return 0; }
         WM_GETOBJECT => if let Some(r) = access::ask(h, w, l) { InvalidateRect(h, null(), 0); return r; },
         access::WM_ACCESS => {
             if w != access::LOOK { with(|a| a.told_to(w, l as u64)); after(h, true); }
-            let mut r = std::mem::zeroed(); GetClientRect(h, &mut r); access::looked(if r.right > 0 && r.bottom > 0 { with(|a| { a.draw(r.right, r.bottom); a.describe() }) } else { None }); return 0;
+            let mut r = std::mem::zeroed(); GetClientRect(h, &mut r); access::looked(if r.right > 0 && r.bottom > 0 { with(|a| { roomy(h, a); a.draw(r.right, r.bottom); a.describe() }) } else { None }); return 0;
         }
         // A drive came or went, a stick for example.
         WM_DEVICECHANGE => { if matches!(w, 0x7 | 0x8000 | 0x8004) { with(|a| { a.work.drives(); if !a.work.courier.busy() { a.work.courier.look(); } }); } return 1; }
@@ -240,7 +247,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         WM_RBUTTONDOWN => { with(|a| a.menu_soon()); return 0; }
         WM_RBUTTONUP => { with(|a| a.context(x, y)); after(h, true); return 0; }
         WM_XBUTTONDOWN => { with(|a| a.act(if w >> 16 & 1 != 0 { app::Act::Before } else { app::Act::After }, Mods::default())); after(h, true); return 1; }
-        WM_MOUSEMOVE => { TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 }); if with(|a| a.moved(x, y)).unwrap_or(false) { InvalidateRect(h, null(), 0); } if with(|a| a.lasso.is_some() || a.menu.is_some() || a.lifting()) == Some(true) && !ROLLING.swap(true, std::sync::atomic::Ordering::Relaxed) { SetTimer(h, ROLLS, 30, None); } if let Some(Some((v, link))) = with(|a| a.pull_out.take()) { ReleaseCapture(); drag::out(&v, link); with(|a| a.pulled()); after(h, true); } return 0; }
+        WM_MOUSEMOVE => { let mut p = POINT { x: 0, y: 0 }; GetCursorPos(&mut p); /* A card hands its moves on, and says itself when the mouse leaves it. */ if !cards::is(WindowFromPoint(p)) { TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 }); } if with(|a| a.moved(x, y)).unwrap_or(false) { InvalidateRect(h, null(), 0); } if with(|a| a.lasso.is_some() || a.menu.is_some() || a.lifting()) == Some(true) && !ROLLING.swap(true, std::sync::atomic::Ordering::Relaxed) { SetTimer(h, ROLLS, 30, None); } if let Some(Some((v, link))) = with(|a| a.pull_out.take()) { ReleaseCapture(); drag::out(&v, link); with(|a| a.pulled()); after(h, true); } return 0; }
         WM_MOUSELEAVE => { let (x, y) = still_on(h); if with(|a| a.moved(x, y)).unwrap_or(false) { InvalidateRect(h, null(), 0); } return 0; } // the mouse left
         WM_MOUSEWHEEL => { let n = (w >> 16) as u16 as i16 as i32; let zoom = w & 8 != 0; with(|a| { if a.question.is_none() && a.props.is_none() { if zoom { return a.zoom(n > 0); } a.wheel(if n.abs() >= 120 { n / 40 } else { n.signum() }); } }); after(h, true); return 0; }
         WM_KEYDOWN | WM_SYSKEYDOWN => {

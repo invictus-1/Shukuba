@@ -69,19 +69,40 @@ fn logo(p: &Place) -> Option<PathBuf> {
     let t = crate::theme::index(); if t == crate::mark::GREEN { return None; } let d = p.home.join(LOGO); fs::create_dir_all(&d).ok()?; if !fs::symlink_metadata(&d).ok()?.is_dir() { return None; }
     let at = d.join(format!("{}.ico", crate::theme::ALL[t].name)); let b = crate::mark::file(t, &[16, 20, 24, 32, 40, 48, 64, 96, 128, 256]); if !fs::read(&at).is_ok_and(|o| o == b) { fs::write(&at, &b).ok()?; } Some(at)
 }
-/// Our own shortcut on the desktop gets the logo in the theme's colours. The one in Start stays green: Windows keeps the first picture it saw there. Those on the taskbar belong to Windows.
+/// Our own shortcut on the desktop gets the logo in the theme's colours. The one in Start stays green: Windows keeps the first picture it saw there.
 fn dye(p: &Place) -> bool {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(()); let _one = ONE.lock().unwrap_or_else(|e| e.into_inner()); let exe = p.exe(); let me = exe.to_string_lossy().to_lowercase();
     let Some(at) = p.desktop.as_ref().filter(|at| at.is_file() && leads(at).as_deref() == Some(&me)) else { return false };
-    let of = wide(&logo(p).unwrap_or(exe).to_string_lossy()); let at = wide(&at.to_string_lossy()); com(move || unsafe {
-        let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?; let f = l.cast::<IPersistFile>()?; f.Load(PCWSTR(at.as_ptr()), STGM_READWRITE)?; let (mut b, mut n) = ([0u16; 1024], 0); l.GetIconLocation(&mut b, &mut n)?; let k = b.iter().position(|c| *c == 0).unwrap_or(0); if b[..k] == of[..of.len() - 1] { return Ok(false); }
+    paint(at, &logo(p).unwrap_or_else(|| exe.clone()), &exe)
+}
+/// Another picture for a shortcut. True if it had another one before.
+fn paint(at: &Path, of: &Path, exe: &Path) -> bool {
+    let green = of == exe; let of = wide(&of.to_string_lossy()); let at = wide(&at.to_string_lossy()); com(move || unsafe {
+        let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?; let f = l.cast::<IPersistFile>()?; f.Load(PCWSTR(at.as_ptr()), STGM_READWRITE)?; let (mut b, mut n) = ([0u16; 1024], 0); l.GetIconLocation(&mut b, &mut n)?; let k = b.iter().position(|c| *c == 0).unwrap_or(0); if b[..k] == of[..of.len() - 1] || green && k == 0 { return Ok(false); }
         l.SetIconLocation(PCWSTR(of.as_ptr()), 0)?; f.Save(PCWSTR(at.as_ptr()), true)?; SHChangeNotify(SHCNE_UPDATEITEM as i32, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, at.as_ptr() as _, null_mut()); Ok(true) }) == Some(true)
 }
+/// The one that somebody pinned to the taskbar keeps the picture it was pinned with, so ours gets the theme's, as a browser does it for its profiles.
+/// Only a pin that leads to this very program: a trial can be pinned as well.
+fn dye_pins(p: &Place, dir: &Path, me: &Path) -> usize {
+    let low = me.to_string_lossy().to_lowercase(); let v: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|q| q.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) && fs::symlink_metadata(q).is_ok_and(|m| m.is_file() && m.len() < 65536) && leads(q).as_deref() == Some(&low)).collect();
+    if v.is_empty() { return 0; } let of = logo(p).unwrap_or_else(|| me.into()); v.iter().filter(|q| paint(q, &of, me)).count()
+}
+/// What is pinned changed since the last look. Costs one question to Windows, so it can be asked whenever Kaidō comes to the front.
+pub fn pinned_anew() -> bool { static LAST: std::sync::Mutex<Option<std::time::SystemTime>> = std::sync::Mutex::new(None); let now = pins().and_then(|d| fs::metadata(d).ok()).and_then(|m| m.modified().ok()); let mut l = LAST.lock().unwrap_or_else(|e| e.into_inner()); let new = *l != now; *l = now; new }
+fn pins() -> Option<PathBuf> { bin::known(&FOLDERID_UserPinned).map(|d| PathBuf::from(d).join("TaskBar")) }
 pub fn am_installed() -> bool { matches!((Place::get(), std::env::current_exe()), (Some(p), Ok(me)) if me.to_string_lossy().to_lowercase() == p.exe().to_string_lossy().to_lowercase()) }
-/// The theme changed. Only the Kaidō that is installed has shortcuts; the last theme wins, however fast somebody clicks.
-pub fn follow() { std::thread::spawn(|| if am_installed() { if let Some(p) = Place::get() { dye(&p); } }); }
+/// The theme changed, or something was pinned. Only the Kaidō that is installed has a shortcut on the desktop; the last theme wins, however fast somebody clicks.
+pub fn follow() { std::thread::spawn(|| if let Some(p) = Place::get() { if am_installed() { dye(&p); } static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(()); let one = ONE.lock().unwrap_or_else(|e| e.into_inner()); let n = if let (Some(d), Ok(me)) = (pins(), std::env::current_exe()) { dye_pins(&p, &d, &me) } else { 0 }; drop(one); if n > 0 { bar_looks_again(); } }); }
+/// The taskbar reads a pin's picture once and keeps it, whatever is said about the shortcut. What makes it look again is that kinds of file changed, as after
+/// an installation. Measured: said once it overlooks that now and then, said twice hardly ever, except right after somebody pinned it, so there is a third time. Only for the last of several themes in a row.
+fn bar_looks_again() {
+    static TURN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); use std::sync::atomic::Ordering::SeqCst; let mine = TURN.fetch_add(1, SeqCst) + 1;
+    for ms in [300, 1200, 3500] { std::thread::sleep(std::time::Duration::from_millis(ms)); if TURN.load(SeqCst) != mine { return; } unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, null_mut(), null_mut()); } }
+}
 /// Where a shortcut leads, in small letters.
-fn leads(at: &Path) -> Option<String> { let a = wide(&at.to_string_lossy()); com(move || unsafe { let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?; l.cast::<IPersistFile>()?.Load(PCWSTR(a.as_ptr()), STGM_READ)?; let mut b = [0u16; 1024]; l.GetPath(&mut b, null_mut(), SLGP_RAWPATH.0 as u32)?; let n = b.iter().position(|c| *c == 0).unwrap_or(0); Ok(String::from_utf16_lossy(&b[..n]).to_lowercase()) }) }
+fn leads(at: &Path) -> Option<String> { leads_to(at).map(|s| s.to_lowercase()) }
+/// The same as it is written there. Only read, nothing is looked for.
+pub fn leads_to(at: &Path) -> Option<String> { let a = wide(&at.to_string_lossy()); com(move || unsafe { let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?; l.cast::<IPersistFile>()?.Load(PCWSTR(a.as_ptr()), STGM_READ)?; let mut b = [0u16; 1024]; l.GetPath(&mut b, null_mut(), SLGP_RAWPATH.0 as u32)?; let n = b.iter().position(|c| *c == 0).unwrap_or(0); Ok(String::from_utf16_lossy(&b[..n])) }) }
 /// Only a shortcut to this program goes.
 fn unlink(p: &Place, at: &Path) { if at.is_file() && leads(at) == Some(p.exe().to_string_lossy().to_lowercase()) { let _ = gone(at); } }
 
@@ -185,6 +206,8 @@ mod tests {
         let shows = |at: &Path| { let a = wide(&at.to_string_lossy()); com(move || unsafe { let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?; l.cast::<IPersistFile>()?.Load(PCWSTR(a.as_ptr()), STGM_READ)?; let (mut b, mut n) = ([0u16; 1024], 0); l.GetIconLocation(&mut b, &mut n)?; Ok(PathBuf::from(String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)]))) }).unwrap() };
         let (b, p) = made_up("dyed"); let me = b.join("Kaido Setup.exe"); fs::write(&me, "made up").unwrap(); crate::theme::try_on(2); install(&p, &me, Some(true)).unwrap(); let d = p.desktop.clone().unwrap(); let dusk = p.home.join(LOGO).join("Dusk.ico"); assert_eq!((shows(&d), shows(&p.menu)), (dusk.clone(), PathBuf::new())); assert_eq!(fs::read(&dusk).unwrap()[..6], [0, 0, 1, 0, 10, 0]);
         let when = fs::metadata(&dusk).unwrap().modified().unwrap(); assert!(!dye(&p)); crate::theme::try_on(7); assert!(dye(&p)); assert!(shows(&d).ends_with("Sumi.ico") && leads(&d) == leads(&p.menu)); crate::theme::try_on(crate::mark::GREEN); assert!(dye(&p)); assert_eq!(shows(&d), p.exe()); assert!(!p.home.join(LOGO).join("Pine.ico").exists());
+        // Pinned to the taskbar: the one that leads to this program, and no other.
+        let pins = b.join("pins"); fs::create_dir_all(&pins).unwrap(); let (mine, not) = (pins.join("Kaidō.lnk"), pins.join("Other.lnk")); foreign(&p.exe(), &mine); let far = b.join("far.exe"); fs::write(&far, "x").unwrap(); foreign(&far, &not); assert_eq!(dye_pins(&p, &pins, &p.exe()), 0); crate::theme::try_on(7); assert_eq!((dye_pins(&p, &pins, &p.exe()), dye_pins(&p, &pins, &p.exe())), (1, 0)); assert!(shows(&mine).ends_with("Sumi.ico") && shows(&not) == PathBuf::new() && leads(&mine) == Some(p.exe().to_string_lossy().to_lowercase())); crate::theme::try_on(crate::mark::GREEN); assert_eq!((dye_pins(&p, &pins, &p.exe()), shows(&mine)), (1, p.exe())); assert_eq!(dye_pins(&p, &b.join("none"), &p.exe()), 0);
         // An update keeps the colours, a shortcut to something else is left alone.
         crate::theme::try_on(2); install(&p, &me, None).unwrap(); assert_eq!(shows(&d), dusk); assert_eq!(fs::metadata(&dusk).unwrap().modified().unwrap(), when); let other = b.join("elsewhere.exe"); fs::write(&other, "x").unwrap(); foreign(&other, &d); crate::theme::try_on(0); assert!(!dye(&p)); assert_eq!(shows(&d), PathBuf::new());
         remove(&p, false).unwrap(); assert!(!p.home.join(LOGO).exists() && d.exists()); crate::theme::try_on(0);

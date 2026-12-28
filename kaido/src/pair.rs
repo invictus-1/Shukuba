@@ -20,7 +20,7 @@ impl App {
     /// The two change places, and so do their buttons.
     fn swap(&mut self) {
         let f = self.pair.frame; self.exchange(); self.pair.second = !self.pair.second;
-        for (r, a) in &mut self.hits { *a = match std::mem::replace(a, Act::Nothing) { Act::Far(b) => *b, a if f.has(r.x + r.w / 2, r.y + r.h / 2) && a != Act::Split => Act::Far(Box::new(a)), a => a }; }
+        for (r, a) in &mut self.hits { *a = match std::mem::replace(a, Act::Nothing) { Act::Far(b) => *b, a if f.has(r.x + r.w / 2, r.y + r.h / 2) && !matches!(a, Act::Split | Act::Edge(_)) => Act::Far(Box::new(a)), a => a }; }
     }
     /// Does something with the other half, without going there.
     pub(super) fn over_there<T>(&mut self, f: impl FnOnce(&mut App) -> T) -> Option<T> { self.pair.far.as_ref()?; self.swap(); let r = f(self); self.swap(); Some(r) }

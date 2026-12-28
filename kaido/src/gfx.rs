@@ -65,6 +65,11 @@ pub struct Canvas { /** Every text that was drawn, with its place. Nothing while
     /** Texts that had no room: what, how wide, and how much there was. */ #[cfg(test)] pub cut: Vec<(String, i32, i32)>,
 }
 
+/// Something else to draw on, for a window of its own.
+pub struct Sheet { pub w: i32, pub h: i32, pub dc: gdi::HDC, bmp: gdi::HBITMAP, bits: *mut u32, clip: R }
+impl Default for Sheet { fn default() -> Sheet { Sheet { w: 0, h: 0, dc: null_mut(), bmp: null_mut(), bits: null_mut(), clip: R::default() } } }
+impl Drop for Sheet { fn drop(&mut self) { unsafe { if !self.dc.is_null() { gdi::DeleteDC(self.dc); } if !self.bmp.is_null() { gdi::DeleteObject(self.bmp); } } } }
+
 pub fn blend(a: u32, b: u32, t: u32) -> u32 { // t 0..=255, share of a
     let u = 255 - t;
     let f = |s: u32| ((a >> s & 255) * t + (b >> s & 255) * u + 127) / 255;
@@ -171,6 +176,8 @@ impl Canvas {
             self.bmp = bmp; self.bits = bits as *mut u32; self.w = w; self.h = h; self.clip = R::new(0, 0, w, h);
         }
     }
+    /// From here on this is what is drawn on, and what was drawn on lies there. The letters stay the same. Twice, and everything is as it was.
+    pub fn turn(&mut self, s: &mut Sheet) { use std::mem::swap; swap(&mut self.w, &mut s.w); swap(&mut self.h, &mut s.h); swap(&mut self.dc, &mut s.dc); swap(&mut self.bmp, &mut s.bmp); swap(&mut self.bits, &mut s.bits); swap(&mut self.clip, &mut s.clip); if self.dc.is_null() { self.dc = unsafe { gdi::CreateCompatibleDC(null_mut()) }; } }
     pub fn px(&self, v: f32) -> i32 { (v * self.scale).round() as i32 }
     pub fn full(&self) -> R { R::new(0, 0, self.w, self.h) }
     /// Limits drawing to `r`; pass the returned rect to `unclip`.

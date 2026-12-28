@@ -4,7 +4,7 @@ use crate::{bin, words::key};
 use std::{collections::BTreeSet, sync::{atomic::{AtomicU8, Ordering::Relaxed}, Mutex}};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum K { Glass, Tabs, Rows, Size, Motion, View, Hidden, Ends, First, Open, Dates, Start, From, Others, Zakki, Shoko, Saihai, Ask, Often, Drives, Logos, Panel, Counts, Daily }
+pub enum K { Glass, Tabs, Rows, Size, Motion, View, Hidden, Ends, First, Open, Dates, Start, From, Others, Zakki, Shoko, Saihai, Ask, Often, Drives, Logos, Panel, Counts, Daily, Openers }
 /// The pages under Settings.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Part { Look, Side, Folders, Menu, Bin, Windows, Language, Updates }
@@ -15,7 +15,7 @@ impl Part {
 pub struct Wish { pub k: K, name: &'static str, pub part: Part, pub title: &'static str, pub help: &'static str, pub ways: &'static [&'static str], first: u8 }
 
 const SHOW: &str = key("Show"); const HIDE: &str = key("Hide||settings: don't show it");
-pub static ALL: [Wish; 24] = [
+pub static ALL: [Wish; 25] = [
     Wish { k: K::Glass, name: "glass", part: Part::Look, title: key("Transparency"), help: key("What lies behind Kaidō shines through, softly blurred. Words stay readable in every theme."), ways: &[key("Off||settings"), key("Soft||settings: a little transparent"), key("Clear||settings: more transparent")], first: 1 },
     Wish { k: K::Tabs, name: "tabs", part: Part::Look, title: key("Tabs"), help: key("At the very top, or above the list, where they only show when several folders are open."), ways: &[key("At the top||settings: the tabs"), key("Above the list||settings: the tabs")], first: 0 },
     Wish { k: K::Panel, name: "panel", part: Part::Look, title: key("Preview beside the list"), help: key("What is in the chosen file, without opening it. Alt + P shows and hides it."), ways: &[HIDE, SHOW], first: 0 },
@@ -35,6 +35,7 @@ pub static ALL: [Wish; 24] = [
     Wish { k: K::Start, name: "start", part: Part::Folders, title: key("Kaidō starts with"), help: key("The folders of last time come back in their tabs."), ways: &[key("Desktop||a folder of Windows"), key("Last time's folders")], first: 0 },
     Wish { k: K::From, name: "from", part: Part::Folders, title: key("Folders from other programs"), help: key("When Steam or a browser opens one, for example."), ways: &[key("In a new tab"), key("In the open tab")], first: 0 },
     Wish { k: K::Others, name: "others", part: Part::Menu, title: key("What other programs add"), help: key("Behind a line at the end of the menu, or right beside it."), ways: &[key("Show more"), key("Beside it||settings: the second card of the menu"), key("Never||settings")], first: 0 },
+    Wish { k: K::Openers, name: "openers", part: Part::Menu, title: key("Our other apps||settings"), help: key("Each for its own kind of file: Dōga, Ongaku, Kanade, Gazou, Shorui, Honryuu."), ways: &[SHOW, HIDE], first: 0 },
     Wish { k: K::Zakki, name: "zakki", part: Part::Menu, title: "Zakki", help: key("For texts and code."), ways: &[SHOW, HIDE], first: 0 },
     Wish { k: K::Shoko, name: "shoko", part: Part::Menu, title: "Shoko", help: key("Packing and unpacking."), ways: &[SHOW, HIDE], first: 0 },
     Wish { k: K::Saihai, name: "saihai", part: Part::Menu, title: "Saihai", help: key("What keeps a file locked."), ways: &[SHOW, HIDE], first: 0 },
@@ -42,7 +43,7 @@ pub static ALL: [Wish; 24] = [
     Wish { k: K::Ask, name: "ask", part: Part::Bin, title: key("A folder goes into the bin"), help: key("It can be put back either way. Deleting for good always asks."), ways: &[key("After a question"), key("At once||settings: without a question")], first: 0 },
 ];
 /// What each of them is now, by its place in `K`. 255: nobody chose, so it is as it came.
-static NOW: [AtomicU8; 24] = [const { AtomicU8::new(255) }; 24];
+static NOW: [AtomicU8; 25] = [const { AtomicU8::new(255) }; 25];
 pub fn wish(k: K) -> &'static Wish { ALL.iter().find(|w| w.k == k).unwrap() }
 pub fn get(k: K) -> u8 { let v = NOW[k as usize].load(Relaxed); if v == 255 { wish(k).first } else { v } }
 fn file() -> std::path::PathBuf { bin::home().join("settings.txt") }

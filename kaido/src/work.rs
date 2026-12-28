@@ -139,6 +139,17 @@ impl Work {
         use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL}; let d = safe::wide(&dir); let mut r = 0;
         for (p, a) in [("wt.exe", "-d ."), ("powershell.exe", "-NoLogo")] { r = ShellExecuteW(std::ptr::null_mut(), std::ptr::null(), safe::wide(p).as_ptr(), safe::wide(a).as_ptr(), d.as_ptr(), SW_SHOWNORMAL) as isize as i32; if r > 32 { return 0; } } r.max(1)
     }); }
+    /// With the rights of an administrator. Windows asks first, and "no" is no fault.
+    pub fn as_admin(&self, path: String) { self.verb(path, "runas", None); }
+    /// A picture of a disc as a drive of its own, by Windows.
+    pub fn mount(&self, path: String) { self.verb(path, "mount", Some("Windows.IsoFile")); }
+    fn verb(&self, path: String, verb: &'static str, class: Option<&'static str>) { self.aside(move || unsafe {
+        use windows_sys::Win32::{Foundation::GetLastError, UI::{Shell::*, WindowsAndMessaging::SW_SHOWNORMAL}}; let dir = path.rsplit_once('\\').map_or("C:\\".to_string(), |x| format!("{}\\", x.0)); let (p, d, v, c) = (safe::wide(&path), safe::wide(&dir), safe::wide(verb), class.map(safe::wide)); let mut i: SHELLEXECUTEINFOW = std::mem::zeroed(); i.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+        /* No window of Windows' about a fault, Kaidō says it itself. */ i.fMask = 0x400 | 0x100; i.nShow = SW_SHOWNORMAL; i.lpFile = p.as_ptr(); i.lpDirectory = d.as_ptr(); i.lpVerb = v.as_ptr(); if let Some(c) = &c { i.fMask |= SEE_MASK_CLASSNAME; i.lpClass = c.as_ptr(); }
+        if ShellExecuteExW(&mut i) != 0 { 0 } else { match GetLastError() { 1223 => 0, e => e.max(1) as i32 } }
+    }); }
+    /// The picture behind the desktop.
+    pub fn paper(&self, path: String) { self.aside(move || unsafe { use windows_sys::Win32::{Foundation::GetLastError, UI::WindowsAndMessaging::*}; let p = safe::wide(&path); if SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, p.as_ptr() as _, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) != 0 { 0 } else { GetLastError().max(1) as i32 } }); }
     /// False: another one is still on its way there.
     /** Into the window in front, or into `top`. */ pub fn save_as(&self, folder: String, top: isize) -> bool { let (tell, wake) = (self.tell.clone(), self.wake.clone()); let f = folder.clone(); crate::saveas::go(folder, top, move |h| { let _ = tell.send(News::Saved(f, h)); wake(); }) }
     pub fn peek(&self, path: String, dir: bool, attr: u32) { let (tell, wake) = (self.tell.clone(), self.wake.clone()); thread::spawn(move || { let s = crate::look::into(&path, dir, attr); let _ = tell.send(News::Seen(path, s)); wake(); }); }

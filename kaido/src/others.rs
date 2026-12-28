@@ -78,8 +78,20 @@ pub fn start(tell: Sender<News>, wake: Wake) -> (Sender<Ask>, std::thread::JoinH
         }
     }))
 }
-/// What it starts may come to the front, as if Kaidō had started it.
-fn front(c: &Child) { unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(c.id()); } }
+/// What it starts may come to the front, as if Kaidō had started it. Windows forgets that permission at the next click or key, and then the window of
+/// "Extract All" opened behind Kaidō, as if nothing had happened. So Kaidō, being in front itself, brings the first new one there.
+fn front(c: &Child) { unsafe {
+    use windows_sys::Win32::{Foundation::{HWND, LPARAM}, System::Threading::GetCurrentProcessId, UI::WindowsAndMessaging::*}; let id = c.id(); AllowSetForegroundWindow(id);
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> i32 { unsafe { let v = &mut *(l as *mut (u32, Vec<isize>)); let mut p = 0; GetWindowThreadProcessId(h, &mut p); if p == v.0 && IsWindowVisible(h) != 0 { v.1.push(h as isize); } } 1 }
+    let all = move || { let mut v = (id, vec![]); EnumWindows(Some(each), &mut v as *mut _ as LPARAM); v.1 }; let was = all();
+    std::thread::spawn(move || for _ in 0..160 { std::thread::sleep(Duration::from_millis(50)); let f = GetForegroundWindow(); let mut p = 0; if !f.is_null() { GetWindowThreadProcessId(f, &mut p); if p == id && !was.contains(&(f as isize)) { return; } }
+        if let Some(h) = all().into_iter().find(|h| !was.contains(h)) { /* Somebody went to another program meanwhile: that one stays in front. */ if p == GetCurrentProcessId() || p == 0 { let h = h as HWND; if SetForegroundWindow(h) == 0 { SetWindowPos(h, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE); } } return; } });
+} }
+
+/// What came back for a line whose menu isn't there any more.
+const GONE: i32 = 0x80070002u32 as i32;
+/// It couldn't be done. Somebody who thought better of it is no fault: Windows has three words for that.
+pub fn failed(r: i32) -> bool { r < 0 && !matches!(r as u32, 0x800704c7 | 0x80004004 | 0x80270000) }
 
 // ---- the side of the helper ----
 
@@ -120,8 +132,8 @@ mod inside {
         match what {
             1 => { let (all, folder, n) = (i.n()? != 0, i.s()?, i.n()?); let mut names = vec![]; for _ in 0..n { names.push(i.s()?); } NOW.with(|n| n.borrow_mut().take()); if let Ok(n) = open(t, &folder, &names, all) { NOW.with(|x| *x.borrow_mut() = Some(n)); } let v = if here() { list(None) } else { vec![] }; menu_out(t, FIRST, &v); }
             2 => { let k = i.n()?; if here() { let v = if k == WITH { programs() } else { fill(k) }; menu_out(t, k, &v); } }
-            4 => { let (id, k) = (i.n()?, i.n()?); if here() { let r = if id >= WITH { with(id - WITH) } else { go(Some(id), "", k) }; answer(Out::default().n(2).n(t).n(r as u32)); } }
-            5 => { let v = i.s()?; if here() { let r = go(None, &v, 0); answer(Out::default().n(2).n(t).n(r as u32)); } } _ => {} } Some(())
+            4 => { let (id, k) = (i.n()?, i.n()?); let r = if !here() { GONE } else if id >= WITH { with(id - WITH) } else { go(Some(id), "", k) }; answer(Out::default().n(2).n(t).n(r as u32)); }
+            5 => { let v = i.s()?; let r = if here() { go(None, &v, 0) } else { GONE }; answer(Out::default().n(2).n(t).n(r as u32)); } _ => {} } Some(())
     } }
     fn menu_out(t: u32, of: u32, v: &[Entry]) { let mut o = Out::default().n(0).n(t).n(of).n(v.len() as u32); for e in v { o = pack(o, e); } answer(o); }
 

@@ -73,7 +73,7 @@ impl Side {
 static LATER: Mutex<BTreeMap<&'static str, String>> = Mutex::new(BTreeMap::new());
 static PEN: Mutex<()> = Mutex::new(());
 /// Nobody waits for the drive while clicking. The newest text wins, however many writers are on their way.
-fn later(f: &'static str, s: String) { LATER.lock().unwrap().insert(f, s); std::thread::spawn(written); }
+pub(super) fn later(f: &'static str, s: String) { LATER.lock().unwrap().insert(f, s); std::thread::spawn(written); }
 /// Everything is on the drive after this.
 pub fn written() { let _pen = PEN.lock().unwrap(); let v = std::mem::take(&mut *LATER.lock().unwrap()); for (f, s) in v { like::write(&bin::home().join(f), &s); } }
 

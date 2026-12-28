@@ -39,7 +39,7 @@ impl App {
     }
     pub fn draw(&mut self, w: i32, h: i32) { self.wished.clear(); self.counting.clear(); self.paint(w, h); let v = std::mem::take(&mut self.wished); self.pics.wish(v); let v = std::mem::take(&mut self.counting); self.counts.wish(v); }
     fn paint(&mut self, w: i32, h: i32) {
-        self.hints_now(); self.stays(); self.halves_fit(w - self.cv.px(232.0)); self.cv.resize(w, h); self.hits.clear(); self.names.clear(); let told = cfg!(test) || crate::access::listening(); self.cv.told = told.then(Vec::new); self.now = list::from_unix(bin::now());
+        self.hints_now(); self.stays(); let beside = self.side_wide(w); self.halves_fit(w - beside - self.cv.px(36.0)); self.cv.resize(w, h); self.hits.clear(); self.names.clear(); let told = cfg!(test) || crate::access::listening(); self.cv.told = told.then(Vec::new); self.now = list::from_unix(bin::now());
         let sc = self.cv.scale; let px = move |v: f32| (v * sc).round() as i32; let (p8, p12, p16) = (px(8.0), px(12.0), px(16.0));
         let mut all = self.cv.full(); self.cv.clip = all; self.cv.fill(all, ground());
         let bar = all.top(px(TITLE_BAR)); self.title_bar(bar);
@@ -67,8 +67,8 @@ impl App {
             }
         }
         // the sides
-        all.lead(p12); let side = all.lead(px(196.0)); all.lead(p12); all.w -= p12;
-        self.side_in(side);
+        all.lead(p12); let side = all.lead(beside); let e = all.lead(p12); all.w -= p12;
+        self.side_in(side); self.edge_in(e, 0);
         self.panel_at = R::default(); if self.both() {
             let (a, mid, b) = self.halves(all); let (here, there) = if self.pair.second { (b, a) } else { (a, b) };
             let hot = self.hit(mid, Act::Split) || self.pair.pulled; if hot { let k = px(3.0); self.cv.round(R::new(mid.x + (mid.w - k) / 2, mid.y + mid.h / 2 - px(28.0), k, px(56.0)), 3.0, road()); }
@@ -76,7 +76,7 @@ impl App {
             self.behind(|s| s.half_in(there)); self.half_in(here);
         } else {
         if self.tabs.len() > 1 && like::get(K::Tabs) == 1 { let t = all.top(px(38.0)); self.tabs_in(t, false); }
-        let pw = self.panel_wide(all.w); if pw > 0 { let p = all.tail(pw); all.w -= px(10.0); self.panel_in(p); }
+        let pw = self.panel_wide(all.w); if pw > 0 { let p = all.tail(pw); let e = all.tail(px(10.0)); self.panel_in(p); self.edge_in(e, 1); }
         self.cv.boxed(all, 10.0, sheet(), line(), 1.0);
         let inner = all.inset(self.cv.px(1.0).max(1)); let old = self.cv.clip(inner);
         match self.page { Page::Folder => self.rows_in(inner), Page::Find => self.find_in(inner), Page::Bin => self.bin_in(inner), Page::Problems => self.problems_in(inner), Page::Names => self.names_in(inner), Page::Space => self.space_in(inner), Page::Settings => self.settings_in(inner) }

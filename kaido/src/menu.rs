@@ -4,6 +4,24 @@ use super::*;
 use crate::{gfx::{BODY, CAPTION}, kin, like, others::{Ask, Entry, Pic, Said, WITH}, path, theme::*};
 use std::time::Duration;
 
+/// What only goes with one kind of file: a program with the rights of an administrator, a picture of a disc as a drive, a picture behind the desktop, the place a shortcut leads to.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Deed { Admin, Mount, Paper, Leads }
+fn deeds(end: &str) -> Vec<Line> { match end {
+    "exe" | "bat" | "cmd" => vec![line(tr("Run as administrator"), Act::Deed(Deed::Admin), "", path::LOCK)], "lnk" => vec![line(tr("Go where it leads||a shortcut"), Act::Deed(Deed::Leads), "", path::SHORTCUT)],
+    "jpg" | "jpeg" | "png" | "bmp" => vec![line(tr("Use as desktop background"), Act::Deed(Deed::Paper), "", path::DESK)], "iso" | "img" => vec![line(tr("Open as a drive||a picture of a disc"), Act::Deed(Deed::Mount), "", path::PIE)], _ => vec![] } }
+/// Those of ours for this kind of file: who opens it stands right below "Open", Shoko in a part of its own. What it does with an archive stands there at once, the rest behind its name.
+fn kins(v: Vec<kin::Kin>, ours: &mut Vec<String>) -> (Vec<Line>, Vec<Line>) {
+    let (mut top, mut own) = (vec![], vec![]);
+    for k in v.into_iter().filter(|k| !unwanted(k.name)) {
+        let face = Face::Exe(k.exe.clone()); let one = |w: kin::Way| line(w.words.clone(), Act::Way(w), "", "").face(face.clone()); ours.push(k.words.clone()); ours.push(k.name.into());
+        if k.name != "Shoko" { let l = one(k.ways[0].clone()); if k.name == "Saihai" { own.push(l); } else { top.push(l); } continue; }
+        let un = k.unpacks(); let (first, rest): (Vec<_>, Vec<_>) = k.ways.into_iter().partition(|w| w.args.starts_with("--extract")); own.extend(first.into_iter().map(one));
+        if !rest.is_empty() { own.push(line(if un { tr("More with Shoko") } else { tr("Compress") }, Act::Nothing, "", "").more(More::Here(rest.into_iter().map(|w| line(w.words.clone(), Act::Way(w), "", "")).collect())).face(face.clone())); }
+    } if let Some(l) = own.first_mut() { l.gap = true; } (top, own)
+}
+/// The names of ours that nobody wants to see, so that Windows doesn't bring them back.
+const NAMES: [&str; 3] = ["Zakki", "Shoko", "Saihai"];
 /// What stands before the words.
 #[derive(Clone)]
 pub enum Face { None, Own(&'static str), Exe(String), Pic(Arc<Pic>) }
@@ -79,8 +97,9 @@ impl App {
     /// The menu of one file or folder.
     fn about_one(&mut self, x: i32, y: i32, p: &str, dir: bool) {
         let mut v = self.hands(); let here = self.page == Page::Folder && !self.below(); let link = here && self.chosen().first().is_some_and(|r| r.link); let name = last(p).to_lowercase(); let end = name.rsplit_once('.').filter(|e| !e.0.is_empty() && !dir).map_or("", |e| e.1).to_string(); v.push(line(tr("Open"), Act::Open, "Enter", path::OPEN));
+        let mut ours: Vec<String> = NAMES.map(String::from).to_vec(); let (top, own) = kins(kin::all(&end, if dir { list::Sort::Folder } else { list::sort_of(&end) }), &mut ours); v.extend(top); if !dir { v.extend(deeds(&end)); }
         if dir { v.push(line(tr("Open in a new tab"), Act::NewTab(p.into()), "Middle button", path::TAB)); v.push(line(tr("Open on the other side"), Act::Beside(p.into()), "", path::TWO)); } else { v.push(line(tr("Open with"), Act::OpenWith, "", path::GRID).more(More::Asked(WITH))); }
-        let kin = kin::all(&end, if dir { list::Sort::Folder } else { list::sort_of(&end) }); let mut ours: Vec<String> = ["Zakki", "Shoko", "Saihai"].map(String::from).to_vec(); for (i, k) in kin.into_iter().filter(|k| !unwanted(k.name)).enumerate() { ours.push(k.words.clone()); ours.push(k.name.into()); let face = Face::Exe(k.exe.clone()); let mut l = if k.ways.len() == 1 { line(k.words, Act::Way(k.ways[0].clone()), "", "") } else { line(k.words, Act::Nothing, "", "").more(More::Here(k.ways.into_iter().map(|w| line(w.words.clone(), Act::Way(w), "", "")).collect())) }.face(face); l.gap = i == 0; v.push(l); }
+        v.extend(own);
         if self.page == Page::Folder { v.push(line(tr("Quick look"), Act::Look, "Space", path::PICTURE).gap()); } if !here { let l = line(tr("Go to its folder"), Act::Where, if self.page == Page::Find { "Ctrl + Enter" } else { "" }, path::FOLDER); v.push(if self.page == Page::Find { l.gap() } else { l }); }
         if dir && !link { v.push(line(tr("What takes up the space"), Act::Space(p.into()), "", path::PIE)); } if dir { v.extend(self.side_lines(-1, -1, Some(p))); } if dir && self.page == Page::Folder { v.push(line(tr("Open a terminal here"), Act::Terminal, "", path::PROMPT)); if here && self.can_paste() { v.push(line(self.cut_words(), Act::Paste, "Ctrl + V", path::PASTE)); } }
         if here { v.extend(self.across_lines()); }
@@ -90,7 +109,8 @@ impl App {
     /// With a folder beside this one, both ways there.
     fn across_lines(&self) -> Vec<Line> { if self.over_to().is_none() { return vec![]; } vec![line(tr("Copy to the other side"), Act::Across(true), "", path::COPY).gap(), line(tr("Move to the other side"), Act::Across(false), "", path::RIGHT)] }
     fn about_many(&mut self, x: i32, y: i32) {
-        let mut v = self.hands(); if !self.below() { v.extend(self.across_lines()); } v.push(line(tr("Copy the path"), Act::CopyPath, "Ctrl + Shift + C", path::LINK)); v.push(line(tr("Properties"), Act::Props, "Alt + Enter", path::INFO)); if self.can_paste() { v.push(line(self.cut_words(), Act::Paste, "Ctrl + V", path::PASTE)); } self.menu = Some(Menu::new(x, y, v));
+        let mut v = self.hands(); let mut ours: Vec<String> = NAMES.map(String::from).to_vec(); let c = self.chosen(); if !c.iter().any(|r| r.odd) && c.len() <= 5000 { let e: Vec<Option<String>> = c.iter().map(|r| (!r.dir()).then(|| last(&r.name).to_lowercase().rsplit_once('.').filter(|e| !e.0.is_empty()).map_or(String::new(), |e| e.1.into()))).collect(); let (top, own) = kins(kin::several(&e), &mut ours); v.extend(top); v.extend(own); }
+        if !self.below() { v.extend(self.across_lines()); } v.push(line(tr("Copy the path"), Act::CopyPath, "Ctrl + Shift + C", path::LINK).gap()); v.push(line(tr("Properties"), Act::Props, "Alt + Enter", path::INFO)); if self.can_paste() { v.push(line(self.cut_words(), Act::Paste, "Ctrl + V", path::PASTE)); } self.menu = Some(Menu { ours, ..Menu::new(x, y, v) });
         // Windows only answers for things that lie in the same folder.
         let c = self.chosen(); if c.iter().any(|r| r.odd) || c.len() > 5000 { return; } let all: Vec<(String, String)> = c.iter().map(|r| split(&join(&self.path, &r.name))).map(|(f, mut n)| (f, n.pop().unwrap_or_default())).collect(); let f = all[0].0.clone(); if all.iter().all(|a| a.0 == f) { self.ask_others((f, all.into_iter().map(|a| a.1).collect())); }
     }
@@ -108,7 +128,7 @@ impl App {
     // ---- what other programs add ----
 
     fn ask_others(&mut self, (folder, names): (String, Vec<String>)) {
-        if let Some(m) = &mut self.menu { if m.ours.is_empty() { m.ours = ["Zakki", "Shoko", "Saihai"].into_iter().filter(|n| unwanted(n)).map(String::from).collect(); } if like::get(K::Others) == 0 { m.cards[0].lines.push(line(tr("Show more"), Act::Nothing, "", path::MORE).more(More::Asked(ALL)).gap()); m.side = Some(0); } }
+        if let Some(m) = &mut self.menu { if m.ours.is_empty() { m.ours = NAMES.into_iter().filter(|n| unwanted(n)).map(String::from).collect(); } if like::get(K::Others) == 0 { m.cards[0].lines.push(line(tr("Show more"), Act::Nothing, "", path::MORE).more(More::Asked(ALL)).gap()); m.side = Some(0); } }
         if self.others_since.is_some_and(|t| t.elapsed() > PATIENCE) { let _ = self.work.others.send(Ask::Drop); } self.asked_others = self.asked_others.wrapping_add(1); self.others_since = Some(Instant::now());
         #[cfg(not(test))] let all = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) } < 0; #[cfg(test)] let all = false; let _ = self.work.others.send(Ask::Menu { ticket: self.asked_others, folder, names, all });
     }
@@ -118,12 +138,12 @@ impl App {
         Said::Menu { ticket, of, v } => { if ticket != self.asked_others { return; } self.others_since = None; let Some(m) = &mut self.menu else { return };
             match of { None => { let l = theirs(&v, &m.ours, true); if m.side == Some(0) { m.more_came(l); } else if !l.is_empty() && like::get(K::Others) == 1 { self.beside(l); } } Some(k) => { if let Some(c) = m.cards.iter_mut().find(|c| c.waits == Some(k)) { c.waits = None; c.lines = theirs(&v, &[], false); if k == WITH { let n = c.lines.is_empty(); let l = line(tr("Another program …"), Act::OpenWith, "", path::SEARCH); c.lines.push(if n { l } else { l.gap() }); } else if c.lines.is_empty() { c.lines = vec![nothing()]; } } } } }
         // Whatever it did, the folder may look different.
-        Said::Done(..) => self.again(),
+        Said::Done(_, r) => { if crate::others::failed(r) { crate::problems::note(Problem::Others, crate::problems::Detail::System(r)); self.say(tr("The other program couldn't do that."), Tone::Bad); } self.again(); }
         Said::Lost => { self.others_since = None; if let Some(m) = &mut self.menu { if m.cards[0].lines.iter().any(|l| matches!(l.more, Some(More::Asked(ALL)))) { m.more_came(vec![]); } for c in &mut m.cards { if let Some(k) = c.waits.take() { c.lines = vec![if k == WITH { line(tr("Another program …"), Act::OpenWith, "", path::SEARCH) } else { nothing() }]; } } } } } }
     /// Their card stands beside the first one. In a window too narrow for both it opens from one more line at the end.
     fn beside(&mut self, l: Vec<Line>) {
-        let w = self.card_wide(&l); let full = self.cv.w; let px = self.cv.px(6.0); let Some(m) = &mut self.menu else { return }; let a = m.cards[0].at; if m.side.is_some() { return; }
-        if a.w > 0 && a.right() + px + w > full && a.x - px - w < 0 { m.cards[0].lines.push(line(tr("Show more"), Act::Nothing, "", path::MORE).more(More::Here(l)).gap()); m.side = Some(0); return; }
+        let w = self.card_wide(&l); let room = self.menu_room(); let px = self.cv.px(6.0); let Some(m) = &mut self.menu else { return }; let a = m.cards[0].at; if m.side.is_some() { return; }
+        if a.w > 0 && a.right() + px + w > room.right() && a.x - px - w < room.x { m.cards[0].lines.push(line(tr("Show more"), Act::Nothing, "", path::MORE).more(More::Here(l)).gap()); m.side = Some(0); return; }
         // The first of those that opened from others come after it.
         for c in &mut m.cards { if let Some(f) = &mut c.from { if f.0 >= 1 { f.0 += 1; } } } if m.card >= 1 { m.card += 1; } m.cards.insert(1, Card { lines: l, ..Default::default() }); m.side = Some(1); if let Some(h) = &mut m.hover { if h.0.0 >= 1 { h.0.0 += 1; } }
     }
@@ -171,22 +191,28 @@ impl App {
 
     // ---- how it looks ----
 
+    /// As far as a menu may go: the screen, or the window where no screen is known.
+    fn menu_room(&self) -> R { self.desk.unwrap_or_else(|| self.cv.full()) }
     fn card_wide(&mut self, v: &[Line]) -> i32 {
         let (most, side) = (self.cv.px(430.0), self.cv.px(6.0)); let row: i32 = v.iter().filter(|l| l.small).map(|l| self.cv.width(CAPTION, &l.words).max(self.cv.px(34.0)) + self.cv.px(16.0)).max().unwrap_or(0) * v.iter().filter(|l| l.small).count() as i32;
         let w = v.iter().filter(|l| !l.small).map(|l| self.cv.width(BODY, &l.words) + if l.key.is_empty() { 0 } else { self.cv.width(CAPTION, &words::keys(l.key)) + self.cv.px(26.0) } + if l.more.is_some() { self.cv.px(24.0) } else { 0 }).max().unwrap_or(0) + self.cv.px(64.0); w.max(row + side * 2).clamp(self.cv.px(150.0), most)
     }
     pub(crate) fn menu_in(&mut self) {
-        let Some(mut m) = self.menu.take() else { return }; let full = self.cv.full(); self.hits.clear(); if let Some(t) = &mut self.cv.told { t.clear(); } self.hits.push((full, Act::Shut)); let px = |s: &App, v: f32| s.cv.px(v);
-        let (e, side, row, sep, top) = (px(self, 8.0), px(self, 6.0), px(self, 32.0), px(self, 9.0), px(self, 54.0));
+        let Some(mut m) = self.menu.take() else { return }; let full = self.cv.full(); let own = self.desk.is_some(); let room = self.menu_room(); self.hits.clear(); if let Some(t) = &mut self.cv.told { t.clear(); } self.hits.push((full, Act::Shut)); let px = |s: &App, v: f32| s.cv.px(v);
+        let (e, side, row, sep, top) = (if own { 0 } else { px(self, 8.0) }, px(self, 6.0), px(self, 32.0), px(self, 9.0), px(self, 54.0));
         for c in 0..m.cards.len() {
-            let lines = std::mem::take(&mut m.cards[c].lines); let w = self.card_wide(&lines).min(full.w - e * 2); let small = lines.iter().filter(|l| l.small).count() as i32; let all = side * 2 + if small > 0 { top } else { 0 } + lines.iter().enumerate().filter(|(_, l)| !l.small).map(|(i, l)| row + if l.gap && i > 0 { sep } else { 0 }).sum::<i32>(); let h = all.min(full.h - e * 2);
+            let lines = std::mem::take(&mut m.cards[c].lines); let w = self.card_wide(&lines).min(room.w - e * 2); let small = lines.iter().filter(|l| l.small).count() as i32; let all = side * 2 + if small > 0 { top } else { 0 } + lines.iter().enumerate().filter(|(_, l)| !l.small).map(|(i, l)| row + if l.gap && i > 0 { sep } else { 0 }).sum::<i32>(); let h = all.min(room.h - e * 2);
             let (x, y) = match m.cards[c].from {
-                Some((p, i)) => { let (a, r) = (m.cards[p].at, m.cards[p].rows.get(i).copied().unwrap_or_default()); let right = a.right() - px(self, 4.0); (if right + w <= full.w - e { right } else if a.x + px(self, 4.0) - w >= e { a.x + px(self, 4.0) - w } else { full.w - w - e }, r.y - side) }
-                None if c == 0 => (m.x.min(full.w - w - e), if m.y + h > full.h - e { m.y - h } else { m.y }), None => { let a = m.cards[0].at; let right = a.right() + side; (if right + w <= full.w { right } else { a.x - side - w }, a.y) } };
-            let b = R::new(x.max(0), y.min(full.h - h - e).max(e.min(y.max(0))), w, h);
+                Some((p, i)) => { let (a, r) = (m.cards[p].at, m.cards[p].rows.get(i).copied().unwrap_or_default()); let right = a.right() - px(self, 4.0); (if right + w <= room.right() - e { right } else if a.x + px(self, 4.0) - w >= room.x + e { a.x + px(self, 4.0) - w } else { room.right() - w - e }, r.y - side) }
+                /* Its corner lies on the mouse. It only moves up or aside as far as the screen ends. */ None if c == 0 => (m.x, m.y), None => { let a = m.cards[0].at; let right = a.right() + side; (if right + w <= room.right() { right } else { a.x - side - w }, a.y) } };
+            let b = R::new(x.min(room.right() - w - e).max(room.x), y.min(room.bottom() - h - e).max(room.y), w, h); let place = b;
             // What lies under it can't be reached any more, by the mouse or by a screen reader.
             let hides = |r: &R| b.has(r.x + r.w / 2, r.y + r.h / 2); self.hits.retain(|h| h.0.w == full.w || !hides(&h.0)); if let Some(t) = &mut self.cv.told { t.retain(|t| !hides(&t.0)); }
-            self.hits.push((b, Act::Nothing)); self.cv.pane(b, 10.0, above(), edge(), through()); let k = &mut m.cards[c]; k.at = b; k.most = all - h; k.roll = k.roll.clamp(0, k.most); let in_it = R::new(b.x, b.y + side, w, h - side * 2);
+            self.hits.push((b, Act::Nothing)); let (seen, said) = (self.hits.len(), self.cv.told.as_ref().map_or(0, |t| t.len()));
+            // On a sheet of its own everything stands as from its corner, and is put where it belongs afterwards. Windows rounds it and gives it its shadow.
+            let mut sheet = if own { if self.sheets.len() <= c { self.sheets.resize_with(c + 1, Default::default); } Some(std::mem::take(&mut self.sheets[c])) } else { None };
+            let b = if let Some(s) = &mut sheet { self.cv.turn(s); self.cv.resize(w, h); self.cv.clip = self.cv.full(); let r = self.cv.full(); self.cv.fill(r, card()); r } else { self.cv.pane(b, 10.0, above(), edge(), through()); b };
+            let k = &mut m.cards[c]; k.at = place; k.most = all - h; k.roll = k.roll.clamp(0, k.most); let in_it = R::new(b.x, b.y + side, w, h - side * 2);
             if let Some(i) = k.show.take() { let mut y = if small > 0 { top } else { 0 }; for (j, l) in lines.iter().enumerate().filter(|l| !l.1.small) { if l.gap && j > 0 { y += sep; } if j == i { k.roll = k.roll.min(y).max(y + row - in_it.h).clamp(0, k.most); } y += row; } if (i as i32) < small { k.roll = 0; } } let roll = k.roll;
             let old = self.cv.clip(in_it); let mut y = in_it.y - roll; let mut rows = vec![]; let inner = w - side * 2; let mut at = 0;
             for (i, l) in lines.iter().enumerate() {
@@ -199,6 +225,7 @@ impl App {
                 let t = R::new(r.x + px(self, 36.0), r.y, r.right() - px(self, 12.0) - r.x - px(self, 36.0), r.h); let mut room = t.w; if l.more.is_some() { let s = px(self, 13.0); self.cv.icon(path::RIGHT, t.right() - s, r.y + (row - s) / 2, s, muted()); room -= px(self, 18.0); } else if !l.key.is_empty() { let k = words::keys(l.key); room -= self.cv.width(CAPTION, &k) + px(self, 10.0); } self.cv.text(BODY, R::new(t.x, t.y, room, t.h), c, &l.words); if l.more.is_none() && !l.key.is_empty() { self.cv.text_r(CAPTION, t, muted(), &words::keys(l.key)); }
             }
             self.cv.unclip(old); let s = px(self, 11.0); let k = &mut m.cards[c]; k.rows = rows; k.lines = lines; if k.roll > 0 { self.cv.icon(path::UP, b.x + (w - s) / 2, b.y - px(self, 1.0), s, road()); } if k.roll < k.most { self.cv.icon(path::DOWN, b.x + (w - s) / 2, b.bottom() - s + px(self, 1.0), s, road()); }
+            if let Some(mut s) = sheet { if glass() { self.cv.for_windows(); } self.cv.turn(&mut s); self.sheets[c] = s; let to = |r: &mut R| { r.x += place.x; r.y += place.y; }; for h in &mut self.hits[seen..] { to(&mut h.0); } if let Some(t) = &mut self.cv.told { for t in &mut t[said..] { to(&mut t.0); } } for r in &mut m.cards[c].rows { to(r); } }
         }
         self.menu = Some(m);
     }
@@ -207,7 +234,7 @@ impl App {
 pub(super) fn hue(d: &str) -> u32 { match d {
     path::TRASH => bad(), path::OPEN | path::FOLDER | path::TAB => more(Hue::Folder), path::CUT | path::INFO | path::BOOKMARK | path::PIN => more(Hue::Second), path::COPY | path::PASTE | path::SEARCH => more(Hue::Program), path::PEN | path::PLUS | path::UPDATE => more(Hue::Making), path::PICTURE => more(Hue::Picture),
     path::LINK | path::CODE | path::PROMPT => more(Hue::Code), path::PIE | path::SORT | path::LOCK => more(Hue::Film), path::GRID | path::NINE | path::AGAIN | path::UNDO => more(Hue::Third), path::SHORTCUT => more(Hue::Packed), _ => muted() } }
-fn unwanted(name: &str) -> bool { let k = match name { "Zakki" => K::Zakki, "Shoko" => K::Shoko, _ => K::Saihai }; like::get(k) == 1 }
+fn unwanted(name: &str) -> bool { let k = match name { "Zakki" => K::Zakki, "Shoko" => K::Shoko, "Saihai" => K::Saihai, _ => K::Openers }; like::get(k) == 1 }
 fn nothing() -> Line { Line { off: true, ..line(tr("Nothing here"), Act::Nothing, "", "") } }
 /// The folder something lies in, and its name there. A drive lies in none.
 fn split(p: &str) -> (String, Vec<String>) { if p.len() <= 3 { return (String::new(), vec![p.into()]); } match p.trim_end_matches('\\').rsplit_once('\\') { Some((a, b)) => (if a.ends_with(':') { format!("{a}\\") } else { a.into() }, vec![b.into()]), None => (String::new(), vec![p.into()]) } }

@@ -113,6 +113,8 @@ pub fn trail() -> u32 { mix(bg(), road(), 160) }
 /// Menus and questions lie above the rest.
 pub fn above() -> u32 { over(now()) }
 fn over(t: &Theme) -> u32 { if t.dark { mix(t.panel, t.btn, 110) } else { t.panel } }
+/// The same on a window of its own, where Windows blurs what lies behind.
+pub fn card() -> u32 { if glass() { thin(above(), through()) } else { above() } }
 pub fn edge() -> u32 { mix(line(), ink(), 26) }
 pub fn more(m: Hue) -> u32 { now().more[m as usize] }
 /// Words that carry a colour only softly.

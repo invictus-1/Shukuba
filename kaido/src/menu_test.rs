@@ -1,5 +1,5 @@
 //! The menu of the right button and the box drawn with the mouse, without a window. What other programs would say is made up here.
-use crate::{like::{self, K}, app::{menu::More, *}, others::{Entry, Pic, Said, WITH}, safe_test::ground};
+use crate::{gfx::R, like::{self, K}, app::{menu::More, *}, others::{Entry, Pic, Said, WITH}, safe_test::ground};
 use std::{fs, path::Path, sync::Arc, time::{Duration, Instant}};
 
 fn calm(a: &mut App) { let t = Instant::now(); let (mut quiet, mut looks) = (Instant::now(), 0); while looks < 40 || quiet.elapsed() < Duration::from_millis(250) { looks += 1; a.news(); if a.work.busy() || a.waits.is_some() { quiet = Instant::now(); looks = 0; } assert!(t.elapsed() < Duration::from_secs(20), "never came to rest"); std::thread::sleep(Duration::from_millis(2)); } }
@@ -19,7 +19,7 @@ fn the_menu() {
     let (_g, d) = ground("Menu"); let out = d.join("pictures"); let d = d.join("Town"); fs::create_dir_all(&out).unwrap(); fs::create_dir(&d).unwrap(); town(&d); let root = d.to_str().unwrap().to_string(); let none = Mods::default(); fs::create_dir_all(crate::bin::home()).unwrap(); like::set(K::Others, 1);
     let mut a = App::new(Arc::new(|| {}), 1.0); a.go(&root); calm(&mut a);
     // A text: Zakki, and the row at the top. There at once, before anybody else has said a word.
-    let t = Instant::now(); on(&mut a, "Ship 01.txt"); let took = t.elapsed(); let w = words(&a, 0); assert_eq!(&w[..5], ["Cut", "Copy", "Rename", "Delete", "Open"]); assert!(w.contains(&"Edit in Zakki".into()) && w.contains(&"Shoko".into()) && w.contains(&"What's locking this?".into()), "{w:?}"); assert_eq!(a.menu.as_ref().unwrap().cards.len(), 1);
+    let t = Instant::now(); on(&mut a, "Ship 01.txt"); let took = t.elapsed(); let w = words(&a, 0); assert_eq!(&w[..5], ["Cut", "Copy", "Rename", "Delete", "Open"]); assert!(w.contains(&"Edit in Zakki".into()) && w[5] == "Edit in Zakki" && w.contains(&"Compress".into()) && w.contains(&"What's locking this?".into()), "{w:?}"); assert_eq!(a.menu.as_ref().unwrap().cards.len(), 1);
     // Another program's lines come beside it. What is there already doesn't come twice, whatever it is called in this language.
     let pic = Arc::new(Pic { w: 16, h: 16, px: (0..256).map(|i| if i % 16 < 8 { 0xffe0a050 } else { 0x80402010 }).collect() }); let first = a.menu.as_ref().unwrap().cards[0].at;
     say(&mut a, None, vec![e(1, "open", "&Öffnen"), Entry { line: true, ..Default::default() }, e(2, "Zakki", "Edit in Zakki"), e(3, "", "Shoko"), Entry { pic: Some(pic), more: Some(0), ..e(4, "", "Bitdefender") }, e(5, "openas", "Öffnen mit"), Entry { line: true, ..Default::default() }, Entry { more: Some(1), ..e(6, "", "Send to") }, Entry { off: true, ..e(7, "PreviousVersions", "Restore previous versions") }, Entry { on: true, ..e(8, "x", "Always on") }, e(9, "delete", "Löschen")]);
@@ -30,14 +30,14 @@ fn the_menu() {
     // The mouse rests on a line: its menu opens. "Open with" waits for the programs, and has a way out in any case.
     let i = w.iter().position(|w| w == "Open with").unwrap(); let p = at(&mut a, &Act::Fold(0, i)); rest(&mut a, p.0, p.1); assert_eq!(words(&a, 2), ["Looking …"]); say(&mut a, Some(WITH), vec![e(WITH, "", "Paper"), e(WITH + 1, "", "Pencil")]); assert_eq!(words(&a, 2), ["Paper", "Pencil", "Another program …"]); shot(&mut a, &out, "02 open with");
     // Over to another line with a menu: the first one closes, and only that. Then one of the other card.
-    let i = w.iter().position(|w| w == "Shoko").unwrap(); let p = at(&mut a, &Act::Fold(0, i)); rest(&mut a, p.0, p.1); assert_eq!(words(&a, 2), ["Compress to zip", "Compress to 7z"]); let k = a.menu.as_ref().unwrap().cards[2].at; rest(&mut a, k.x + 30, k.y + 20); assert_eq!(a.menu.as_ref().unwrap().cards.len(), 3);
+    let i = w.iter().position(|w| w == "Compress").unwrap(); let p = at(&mut a, &Act::Fold(0, i)); rest(&mut a, p.0, p.1); assert_eq!(words(&a, 2), ["Compress to zip", "Compress to 7z"]); let k = a.menu.as_ref().unwrap().cards[2].at; rest(&mut a, k.x + 30, k.y + 20); assert_eq!(a.menu.as_ref().unwrap().cards.len(), 3);
     let k = a.menu.as_ref().unwrap().cards[1].at; let p = at(&mut a, &Act::Fold(1, 1)); assert!(k.has(p.0, p.1)); rest(&mut a, p.0, p.1); say(&mut a, Some(1), vec![e(20, "", "Desktop"), e(21, "", "Documents")]); let m = a.menu.as_ref().unwrap(); assert_eq!((m.cards.len(), m.cards[2].from), (3, Some((1, 1)))); shot(&mut a, &out, "03 send to");
     // A line that can't be used does nothing, and the menu stays. One that can closes it.
     let r = a.menu.as_ref().unwrap().cards[1].at; a.press(r.x + 40, r.y + 6 + 32 + 9 + 32 + 10, none, false); assert!(a.menu.is_some()); click(&mut a, Act::Other(8)); assert!(a.menu.is_none());
     // Nobody answers: the menu goes on without them.
     on(&mut a, "Ship 02.txt"); let i = words(&a, 0).iter().position(|w| w == "Open with").unwrap(); click(&mut a, Act::Fold(0, i)); assert_eq!(words(&a, 1), ["Looking …"]); a.others(Said::Lost); assert_eq!(words(&a, 1), ["Another program …"]); a.key(Key::Escape, none); assert!(a.menu.is_none());
     // With the keys: into a menu, back, over to the other card, and by its first letter.
-    on(&mut a, "Boats.zip"); say(&mut a, None, vec![e(4, "", "Weigh it"), e(5, "", "Paint it")]); for _ in 0..2 { a.key(Key::Down, none); } assert_eq!((a.menu.as_ref().unwrap().card, a.menu_at), (0, Some(4))); a.key(Key::Up, none); a.key(Key::Right, none); assert_eq!(a.menu_at, Some(1)); a.letter('s' as u16); assert_eq!(words(&a, 0)[a.menu_at.unwrap()], "Shoko"); a.key(Key::Right, none); assert_eq!(words(&a, a.menu.as_ref().unwrap().card), ["Open", "Extract here", "Extract to..."]); shot(&mut a, &out, "04 an archive, by keys"); a.key(Key::Left, none); assert_eq!(words(&a, 0)[a.menu_at.unwrap()], "Shoko");
+    on(&mut a, "Boats.zip"); say(&mut a, None, vec![e(4, "", "Weigh it"), e(5, "", "Paint it")]); for _ in 0..2 { a.key(Key::Down, none); } assert_eq!((a.menu.as_ref().unwrap().card, a.menu_at), (0, Some(4))); a.key(Key::Up, none); a.key(Key::Right, none); assert_eq!(a.menu_at, Some(1)); assert!(words(&a, 0).iter().skip(5).take(3).eq(["Open with", "Extract here", "Extract to..."].iter()), "{:?}", words(&a, 0)); a.letter('m' as u16); assert_eq!(words(&a, 0)[a.menu_at.unwrap()], "More with Shoko"); a.key(Key::Right, none); assert_eq!(words(&a, a.menu.as_ref().unwrap().card), ["Open"]); shot(&mut a, &out, "04 an archive, by keys"); a.key(Key::Left, none); assert_eq!(words(&a, 0)[a.menu_at.unwrap()], "More with Shoko");
     a.key(Key::Down, none); a.key(Key::Right, none); let m = a.menu.as_ref().unwrap(); assert_eq!((m.card, a.menu_at, m.cards.len()), (1, Some(0), 2)); a.key(Key::Down, none); assert_eq!(words(&a, 1)[a.menu_at.unwrap()], "Paint it"); a.key(Key::Enter, none); assert!(a.menu.is_none());
     // The other button beside an open menu is about what lies there, not about the menu.
     on(&mut a, "Ship 03.txt"); let m = a.menu.as_ref().unwrap().cards[0].at; let i = (0..a.shown.len()).find(|i| { a.menu = None; let p = at(&mut a, &Act::Row(*i)); p.1 > m.bottom() || p.1 < m.y }).unwrap(); on(&mut a, "Ship 03.txt"); a.menu = None; let p = at(&mut a, &Act::Row(i)); on(&mut a, "Ship 03.txt"); a.context(p.0, p.1); assert_eq!(a.sel.iter().copied().collect::<Vec<_>>(), [a.shown[i]]); a.menu = None;
@@ -97,8 +97,42 @@ fn show_more() {
     // By keys: the last line, into it, and back.
     on(&mut a, "Ship 02.txt"); say(&mut a, None, theirs()); a.key(Key::End, none); a.key(Key::Right, none); assert_eq!((a.menu.as_ref().unwrap().card, a.menu_at), (1, Some(0))); a.key(Key::Left, none); assert_eq!(a.menu_at, Some(last(&a))); a.menu = None;
     // A line that isn't wanted stays away, and comes back. Our own apps can be left out as well, wherever they would stand.
-    assert_eq!(like::lines(), [("Paint it".into(), true), ("Send it away".into(), true), ("Weigh it".into(), true)]); a.act(Act::Line("Paint it".into()), none); like::set(K::Zakki, 1); on(&mut a, "Ship 03.txt"); say(&mut a, None, theirs()); let i = last(&a); assert!(!words(&a, 0).contains(&"Edit in Zakki".into()) && words(&a, 0).contains(&"Shoko".into())); click(&mut a, Act::Fold(0, i)); assert_eq!(words(&a, 1), ["Weigh it", "Send it away"]); a.menu = None;
+    assert_eq!(like::lines(), [("Paint it".into(), true), ("Send it away".into(), true), ("Weigh it".into(), true)]); a.act(Act::Line("Paint it".into()), none); like::set(K::Zakki, 1); on(&mut a, "Ship 03.txt"); say(&mut a, None, theirs()); let i = last(&a); assert!(!words(&a, 0).contains(&"Edit in Zakki".into()) && words(&a, 0).contains(&"Compress".into())); click(&mut a, Act::Fold(0, i)); assert_eq!(words(&a, 1), ["Weigh it", "Send it away"]); a.menu = None;
     a.act(Act::Settings, none); a.act(Act::Part(like::Part::Menu), none); shot(&mut a, &out, "12 the menu in the settings"); click(&mut a, Act::Line("Paint it".into())); assert!(like::wanted("Paint it")); click(&mut a, Act::AsItCame(like::Part::Menu)); assert_eq!(like::get(K::Zakki), 0);
     // Never: no line and no card, but what Windows does for Kaidō itself still works.
     like::set(K::Others, 2); a.act(Act::Settings, none); a.key(Key::Escape, none); on(&mut a, "Ship 04.txt"); say(&mut a, None, theirs()); assert!(a.menu.as_ref().unwrap().cards.len() == 1 && !words(&a, 0).contains(&"Show more".into())); a.menu = None; a.work.end(); a.pics.end();
+}
+
+/// On a screen the menu opens with its corner at the mouse, wherever the window ends, and only as far as the screen goes.
+#[test]
+fn the_menu_opens_at_the_mouse() {
+    let (_g, d) = ground("Corner"); fs::write(d.join("a letter.txt"), "Dear harbour").unwrap(); let mut a = App::new(Arc::new(|| {}), 1.0); a.go(d.to_str().unwrap()); calm(&mut a); let row = at(&mut a, &Act::Row(0));
+    // The window stands in the middle of a large screen, seen from its own corner.
+    let desk = R::new(-700, -300, 2560, 1400); for (x, y) in [row, (600, 640), (1100, 650), (600, 200)] { a.desk = Some(desk); a.menu = None; a.draw(1180, 760); a.context(x, y); a.desk = Some(desk); a.draw(1180, 760); let c = a.menu.as_ref().unwrap().cards[0].at; let full = a.sheets[0].h == c.h; assert_eq!((c.x, c.y, full), (x, y.min(desk.bottom() - c.h), true));
+        // What is drawn there is where it can be clicked, and heard.
+        let v: Vec<R> = a.hits.iter().filter(|h| !matches!(h.1, Act::Shut | Act::Nothing | Act::Win(_))).map(|h| h.0).collect(); assert!(v.len() > 4 && v.iter().all(|r| c.has(r.x, r.y) && c.has(r.right() - 1, r.bottom() - 1)), "{c:?} {v:?}"); let t = a.describe(); assert!(t.nodes.iter().any(|n| n.name.starts_with("Properties")));
+        // A menu behind a line stands beside it, on a sheet of its own.
+        let i = a.menu.as_ref().unwrap().cards[0].lines.iter().position(|l| matches!(l.more, Some(crate::app::menu::More::Here(_)))); if let Some(i) = i { let r = a.hits.iter().find(|h| h.1 == Act::Fold(0, i)).unwrap().0; a.act(Act::Fold(0, i), Mods::default()); a.draw(1180, 760); let k = a.menu.as_ref().unwrap().cards[1].at; assert!(k.x >= c.right() - 6 && (k.y - r.y).abs() < 12 && a.sheets[1].w == k.w, "{c:?} {r:?} {k:?}"); } }
+    // Near the end of the screen it moves up and aside just as far as it has to, and never beyond.
+    let small = R::new(-20, -20, 1220, 800); a.menu = None; a.draw(1180, 760); a.context(1150, 700); a.desk = Some(small); a.draw(1180, 760); let c = a.menu.as_ref().unwrap().cards[0].at; assert_eq!((c.right(), c.bottom()), (small.right(), small.bottom())); assert!(c.has(1150, 700));
+    // One that is longer than the screen rolls. A line more doesn't move it.
+    let low = R::new(-20, 0, 1220, 300); a.desk = Some(low); a.draw(1180, 760); let c = a.menu.as_ref().unwrap().cards[0].at; assert_eq!((c.y, c.h), (0, 300)); a.desk = Some(desk); a.menu = None; a.draw(1180, 760); a.context(600, 500); a.desk = Some(desk); a.draw(1180, 760); let was = a.menu.as_ref().unwrap().cards[0].at; let l = a.menu.as_ref().unwrap().cards[0].lines[1].clone(); for _ in 0..4 { a.menu.as_mut().unwrap().cards[0].lines.push(l.clone()); } a.draw(1180, 760); let c = a.menu.as_ref().unwrap().cards[0].at; assert_eq!((c.x, c.y), (was.x, was.y)); assert!(c.h > was.h);
+    a.work.end(); a.pics.end();
+}
+
+/// Each kind of file has lines of its own, with our programs. Several at once as well, as far as one program takes all of them.
+#[test]
+fn every_kind_has_its_own() {
+    let (_g, d) = ground("Kinds"); let out = d.join("pictures"); let t = d.join("Town"); fs::create_dir_all(&out).unwrap(); fs::create_dir(&t).unwrap(); fs::create_dir(t.join("Harbour")).unwrap(); let none = Mods::default();
+    for n in ["a.mp4", "b.mkv", "c.png", "d.flac", "e.pdf", "f.zip", "g.7z", "h.exe", "i.lnk", "j.iso", "k.txt", "l.xyz"] { fs::write(t.join(n), "made up").unwrap(); }
+    let mut a = App::new(Arc::new(|| {}), 1.0); a.go(t.to_str().unwrap()); calm(&mut a);
+    for (n, w) in [("a.mp4", vec!["Play in Dōga"]), ("c.png", vec!["Look at it in Gazou", "Use as desktop background"]), ("d.flac", vec!["Play in Ongaku"]), ("e.pdf", vec!["Read in Shorui"]), ("h.exe", vec!["Run as administrator"]), ("i.lnk", vec!["Go where it leads"]), ("j.iso", vec!["Open as a drive"]), ("k.txt", vec!["Edit in Zakki"]), ("l.xyz", vec![])] {
+        on(&mut a, n); let all = words(&a, 0); let mut want = w.clone(); want.push("Open with"); assert_eq!(all[5..5 + want.len()], want[..], "{n}: {all:?}"); shot(&mut a, &out, &format!("kind {n}")); a.menu = None;
+    }
+    on(&mut a, "f.zip"); let all = words(&a, 0); assert_eq!(all[6..9], ["Extract here", "Extract to...", "More with Shoko"]); shot(&mut a, &out, "kind f.zip"); a.menu = None; on(&mut a, "Harbour"); assert!(words(&a, 0).contains(&"Compress".into()));  a.menu = None;
+    // Several.
+    let mut many = |v: &[&str], first: &[&str]| { a.sel.clear(); for n in v { let i = a.rows.iter().position(|r| r.name == *n).unwrap() as u32; a.sel.insert(i); } let i = a.shown.iter().position(|i| a.rows[*i as usize].name == v[0]).unwrap(); a.draw(1180, 760); let p = at(&mut a, &Act::Row(i)); a.context(p.0, p.1); a.draw(1180, 760); let w = words(&a, 0); assert_eq!(w[4..4 + first.len()], *first, "{v:?}: {w:?}"); assert!(!w.contains(&"Extract to...".into()) && !w.contains(&"Run as administrator".into())); shot(&mut a, &out, &format!("many {}", v.join(" "))); a.menu = None; };
+    many(&["a.mp4", "b.mkv"], &["Play in Dōga", "Compress"]); many(&["f.zip", "g.7z"], &["Extract here"]); many(&["a.mp4", "Harbour"], &["Compress"]); many(&["f.zip", "k.txt"], &["Compress"]);
+    // Somebody doesn't want them.
+    like::set(K::Openers, 1); on(&mut a, "a.mp4"); assert_eq!(words(&a, 0)[5], "Open with"); a.menu = None; on(&mut a, "k.txt"); assert_eq!(words(&a, 0)[5], "Edit in Zakki"); a.act(Act::Settings, none); a.act(Act::Part(like::Part::Menu), none); shot(&mut a, &out, "the settings"); like::reset(like::Part::Menu);
 }

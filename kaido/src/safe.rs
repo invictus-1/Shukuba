@@ -112,7 +112,7 @@ pub fn erase(h: &Handle) -> Res<()> { unsafe {
     r
 } }
 
-pub struct Entry<'a> { pub name: &'a [u16], pub size: u64, /** What it takes up on the drive. */ pub disk: u64, pub time: i64, pub attr: u32, pub tag: u32 }
+pub struct Entry<'a> { pub name: &'a [u16], pub size: u64, /** What it takes up on the drive. */ pub disk: u64, pub time: i64, /** Made, and opened last. */ pub made: i64, pub seen: i64, pub attr: u32, pub tag: u32 }
 /// Only for tests: a folder with this at the end of its name can't be read, or only its first part.
 #[cfg(test)]
 pub fn broken(h: &Handle, first: bool) -> bool { real(h).is_ok_and(|p| p.ends_with("(torn)") && first || p.ends_with("(half torn)") && !first) }
@@ -130,7 +130,7 @@ pub fn list(h: &Handle, mut each: impl FnMut(Entry)) -> Res<()> { unsafe {
         loop {
             let i = &*(p as *const FILE_FULL_DIR_INFO);
             let name = std::slice::from_raw_parts(p.add(std::mem::offset_of!(FILE_FULL_DIR_INFO, FileName)) as *const u16, i.FileNameLength as usize / 2);
-            if name != [46] && name != [46, 46] { each(Entry { name, size: i.EndOfFile as u64, disk: i.AllocationSize as u64, time: i.LastWriteTime, attr: i.FileAttributes, tag: if i.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 { i.EaSize } else { 0 } }); }
+            if name != [46] && name != [46, 46] { each(Entry { name, size: i.EndOfFile as u64, disk: i.AllocationSize as u64, time: i.LastWriteTime, made: i.CreationTime, seen: i.LastAccessTime, attr: i.FileAttributes, tag: if i.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 { i.EaSize } else { 0 } }); }
             if i.NextEntryOffset == 0 { break; }
             p = p.add(i.NextEntryOffset as usize);
         }

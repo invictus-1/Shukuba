@@ -83,7 +83,7 @@ impl App {
         self.lasso_in(); self.cv.unclip(old); self.list_at = inner;
         } let inner = self.list_at;
         self.foot(foot);
-        if let Some(a) = &self.aimed { let r = match &a.on { Some(Act::Far(b)) if **b == Act::Nothing => self.pair.far.as_ref().map(|o| o.list_at), Some(o) => self.hits.iter().find(|h| h.1 == *o).map(|h| h.0), None => Some(inner) }; if let Some(r) = r { self.cv.ring(r, 8.0, road(), 2.0); } }
+        self.tab_in(); if let Some(a) = self.aimed.as_ref().filter(|a| a.effect != 0) { let r = match &a.on { Some(Act::Far(b)) if **b == Act::Nothing => self.pair.far.as_ref().map(|o| o.list_at), Some(o) => self.hits.iter().find(|h| h.1 == *o).map(|h| h.0), None => Some(inner) }; if let Some(r) = r { self.cv.ring(r, 8.0, road(), 2.0); } }
         if let Some(r) = self.ring.as_ref().filter(|_| self.menu.is_none() && self.question.is_none()).and_then(|a| self.hits.iter().rev().find(|h| h.1 == *a)).map(|h| h.0) { self.cv.ring(r, 7.0, road(), 2.0); }
         self.hints_in();
         if self.menu.is_some() { self.menu_in(); }
@@ -160,15 +160,7 @@ impl App {
     fn empty(&mut self, r: R, a: &str, b: &str) { let sc = self.cv.scale; let px = move |v: f32| (v * sc).round() as i32; let y = r.y + r.h / 3; self.cv.text_c(TITLE, R::new(r.x, y, r.w, px(26.0)), ink(), a); self.cv.text_c(BODY, R::new(r.x, y + px(28.0), r.w, px(22.0)), muted(), b); }
     fn rows_in(&mut self, mut r: R) {
         let sc = self.cv.scale; let px = move |v: f32| (v * sc).round() as i32; let (row, pad) = (px([26.0, 32.0, 42.0][like::get(K::Rows) as usize]), px(12.0)); let head = r.top(px(38.0)); r.h -= px(6.0);
-        let (ws, wt, wk) = (px(92.0), px(190.0), px(130.0)); let right = r.right() - px(22.0);
-        // A narrow window shows less, never squeezed.
-        let kinds = r.w > px(560.0); let times = r.w > px(430.0); let wt = if r.w < px(520.0) { px(150.0) } else { wt };
-        let (xs, xt) = (right - ws, right - ws - if times { wt } else { 0 }); let xk = xt - if kinds { wk } else { 0 }; let xn = r.x + pad + px(28.0);
-        for (b, s, x, w) in [(By::Name, tr("Name||column"), r.x + pad, xk - r.x - pad - px(10.0)), (By::Kind, tr("Kind||column"), xk, if kinds { wk } else { 0 }), (By::Time, tr("Changed||column"), xt, if times { wt } else { 0 }), (By::Size, tr("Size||column"), xs, ws)] {
-            if w <= 0 { continue; } let c = R::new(x, head.y, w, head.h); let hot = self.hit(c, Act::Head(b)); let on = self.by == b; let col = if hot || on { ink() } else { muted() };
-            let (n, k) = (self.cv.width(CAPTION, s), px(12.0)); let tx = if b == By::Size { c.right() - n } else { c.x }; self.cv.text(CAPTION, R::new(tx, c.y, n + 1, c.h), col, s);
-            if on { let ix = if b == By::Size { tx - k - px(4.0) } else { tx + n + px(4.0) }; self.cv.icon(if self.down { path::DOWN } else { path::UP }, ix, c.y + (c.h - k) / 2, k, road()); }
-        }
+        let heads = self.heads_in(r, head);
         self.cv.fill(R::new(r.x + pad, r.y - 1, r.w - 2 * pad, 1), line()); r.top(px(4.0));
         if self.view != View::Details { return self.cells_in(r); }
         self.cols = 1; let fit = r.h / row; let n = self.shown.len(); if std::mem::take(&mut self.reveal) { self.scroll = (self.at as i32 - fit / 2).max(0); } let from = self.groove(r, fit, n as i32);
@@ -177,12 +169,15 @@ impl App {
         for k in 0..=fit { let i = (from + k) as usize; if i >= n { break; }
             let id = self.shown[i]; let b = R::new(r.x + px(6.0), r.y + k * row, r.w - px(22.0), row); let hot = self.hit(b, Act::Row(i)); let on = self.sel.contains(&id);
             if on || hot { self.cv.round(b, 6.0, if on { self.picked_in() } else { hover() }); } if i == self.at && !on && !self.sel.is_empty() { self.cv.ring(b, 6.0, trail(), 1.0); }
-            let d = &self.rows[id as usize]; let short = d.called().to_string(); let ((sort, kind), name, dim, dir) = (list::kind(d), d.name.clone(), d.hidden() || self.is_cut(&d.name), d.dir()); let (time, size) = (list::day(d.time, self.now), if dir { String::new() } else { list::size(d.size) }); let held = if dir { self.count_of(i) } else { None };
-            let s = px(17.0); let (ix, iy) = (r.x + pad, b.y + (row - s) / 2);
-            let tone = tone(sort);
-            let own = self.own_of(i, s); let low = self.rows[id as usize].low.clone(); self.emblem(&low, own, sort, R::new(ix, iy, s, s), if dim { blend(tone, panel(), 130) } else { tone }, dim);
-            if !self.name_in(&name, R::new(xn - px(7.0), b.y + px(2.0), xk - xn - px(4.0), row - px(4.0))) { let (dir, own) = if self.deep.is_some() { short.rsplit_once('\\').unwrap_or(("", &short)) } else { ("", &short[..]) }; let room = xk - xn - px(12.0); self.cv.text(BODY, R::new(xn, b.y, room, row), if dim { muted() } else { ink() }, own); let wide = self.cv.width(BODY, own).min(room); self.names.push((i, R::new(ix - px(4.0), b.y, xn + wide + px(8.0) - ix, row))); if !dir.is_empty() { let w = self.cv.width(BODY, own) + px(12.0); if w < room - px(40.0) { self.cv.text(CAPTION, R::new(xn + w, b.y, room - w, row), muted(), dir); } } }
-            if kinds { self.cv.text(BODY, R::new(xk, b.y, wk - px(10.0), row), if dim { muted() } else { softly(tone) }, &kind); } if times { self.cv.text(BODY, R::new(xt, b.y, wt - px(8.0), row), muted(), &time); } if let Some(n) = held { let s = if n >= crate::counts::MOST { fill!("{n} and more||things in a folder", n = list::number(n as u64)) } else { list::things(n as u64) }; self.cv.text_r(BODY, R::new(xs, b.y, ws, row), if n == 0 { faint() } else { muted() }, &s); } else { self.cv.text_r(BODY, R::new(xs, b.y, ws, row), ink(), &size); }
+            let d = &self.rows[id as usize]; let short = d.called().to_string(); let ((sort, kind), name, dim, dir) = (list::kind(d), d.name.clone(), d.hidden() || self.is_cut(&d.name), d.dir()); let held = if dir && heads.iter().any(|h| h.0 == By::Size) { self.count_of(i) } else { None };
+            let s = px(17.0); let iy = b.y + (row - s) / 2; let tone = tone(sort);
+            // The name first, wherever it stands: a screen reader says it in the order it is drawn.
+            for (c, (by, x, w)) in heads.iter().copied().enumerate().filter(|h| h.1.0 == By::Name).chain(heads.iter().copied().enumerate().filter(|h| h.1.0 != By::Name)) { let end = c + 1 == heads.len(); match by {
+                By::Name => { let (ix, xn) = (x, x + px(28.0)); let xk = x + w + if end { px(6.0) } else { 0 }; let own = self.own_of(i, s); let low = self.rows[id as usize].low.clone(); self.emblem(&low, own, sort, R::new(ix, iy, s, s), if dim { blend(tone, panel(), 130) } else { tone }, dim);
+                    if !self.name_in(&name, R::new(xn - px(7.0), b.y + px(2.0), xk - xn - px(4.0), row - px(4.0))) { let (dir, own) = if self.deep.is_some() { short.rsplit_once('\\').unwrap_or(("", &short)) } else { ("", &short[..]) }; let room = xk - xn - px(12.0); self.cv.text(BODY, R::new(xn, b.y, room, row), if dim { muted() } else { ink() }, own); let wide = self.cv.width(BODY, own).min(room); self.names.push((i, R::new(ix - px(4.0), b.y, xn + wide + px(8.0) - ix, row))); if !dir.is_empty() { let w = self.cv.width(BODY, own) + px(12.0); if w < room - px(40.0) { self.cv.text(CAPTION, R::new(xn + w, b.y, room - w, row), muted(), dir); } } } }
+                By::Kind => { self.cv.text(BODY, R::new(x, b.y, w - px(10.0), row), if dim { muted() } else { softly(tone) }, &kind); }
+                By::Size => { let r = R::new(x, b.y, w - if end { 0 } else { px(10.0 + PIN_GAP) }, row); if let Some(n) = held { let s = if n >= crate::counts::MOST { fill!("{n} and more||things in a folder", n = list::number(n as u64)) } else { list::things(n as u64) }; self.cv.text_r(BODY, r, if n == 0 { faint() } else { muted() }, &s); } else { let s = self.said_in(by, id as usize); self.cv.text_r(BODY, r, ink(), &s); } }
+                by => { let s = self.said_in(by, id as usize); self.cv.text(BODY, R::new(x, b.y, w - px(8.0), row), muted(), &s); } } }
         }
         self.cv.unclip(old);
     }
@@ -428,7 +423,7 @@ impl App {
         if let Some(mut s) = self.undo_words() { if s.chars().count() > 34 { s = s.chars().take(33).collect::<String>() + "…"; } let w = self.cv.width(BODY, &s) + px(28.0); if w < r.w / 2 { self.button(R::new(r.right() - w, by, w, bh), &s, Act::Undo, false, true); r.w -= w + px(8.0); } }
         if self.can_paste() { let s = self.cut_words(); let w = self.cv.width(BODY, &s) + px(28.0); if w < r.w * 2 / 3 { self.button(R::new(r.right() - w, by, w, bh), &s, Act::Paste, self.lefts.is_empty(), true); r.w -= w + px(8.0); } }
         if self.page == Page::Folder && !self.sel.is_empty() { let w = self.cv.width(BODY, tr("Delete")) + px(28.0); self.button(R::new(r.right() - w, by, w, bh), tr("Delete"), Act::Delete, false, true); r.w -= w + px(8.0); }
-        if let Some(a) = &self.aimed { let s = a.words.clone(); self.cv.text(STRONG, r, road(), &s); return; }
+        if let Some(a) = &self.aimed { let (s, c) = (a.words.clone(), if a.effect == 0 { muted() } else { road() }); self.cv.text(STRONG, r, c, &s); return; }
         if let Some(h) = self.work.courier.haul() {
             let stop = self.cv.width(BODY, tr("Stop")) + px(28.0); self.button(R::new(r.right() - stop, by, stop, bh), tr("Stop"), Act::Halt, false, true); r.w -= stop + px(8.0); let on = h.paused.load(Relaxed);
             let w = self.cv.width(BODY, tr("Go on")).max(self.cv.width(BODY, tr("Pause"))) + px(28.0); self.button(R::new(r.right() - w, by, w, bh), if on { tr("Go on") } else { tr("Pause") }, Act::Hold, false, true); r.w -= w + px(16.0);
@@ -503,6 +498,8 @@ impl App {
     }
 }
 fn lower(s: &str) -> String { let mut c = s.chars(); c.next().map_or(String::new(), |f| f.to_lowercase().collect::<String>() + c.as_str()) }
+/// Numbers on the right of their column stay a little away from the next one.
+pub const PIN_GAP: f32 = 12.0;
 pub fn tone_dim(s: Sort) -> u32 { blend(tone(s), panel(), 130) }
 pub fn tone(s: Sort) -> u32 { match s { Sort::Other => muted(), s => more(which(s)) } }
 fn which(s: Sort) -> Hue { match s { Sort::Folder => Hue::Folder, Sort::Picture => Hue::Picture, Sort::Film => Hue::Film, Sort::Sound => Hue::Sound, Sort::Code => Hue::Code, Sort::Making => Hue::Making, Sort::Packed => Hue::Packed, Sort::Program => Hue::Program, Sort::Text | Sort::Other => Hue::Text } }

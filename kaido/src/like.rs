@@ -23,7 +23,7 @@ pub static ALL: [Wish; 25] = [
     Wish { k: K::Logos, name: "logos", part: Part::Look, title: key("Icons of files"), help: key("Of the program that opens them. Or Kaidō's own, in the colours of the theme."), ways: &[key("The program's||settings: icons of files"), key("Kaidō's own||settings: icons of files")], first: 0 },
     Wish { k: K::Size, name: "size", part: Part::Look, title: key("Size of everything"), help: key("Words, pictures and buttons together."), ways: &["90 %", "100 %", "115 %", "130 %", "150 %"], first: 1 },
     Wish { k: K::Motion, name: "motion", part: Part::Look, title: key("Movement"), help: key("The small animation when Kaidō opens."), ways: &[key("Like Windows"), key("Off||settings")], first: 0 },
-    Wish { k: K::Often, name: "often", part: Part::Side, title: key("Used often"), help: key("Folders and files you open again and again. Known only to this PC. Off, nothing is counted."), ways: &[key("Five||settings: how many are shown"), key("Ten||settings: how many are shown"), key("Off||settings")], first: 0 },
+    Wish { k: K::Often, name: "often many", part: Part::Side, title: key("Used often"), help: key("How many stand there. What you pin comes first and always stays, the rest fills up with what you open again and again. Known only to this PC. Off, nothing is counted."), ways: &["4", "5", "6", "7", "8", "9", "10", key("Off||settings")], first: 0 },
     Wish { k: K::Drives, name: "drives", part: Part::Side, title: key("Drives"), help: key("A click on the heading folds them away or opens them."), ways: &[SHOW, HIDE], first: 0 },
     Wish { k: K::View, name: "view", part: Part::Folders, title: key("Folders show"), help: key("Unless you chose it for a folder yourself. Each one remembers that."), ways: &[key("Details||a view"), key("Large||a view: the size of pictures"), key("List||a view"), key("Small||a view: the size of pictures"), key("Medium||a view: the size of pictures"), key("Extra large||a view: the size of pictures"), key("Tiles||a view"), key("Content||a view: one below the other, with a picture")], first: 0 },
     Wish { k: K::Open, name: "open", part: Part::Folders, title: key("Open with||settings: one click or two"), help: key("One click opens the name or its picture. Ctrl or a box still choose."), ways: &[key("Two clicks||settings: how to open something"), key("One click||settings: how to open something")], first: 0 },
@@ -52,11 +52,13 @@ fn hidden_file() -> std::path::PathBuf { bin::home().join("menu hidden.txt") }
 pub fn write(to: &std::path::Path, s: &str) { let n = to.with_extension("new"); if std::fs::write(&n, s).is_ok() { let _ = std::fs::rename(&n, to); } }
 pub fn load() {
     let s = std::fs::read_to_string(file()).unwrap_or_default();
-    for w in &ALL { let v = s.lines().filter_map(|l| l.split_once(' ')).find(|l| l.0 == w.name).and_then(|l| l.1.trim().parse::<u8>().ok()).filter(|v| (*v as usize) < w.ways.len()); NOW[w.k as usize].store(v.unwrap_or(255), Relaxed); }
+    for w in &ALL { let v = s.lines().filter_map(|l| l.split_once(' ')).find(|l| l.0 == w.name).and_then(|l| l.1.trim().parse::<u8>().ok()).filter(|v| (*v as usize) < w.ways.len()); /* Up to 0.9.13 it was five, ten or off. */ let v = if v.is_none() && w.k == K::Often { s.lines().find_map(|l| match l { "often 1" => Some(6), "often 2" => Some(7), _ => None }) } else { v }; NOW[w.k as usize].store(v.unwrap_or(255), Relaxed); }
     *HIDDEN.lock().unwrap() = std::fs::read_to_string(hidden_file()).unwrap_or_default().lines().filter(|l| !l.is_empty()).take(300).map(String::from).collect();
 }
 pub fn set(k: K, v: u8) { if (v as usize) < wish(k).ways.len() { NOW[k as usize].store(v, Relaxed); save(); } }
 fn save() { write(&file(), &ALL.iter().filter_map(|w| { let v = NOW[w.k as usize].load(Relaxed); (v != 255).then(|| format!("{} {v}\n", w.name)) }).collect::<String>()); }
+/// How many stand under "Used often". 0: it is off.
+pub fn often() -> usize { match get(K::Often) { 7 => 0, n => n as usize + 4 } }
 /// A page as it came. False: it was already.
 pub fn reset(p: Part) { for w in ALL.iter().filter(|w| w.part == p) { NOW[w.k as usize].store(255, Relaxed); } save(); if p == Part::Menu { HIDDEN.lock().unwrap().clear(); write(&hidden_file(), ""); } }
 pub fn as_it_came(p: Part) -> bool { ALL.iter().filter(|w| w.part == p).all(|w| get(w.k) == w.first) && (p != Part::Menu || HIDDEN.lock().unwrap().is_empty()) }

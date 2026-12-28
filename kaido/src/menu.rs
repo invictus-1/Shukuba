@@ -11,15 +11,17 @@ fn deeds(end: &str) -> Vec<Line> { match end {
     "exe" | "bat" | "cmd" => vec![line(tr("Run as administrator"), Act::Deed(Deed::Admin), "", path::LOCK)], "lnk" => vec![line(tr("Go where it leads||a shortcut"), Act::Deed(Deed::Leads), "", path::SHORTCUT)],
     "jpg" | "jpeg" | "png" | "bmp" => vec![line(tr("Use as desktop background"), Act::Deed(Deed::Paper), "", path::DESK)], "iso" | "img" => vec![line(tr("Open as a drive||a picture of a disc"), Act::Deed(Deed::Mount), "", path::PIE)], _ => vec![] } }
 /// Those of ours for this kind of file: who opens it stands right below "Open", Shoko in a part of its own. What it does with an archive stands there at once, the rest behind its name.
-fn kins(v: Vec<kin::Kin>, ours: &mut Vec<String>) -> (Vec<Line>, Vec<Line>) {
+fn kins(v: Vec<kin::Kin>, ours: &mut Vec<String>, there: Option<String>) -> (Vec<Line>, Vec<Line>) {
     let (mut top, mut own) = (vec![], vec![]);
     for k in v.into_iter().filter(|k| !unwanted(k.name)) {
         let face = Face::Exe(k.exe.clone()); let one = |w: kin::Way| line(w.words.clone(), Act::Way(w), "", "").face(face.clone()); ours.push(k.words.clone()); ours.push(k.name.into());
-        if k.name != "Shoko" { let l = one(k.ways[0].clone()); if k.name == "Saihai" { own.push(l); } else { top.push(l); } continue; }
-        let un = k.unpacks(); let (first, rest): (Vec<_>, Vec<_>) = k.ways.into_iter().partition(|w| w.args.starts_with("--extract")); own.extend(first.into_iter().map(one));
+        if k.name != "Shoko" { let l = one(k.ways[0].clone()); if k.name == "Saihai" || k.name == "Shimatsu" && !k.ways[0].args.starts_with("--watch") { own.push(l); } else { top.push(l); } continue; }
+        let un = k.unpacks(); let into = there.as_deref().and_then(|t| kin::into(&k, t)); let (first, rest): (Vec<_>, Vec<_>) = k.ways.into_iter().partition(|w| w.args.starts_with("--extract")); own.extend(first.into_iter().chain(into.filter(|_| un)).map(one));
         if !rest.is_empty() { own.push(line(if un { tr("More with Shoko") } else { tr("Compress") }, Act::Nothing, "", "").more(More::Here(rest.into_iter().map(|w| line(w.words.clone(), Act::Way(w), "", "")).collect())).face(face.clone())); }
     } if let Some(l) = own.first_mut() { l.gap = true; } (top, own)
 }
+/// Programs are more often started than installed, so only what is called like it. The others still have the line among all programs.
+fn like_a_setup(name: &str) -> bool { ["setup", "install", "update"].iter().any(|w| name.contains(w)) && !name.contains("uninst") }
 /// The names of ours that nobody wants to see, so that Windows doesn't bring them back.
 const NAMES: [&str; 3] = ["Zakki", "Shoko", "Saihai"];
 /// What stands before the words.
@@ -82,6 +84,7 @@ impl App {
         if let Some(v) = self.side_menu(x, y) { self.named(false); self.menu = Some(Menu::new(x, y, v)); return; }
         let v = match (self.page, self.under(x, y)) {
             (_, Some(Act::Go(p))) => { self.named(false); let mut v = vec![line(tr("Open"), Act::Go(p.clone()), "", path::OPEN), line(tr("Open in a new tab"), Act::NewTab(p.clone()), "Middle button", path::TAB), line(tr("Open on the other side"), Act::Beside(p.clone()), "", path::TWO), line(tr("Search in it"), Act::Find(Some(p.clone())), "", path::SEARCH).gap(), line(tr("What takes up the space"), Act::Space(p.clone()), "", path::PIE)]; for (i, l) in self.side_lines(x, y, Some(&p)).into_iter().enumerate() { v.push(if i == 0 { l.gap() } else { l }); } self.menu = Some(Menu::new(x, y, v)); return self.ask_others(split(&p)); }
+            (Page::Folder, Some(Act::Head(_) | Act::Rim(_))) => self.column_lines(),
             (_, Some(Act::Tab(i) | Act::NoTab(i))) => { let mut v = vec![line(tr("Close this tab"), Act::NoTab(i), if i == self.tab { "Ctrl + W" } else { "Middle button" }, path::CLOSE), line(tr("The same folder again"), Act::NewTab(self.tab_path(i).into()), "", path::TAB)]; if self.tabs.len() < 2 { v.remove(0); } v }
             (Page::Space, on) => { let b = match on { Some(Act::Spot(i)) => self.space.as_ref().and_then(|s| s.list.get(i).copied()), Some(Act::Map) => self.on_map(x, y).map(|i| self.space.as_ref().unwrap().map[i].bit), _ => None }; let Some(b) = b else { return }; self.pick(Some(b)); let mut v = vec![]; if let Bit::Dir(i) = b { v.push(line(tr("Look into it"), Act::Into(i), "Enter", path::PIE)); } v.push(line(tr("Go to its folder"), Act::Where, "", path::FOLDER)); if !matches!(b, Bit::Rest(_)) { v.push(line(tr("Properties"), Act::Props, "Alt + Enter", path::INFO)); } v }
             (Page::Find, Some(Act::Row(i))) => { self.spotted(i); let Some((p, dir, _)) = self.picked() else { return }; return self.about_one(x, y, &p, dir); }
@@ -97,7 +100,7 @@ impl App {
     /// The menu of one file or folder.
     fn about_one(&mut self, x: i32, y: i32, p: &str, dir: bool) {
         let mut v = self.hands(); let here = self.page == Page::Folder && !self.below(); let link = here && self.chosen().first().is_some_and(|r| r.link); let name = last(p).to_lowercase(); let end = name.rsplit_once('.').filter(|e| !e.0.is_empty() && !dir).map_or("", |e| e.1).to_string(); v.push(line(tr("Open"), Act::Open, "Enter", path::OPEN));
-        let mut ours: Vec<String> = NAMES.map(String::from).to_vec(); let (top, own) = kins(kin::all(&end, if dir { list::Sort::Folder } else { list::sort_of(&end) }), &mut ours); v.extend(top); if !dir { v.extend(deeds(&end)); }
+        let mut ours: Vec<String> = NAMES.map(String::from).to_vec(); let (top, own) = kins(kin::all(&end, if dir { list::Sort::Folder } else { list::sort_of(&end) }).into_iter().filter(|k| k.name != "Shimatsu" || end != "exe" || like_a_setup(&name)).collect(), &mut ours, self.over_to().map(String::from)); v.extend(top); if !dir { v.extend(deeds(&end)); }
         if dir { v.push(line(tr("Open in a new tab"), Act::NewTab(p.into()), "Middle button", path::TAB)); v.push(line(tr("Open on the other side"), Act::Beside(p.into()), "", path::TWO)); } else { v.push(line(tr("Open with"), Act::OpenWith, "", path::GRID).more(More::Asked(WITH))); }
         v.extend(own);
         if self.page == Page::Folder { v.push(line(tr("Quick look"), Act::Look, "Space", path::PICTURE).gap()); } if !here { let l = line(tr("Go to its folder"), Act::Where, if self.page == Page::Find { "Ctrl + Enter" } else { "" }, path::FOLDER); v.push(if self.page == Page::Find { l.gap() } else { l }); }
@@ -109,16 +112,18 @@ impl App {
     /// With a folder beside this one, both ways there.
     fn across_lines(&self) -> Vec<Line> { if self.over_to().is_none() { return vec![]; } vec![line(tr("Copy to the other side"), Act::Across(true), "", path::COPY).gap(), line(tr("Move to the other side"), Act::Across(false), "", path::RIGHT)] }
     fn about_many(&mut self, x: i32, y: i32) {
-        let mut v = self.hands(); let mut ours: Vec<String> = NAMES.map(String::from).to_vec(); let c = self.chosen(); if !c.iter().any(|r| r.odd) && c.len() <= 5000 { let e: Vec<Option<String>> = c.iter().map(|r| (!r.dir()).then(|| last(&r.name).to_lowercase().rsplit_once('.').filter(|e| !e.0.is_empty()).map_or(String::new(), |e| e.1.into()))).collect(); let (top, own) = kins(kin::several(&e), &mut ours); v.extend(top); v.extend(own); }
+        let mut v = self.hands(); let mut ours: Vec<String> = NAMES.map(String::from).to_vec(); let c = self.chosen(); if !c.iter().any(|r| r.odd) && c.len() <= 5000 { let e: Vec<Option<String>> = c.iter().map(|r| (!r.dir()).then(|| last(&r.name).to_lowercase().rsplit_once('.').filter(|e| !e.0.is_empty()).map_or(String::new(), |e| e.1.into()))).collect(); let (top, own) = kins(kin::several(&e), &mut ours, self.over_to().map(String::from)); v.extend(top); v.extend(own); }
         if !self.below() { v.extend(self.across_lines()); } v.push(line(tr("Copy the path"), Act::CopyPath, "Ctrl + Shift + C", path::LINK).gap()); v.push(line(tr("Properties"), Act::Props, "Alt + Enter", path::INFO)); if self.can_paste() { v.push(line(self.cut_words(), Act::Paste, "Ctrl + V", path::PASTE)); } self.menu = Some(Menu { ours, ..Menu::new(x, y, v) });
         // Windows only answers for things that lie in the same folder.
         let c = self.chosen(); if c.iter().any(|r| r.odd) || c.len() > 5000 { return; } let all: Vec<(String, String)> = c.iter().map(|r| split(&join(&self.path, &r.name))).map(|(f, mut n)| (f, n.pop().unwrap_or_default())).collect(); let f = all[0].0.clone(); if all.iter().all(|a| a.0 == f) { self.ask_others((f, all.into_iter().map(|a| a.1).collect())); }
     }
+    /// By the four that everybody knows, and by the others that are shown.
+    fn sort_lines(&self, way: &'static str) -> Vec<Line> { columns::ALL.iter().filter(|a| a.4 || self.columns.has(a.0) || self.by == a.0).map(|a| { let on = self.by == a.0; line(tr(a.2), Act::Head(a.0), "", if on { way } else { "" }).on(on) }).collect() }
     /// The menu of the folder itself, on its empty space.
     fn about_here(&mut self, x: i32, y: i32) {
         if self.below() || self.path.is_empty() { return; } let p = self.path.clone(); let mut v = vec![];
         v.push(line(tr("View||menu"), Act::Nothing, "", path::GRID).more(More::Here(self.view_menu())));
-        let way = if self.down { path::DOWN } else { path::UP }; v.push(line(tr("Sort by"), Act::Nothing, "", path::SORT).more(More::Here([(By::Name, tr("Name||column")), (By::Kind, tr("Kind||column")), (By::Time, tr("Changed||column")), (By::Size, tr("Size||column"))].into_iter().map(|(b, w)| { let on = self.by == b; line(w, Act::Head(b), "", if on { way } else { "" }).on(on) }).collect()))); v.push(line(tr("Refresh"), Act::Refresh, "F5", path::AGAIN));
+        let way = if self.down { path::DOWN } else { path::UP }; v.push(line(tr("Sort by"), Act::Nothing, "", path::SORT).more(More::Here(self.sort_lines(way)))); v.push(line(tr("Refresh"), Act::Refresh, "F5", path::AGAIN));
         if self.can_paste() { v.push(line(self.cut_words(), Act::Paste, "Ctrl + V", path::PASTE).gap()); } if let Some(u) = self.undo_words() { let l = line(u, Act::Undo, "Ctrl + Z", path::UNDO); v.push(if self.can_paste() { l } else { l.gap() }); }
         v.push(line(tr("New folder"), Act::NewFolder, "Ctrl + Shift + N", path::FOLDER).gap()); let new: Vec<Line> = kin::offered(&self.wake).iter().map(|b| { let icon = match list::sort_of(&b.end) { list::Sort::Picture => path::PICTURE, list::Sort::Code => path::CODE, _ => path::NOTE }; line(b.words.clone(), Act::Blank(b.clone()), "", icon) }).collect(); if !new.is_empty() { v.push(line(tr("New file"), Act::Nothing, "", path::PLUS).more(More::Here(new))); }
         v.push(line(tr("Search from here"), Act::Find(Some(p.clone())), "", path::SEARCH).gap()); v.push(line(tr("What takes up the space here"), Act::Space(p.clone()), "", path::PIE)); v.push(line(tr("Open a terminal here"), Act::Terminal, "", path::PROMPT)); v.extend(self.side_lines(-1, -1, Some(&p))); v.push(line(tr("Copy the path"), Act::CopyPath, "Ctrl + Shift + C", path::LINK).gap()); v.push(line(tr("Show this folder in Explorer"), Act::Explorer, "", path::OPEN)); v.push(line(tr("Properties"), Act::Props, "Alt + Enter", path::INFO));

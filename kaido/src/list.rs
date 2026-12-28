@@ -2,15 +2,15 @@
 use crate::{like::{self, K}, safe::{self, Res, Why, DIR}, words::{self, tr, Lang}};
 use windows_sys::Win32::{Foundation::*, Storage::FileSystem::*, System::Time::*};
 
-pub struct Row { pub name: String, pub low: String, key: Vec<u32>, pub size: u64, pub time: i64, pub attr: u32, pub link: bool, /** Its name isn't proper text, so it can be seen but not touched. */ pub odd: bool }
+pub struct Row { pub name: String, pub low: String, key: Vec<u32>, pub size: u64, pub time: i64, /** Made, and opened last. Nothing if that isn't known. */ pub made: i64, pub seen: i64, pub attr: u32, pub link: bool, /** Its name isn't proper text, so it can be seen but not touched. */ pub odd: bool }
 impl Row {
     pub fn new(e: &safe::Entry) -> Row {
         let t = String::from_utf16(e.name); let odd = t.is_err() || e.name.iter().any(|c| *c < 32);
         let name = t.unwrap_or_else(|_| String::from_utf16_lossy(e.name));
-        Row { low: name.to_lowercase(), key: key(&name), name, size: e.size, time: e.time, attr: e.attr, link: safe::is_link(e.attr, e.tag), odd }
+        Row { low: name.to_lowercase(), key: key(&name), name, size: e.size, time: e.time, made: e.made, seen: e.seen, attr: e.attr, link: safe::is_link(e.attr, e.tag), odd }
     }
     /// Something further below: its name holds the way to it, and it is sorted by what it is called itself.
-    pub fn below(dir: &str, name: &str, size: u64, time: i64, attr: u32, tag: u32, odd: bool) -> Row { let all = if dir.is_empty() { name.to_string() } else { format!(r"{dir}\{name}") }; Row { low: all.to_lowercase(), key: key(name), name: all, size, time, attr, link: safe::is_link(attr, tag), odd } }
+    pub fn below(dir: &str, name: &str, size: u64, time: i64, attr: u32, tag: u32, odd: bool) -> Row { let all = if dir.is_empty() { name.to_string() } else { format!(r"{dir}\{name}") }; Row { low: all.to_lowercase(), key: key(name), name: all, size, time, made: 0, seen: 0, attr, link: safe::is_link(attr, tag), odd } }
     pub fn dir(&self) -> bool { self.attr & DIR != 0 }
     /// Hidden by Windows itself, such as its own bin on each drive.
     pub fn system(&self) -> bool { self.attr & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) == FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM }
@@ -28,8 +28,10 @@ fn key(s: &str) -> Vec<u32> {
     }
     o
 }
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum By { Name, Kind, Time, Size }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum By { Name, Kind, Time, Size, /** When it was made and opened last, its ending, and what Windows notes about it. */ Made, Seen, End, Marks }
+/// Hidden, read-only and the like, in words.
+pub fn marks(a: u32) -> String { let v: Vec<&str> = [(FILE_ATTRIBUTE_READONLY, tr("Read-only||of a file")), (FILE_ATTRIBUTE_HIDDEN, tr("Hidden||of a file")), (FILE_ATTRIBUTE_SYSTEM, tr("System||of a file: it belongs to Windows")), (FILE_ATTRIBUTE_COMPRESSED, tr("Compressed||of a file")), (FILE_ATTRIBUTE_ENCRYPTED, tr("Encrypted||of a file")), (crate::look::AWAY, tr("Only online||of a file in a cloud"))].into_iter().filter(|m| a & m.0 != 0).map(|m| m.1).collect(); v.join(", ") }
 /// Reads a folder. Also says where it really is.
 /// The third is there when only a part of it could be read. If nothing could, that is an error, never an empty folder.
 pub fn read(path: &str) -> Res<(String, Vec<Row>, Option<Why>)> {
@@ -39,10 +41,11 @@ pub fn read(path: &str) -> Res<(String, Vec<Row>, Option<Why>)> {
     let no = like::get(K::Hidden) == 1; let r = safe::list(&h, |e| { let r = Row::new(&e); if !r.system() && !(no && r.hidden()) { v.push(r); } }); let torn = match r { Err(w) if w.torn() && !v.is_empty() => Some(w), r => { r?; None } };
     Ok((real, v, torn))
 }
+const SHOWN: u32 = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_ENCRYPTED | crate::look::AWAY;
 /// Folders first, whatever it is sorted by, unless somebody wants them mixed.
 pub fn sort(v: &mut [Row], by: By, down: bool) {
     let turn = |o: std::cmp::Ordering| if down { o.reverse() } else { o };
-    let mixed = like::get(K::First) == 1; v.sort_unstable_by(|a, b| if mixed { std::cmp::Ordering::Equal } else { b.dir().cmp(&a.dir()) }.then_with(|| match by { By::Name => turn(a.key.cmp(&b.key)), By::Kind => turn(a.ext().cmp(b.ext())), By::Time => turn(a.time.cmp(&b.time)), By::Size => turn(a.size.cmp(&b.size)) }).then_with(|| a.key.cmp(&b.key)).then_with(|| a.name.cmp(&b.name)));
+    let mixed = like::get(K::First) == 1; v.sort_unstable_by(|a, b| if mixed { std::cmp::Ordering::Equal } else { b.dir().cmp(&a.dir()) }.then_with(|| match by { By::Name => turn(a.key.cmp(&b.key)), By::Kind => turn(a.ext().cmp(b.ext())), By::Time => turn(a.time.cmp(&b.time)), By::Size => turn(a.size.cmp(&b.size)), By::Made => turn(a.made.cmp(&b.made)), By::Seen => turn(a.seen.cmp(&b.seen)), By::End => turn(a.ext().cmp(b.ext())), By::Marks => turn((a.attr & SHOWN).cmp(&(b.attr & SHOWN))) }).then_with(|| a.key.cmp(&b.key)).then_with(|| a.name.cmp(&b.name)));
 }
 /// Every word has to be in the name. A word like .png or *.png is a kind of file.
 pub fn sift(v: &[Row], ask: &str) -> Vec<u32> {
@@ -108,7 +111,7 @@ fn sorted(e: &str) -> (Sort, Option<&'static str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn row(n: &str, attr: u32, size: u64) -> Row { Row::new(&safe::Entry { name: &n.encode_utf16().collect::<Vec<_>>(), size, disk: size, time: size as i64, attr, tag: 0 }) }
+    fn row(n: &str, attr: u32, size: u64) -> Row { Row::new(&safe::Entry { name: &n.encode_utf16().collect::<Vec<_>>(), size, disk: size, time: size as i64, made: 0, seen: 0, attr, tag: 0 }) }
     #[test]
     fn sorts_and_sifts() {
         let mut v: Vec<Row> = ["item 10.png", "Item 9.PNG", "b", "写真 2.txt", "item 1.txt", "png notes.md"].iter().enumerate().map(|(i, n)| row(n, if *n == "b" { DIR } else { 0 }, i as u64)).collect();

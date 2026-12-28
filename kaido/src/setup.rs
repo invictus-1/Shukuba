@@ -82,11 +82,29 @@ fn paint(at: &Path, of: &Path, exe: &Path) -> bool {
         l.SetIconLocation(PCWSTR(of.as_ptr()), 0)?; f.Save(PCWSTR(at.as_ptr()), true)?; SHChangeNotify(SHCNE_UPDATEITEM as i32, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, at.as_ptr() as _, null_mut()); Ok(true) }) == Some(true)
 }
 /// The one that somebody pinned to the taskbar keeps the picture it was pinned with, so ours gets the theme's, as a browser does it for its profiles.
-/// Only a pin that leads to this very program: a trial can be pinned as well.
+/// Only a pin that leads to this very program, or to one it takes the place of.
 fn dye_pins(p: &Place, dir: &Path, me: &Path) -> usize {
-    let low = me.to_string_lossy().to_lowercase(); let v: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|q| q.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) && fs::symlink_metadata(q).is_ok_and(|m| m.is_file() && m.len() < 65536) && leads(q).as_deref() == Some(&low)).collect();
-    if v.is_empty() { return 0; } let of = logo(p).unwrap_or_else(|| me.into()); v.iter().filter(|q| paint(q, &of, me)).count()
+    let low = me.to_string_lossy().to_lowercase(); let all: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|q| q.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) && fs::symlink_metadata(q).is_ok_and(|m| m.is_file() && m.len() < 65536)).collect();
+    let mut v: Vec<&PathBuf> = all.iter().filter(|q| leads(q).as_deref() == Some(&low)).collect(); let mut new = 0;
+    // A newer Kaidō takes the place of the one before it, as an update would: otherwise the pin starts the old one for ever.
+    if v.is_empty() { if let Some(q) = all.iter().find(|q| leads(q).is_some_and(|t| older(Path::new(&t), p, me))) { if repoint(q, me) { v.push(q); new = 1; } } }
+    if v.is_empty() { return 0; } let of = logo(p).unwrap_or_else(|| me.into()); v.iter().filter(|q| paint(q, &of, me)).count().max(new)
 }
+/// This program is a Kaidō from before this one, or was one and is gone. The one that is installed is never pushed aside by a trial.
+fn older(it: &Path, p: &Place, me: &Path) -> bool {
+    let low = |p: &Path| p.to_string_lossy().to_lowercase(); let name = it.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default(); if !name.starts_with("kaido") || name.contains("setup") || low(it) == low(&p.exe()) && low(me) != low(&p.exe()) { return false; }
+    /* A drive that isn't there says nothing about the file. */ if !it.exists() { return it.ancestors().last().is_some_and(|d| d.exists()); } matches!((made_as(it), made_as(me)), (Some((a, v)), Some((b, w))) if a == b && a.starts_with("Kaid") && v < w)
+}
+/// What a program calls itself, and its version.
+fn made_as(at: &Path) -> Option<(String, [u16; 4])> { use windows_sys::Win32::Storage::FileSystem::*; unsafe {
+    let f = wide(&at.to_string_lossy()); let n = GetFileVersionInfoSizeW(f.as_ptr(), null_mut()); if n == 0 || n > 1 << 20 { return None; } let mut b = vec![0u8; n as usize]; if GetFileVersionInfoW(f.as_ptr(), 0, n, b.as_mut_ptr() as _) == 0 { return None; }
+    let ask = |k: &str| { let (mut p, mut n) = (null_mut(), 0u32); (VerQueryValueW(b.as_ptr() as _, wide(k).as_ptr(), &mut p, &mut n) != 0 && !p.is_null() && n > 0).then_some((p, n as usize)) };
+    let (v, n) = ask("\\")?; if n < size_of::<VS_FIXEDFILEINFO>() { return None; } let v = std::ptr::read_unaligned(v as *const VS_FIXEDFILEINFO); let (t, _) = ask(r"\VarFileInfo\Translation").filter(|t| t.1 >= 4)?; let t = std::ptr::read_unaligned(t as *const [u16; 2]);
+    let (s, n) = ask(&format!(r"\StringFileInfo\{:04x}{:04x}\ProductName", t[0], t[1]))?; let s = String::from_utf16_lossy(std::slice::from_raw_parts(s as *const u16, n)); Some((s.trim_end_matches('\0').into(), [(v.dwFileVersionMS >> 16) as u16, v.dwFileVersionMS as u16, (v.dwFileVersionLS >> 16) as u16, v.dwFileVersionLS as u16]))
+} }
+/// A shortcut leads to another program from now on, everything else about it stays.
+fn repoint(at: &Path, to: &Path) -> bool { let a = wide(&at.to_string_lossy()); let t = wide(&to.to_string_lossy()); let d = wide(&to.parent().unwrap_or(to).to_string_lossy()); com(move || unsafe {
+    let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?; let f = l.cast::<IPersistFile>()?; f.Load(PCWSTR(a.as_ptr()), STGM_READWRITE)?; l.SetPath(PCWSTR(t.as_ptr()))?; l.SetWorkingDirectory(PCWSTR(d.as_ptr()))?; f.Save(PCWSTR(a.as_ptr()), true)?; SHChangeNotify(SHCNE_UPDATEITEM as i32, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, a.as_ptr() as _, null_mut()); Ok(()) }).is_some() }
 /// What is pinned changed since the last look. Costs one question to Windows, so it can be asked whenever Kaidō comes to the front.
 pub fn pinned_anew() -> bool { static LAST: std::sync::Mutex<Option<std::time::SystemTime>> = std::sync::Mutex::new(None); let now = pins().and_then(|d| fs::metadata(d).ok()).and_then(|m| m.modified().ok()); let mut l = LAST.lock().unwrap_or_else(|e| e.into_inner()); let new = *l != now; *l = now; new }
 fn pins() -> Option<PathBuf> { bin::known(&FOLDERID_UserPinned).map(|d| PathBuf::from(d).join("TaskBar")) }
@@ -154,7 +172,7 @@ pub fn remove(p: &Place, everything: bool) -> Result<(), Stop> {
     if !cfg!(test) { let _ = place::turn(false); } aside(p).map_err(|e| Stop::Held(e.raw_os_error().unwrap_or(0)))?; if !cfg!(test) { unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(LISTED).as_ptr()); } }
     unlink(p, &p.menu); if let Some(d) = &p.desktop { unlink(p, d); } let _ = gone(&p.fresh()); let _ = gone(&p.program.join(BACK)); let _ = fs::remove_dir(&p.program);
     for d in ["Names", "Opening", LOGO].iter().chain(everything.then_some(&"Problems")) { clear(&p.home.join(d)); }
-    if everything { for f in ["theme.txt", "language.txt", "views.txt", "views.new", "folder views.txt", "save key.txt", "place.txt", "place before.txt", "gave back.txt"] { let _ = gone(&p.home.join(f)); } }
+    if everything { for f in ["theme.txt", "language.txt", "views.txt", "views.new", "folder views.txt", "folder order.txt", "columns.txt", "save key.txt", "place.txt", "place before.txt", "gave back.txt"] { let _ = gone(&p.home.join(f)); } }
     // These two go only when they are empty.
     for d in ["Bin", "History", "Transfers"] { let _ = fs::remove_dir(p.home.join(d)); } let _ = fs::remove_dir(&p.home); Ok(())
 }
@@ -208,6 +226,9 @@ mod tests {
         let when = fs::metadata(&dusk).unwrap().modified().unwrap(); assert!(!dye(&p)); crate::theme::try_on(7); assert!(dye(&p)); assert!(shows(&d).ends_with("Sumi.ico") && leads(&d) == leads(&p.menu)); crate::theme::try_on(crate::mark::GREEN); assert!(dye(&p)); assert_eq!(shows(&d), p.exe()); assert!(!p.home.join(LOGO).join("Pine.ico").exists());
         // Pinned to the taskbar: the one that leads to this program, and no other.
         let pins = b.join("pins"); fs::create_dir_all(&pins).unwrap(); let (mine, not) = (pins.join("Kaidō.lnk"), pins.join("Other.lnk")); foreign(&p.exe(), &mine); let far = b.join("far.exe"); fs::write(&far, "x").unwrap(); foreign(&far, &not); assert_eq!(dye_pins(&p, &pins, &p.exe()), 0); crate::theme::try_on(7); assert_eq!((dye_pins(&p, &pins, &p.exe()), dye_pins(&p, &pins, &p.exe())), (1, 0)); assert!(shows(&mine).ends_with("Sumi.ico") && shows(&not) == PathBuf::new() && leads(&mine) == Some(p.exe().to_string_lossy().to_lowercase())); crate::theme::try_on(crate::mark::GREEN); assert_eq!((dye_pins(&p, &pins, &p.exe()), shows(&mine)), (1, p.exe())); assert_eq!(dye_pins(&p, &b.join("none"), &p.exe()), 0);
+        // One that led to a Kaidō that is gone is taken over. Not one that is still there and says nothing about itself, no other program, and none on a drive that isn't there.
+        fs::remove_file(&mine).unwrap(); let (was, next) = (b.join("Kaido trial 20.exe"), b.join("Kaido trial 22.exe")); fs::write(&next, "x").unwrap(); foreign(&was, &mine); let low = |p: &Path| Some(p.to_string_lossy().to_lowercase()); fs::write(&was, "x").unwrap(); assert_eq!((dye_pins(&p, &pins, &next), leads(&mine)), (0, low(&was))); fs::remove_file(&was).unwrap(); crate::theme::try_on(7); assert_eq!((dye_pins(&p, &pins, &next), leads(&mine), leads(&not)), (1, low(&next), low(&far))); assert!(shows(&mine).ends_with("Sumi.ico"));
+        assert!(!older(Path::new(r"Q:\Kaido.exe"), &p, &next) && !older(&b.join("Kaido Setup 0.1.exe"), &p, &next) && !older(&p.exe(), &p, &next)); let sys = PathBuf::from(std::env::var("SystemRoot").unwrap()).join(r"System32\cmd.exe"); let m = made_as(&sys).unwrap(); assert!(m.0.contains("Windows") && m.1[0] >= 10, "{m:?}");
         // An update keeps the colours, a shortcut to something else is left alone.
         crate::theme::try_on(2); install(&p, &me, None).unwrap(); assert_eq!(shows(&d), dusk); assert_eq!(fs::metadata(&dusk).unwrap().modified().unwrap(), when); let other = b.join("elsewhere.exe"); fs::write(&other, "x").unwrap(); foreign(&other, &d); crate::theme::try_on(0); assert!(!dye(&p)); assert_eq!(shows(&d), PathBuf::new());
         remove(&p, false).unwrap(); assert!(!p.home.join(LOGO).exists() && d.exists()); crate::theme::try_on(0);

@@ -18,7 +18,7 @@ const GROUPS: [(Group, &str, bool); 3] = [(Group::Places, "places", true), (Grou
 pub enum What { One(One), Often(String), Drive(String), Group(Group) }
 /// Before what it would stand. None: at the end.
 #[derive(Clone, PartialEq, Debug)]
-pub enum To { Top(Option<One>), Foot(Option<One>), Drives(Option<String>), Groups(Option<Group>) }
+pub enum To { Top(Option<One>), Foot(Option<One>), Drives(Option<String>), Groups(Option<Group>), /** Among those that are pinned under what is used often. */ Often(Option<String>) }
 /// One of them under the mouse button. Only letting go without having moved is a click.
 pub struct Lift { what: What, act: Act, from: (i32, i32), pub on: bool, /** Where it would go, and how high the line for that stands. */ pub to: Option<(To, i32)> }
 /// How often somebody was there. An older visit counts less: half of it is left after two weeks.
@@ -26,7 +26,7 @@ pub struct Lift { what: What, act: Act, from: (i32, i32), pub on: bool, /** Wher
 struct Habit { path: String, file: bool, much: f64, last: u64 }
 impl Habit { fn now(&self, t: u64) -> f64 { self.much * 0.5f64.powf(t.saturating_sub(self.last) as f64 / (14.0 * 86400.0)) } }
 
-pub struct Side { groups: Vec<(Group, bool)>, top: Vec<One>, foot: Vec<One>, /** Taken off, and easy to bring back. */ away: Vec<One>, drives: Vec<String>, /** Never among what is used often. */ not: Vec<String>, habits: Vec<Habit>, often: Vec<(String, bool)>,
+pub struct Side { groups: Vec<(Group, bool)>, top: Vec<One>, foot: Vec<One>, /** Taken off, and easy to bring back. */ away: Vec<One>, drives: Vec<String>, /** Never among what is used often. */ not: Vec<String>, /** Always there, before what is counted. True: a file. */ pins: Vec<(String, bool)>, habits: Vec<Habit>, often: Vec<(String, bool)>,
     // How it was drawn: what stands where, all of the upper part also where one has to roll to, that part, and how far it is rolled and could be.
     at: Vec<(R, What)>, all: Vec<(i32, i32, Act)>, upper: R, whole: R, roll: i32, most: i32, /** A folded group that opened because something was held over it. */ spring: Option<(Group, Instant, bool)>,
     /** The folder one is in, and since when. */ stay: Option<(String, Instant)>, /** What was opened last. */ ran: Option<String> }
@@ -41,7 +41,7 @@ fn short(n: &str) -> &str { n.split("||").next().unwrap_or(n) }
 fn same(a: &str, b: &str) -> bool { lowly(a) == lowly(b) }
 
 impl Side {
-    fn new() -> Side { Side { groups: GROUPS.map(|g| (g.0, g.2)).to_vec(), top: vec![], foot: vec![], away: vec![], drives: vec![], not: vec![], habits: vec![], often: vec![], at: vec![], all: vec![], upper: R::default(), whole: R::default(), roll: 0, most: 0, spring: None, stay: None, ran: None } }
+    fn new() -> Side { Side { groups: GROUPS.map(|g| (g.0, g.2)).to_vec(), top: vec![], foot: vec![], away: vec![], drives: vec![], not: vec![], pins: vec![], habits: vec![], often: vec![], at: vec![], all: vec![], upper: R::default(), whole: R::default(), roll: 0, most: 0, spring: None, stay: None, ran: None } }
     pub fn load() -> Side { let read = |f: &str| std::fs::read_to_string(bin::home().join(f)).unwrap_or_default(); let mut s = Side::parse(&read("side.txt")); s.habits = habits(&read("often.txt")); s }
     /// What a newer Kaidō wrote and nobody knows here is left out. Nothing stands there twice.
     fn parse(s: &str) -> Side {
@@ -49,12 +49,12 @@ impl Side {
         for (k, v) in l.take(2000).filter_map(|l| l.split_once(' ')) { match k {
             "group" => if let Some((g, open)) = v.split_once(' ').and_then(|(n, o)| GROUPS.iter().find(|g| g.1 == n).map(|g| (g.0, o == "open"))) { if !groups.iter().any(|x| x.0 == g) { groups.push((g, open)); } },
             "top" | "foot" | "away" => if let Some(o) = One::read(v).filter(|o| had.insert(o.clone())) { match k { "top" => &mut d.top, "foot" => &mut d.foot, _ => &mut d.away }.push(o); },
-            "drive" => d.drives.push(v.into()), "not" => d.not.push(v.into()), _ => {} } }
+            "drive" => d.drives.push(v.into()), "not" => d.not.push(v.into()), "pin" => if let Some((k @ ("d" | "f"), p)) = v.split_once(' ') { if !p.is_empty() && d.pins.len() < PINS && !d.pins.iter().any(|x| same(&x.0, p)) { d.pins.push((p.into(), k == "f")); } }, _ => {} } }
         for g in GROUPS { if !groups.iter().any(|x| x.0 == g.0) { groups.push((g.0, g.2)); } } d.groups = groups; d
     }
     fn text(&self) -> String {
         let mut s = format!("{FIRST_LINE}\n"); for (g, open) in &self.groups { s += &format!("group {} {}\n", GROUPS.iter().find(|x| x.0 == *g).unwrap().1, if *open { "open" } else { "folded" }); }
-        for (k, v) in [("top", &self.top), ("foot", &self.foot), ("away", &self.away)] { for o in v { s += &format!("{k} {}\n", o.write()); } } for d in &self.drives { s += &format!("drive {d}\n"); } for n in &self.not { s += &format!("not {n}\n"); } s
+        for (k, v) in [("top", &self.top), ("foot", &self.foot), ("away", &self.away)] { for o in v { s += &format!("{k} {}\n", o.write()); } } for d in &self.drives { s += &format!("drive {d}\n"); } for n in &self.not { s += &format!("not {n}\n"); } for (p, f) in &self.pins { s += &format!("pin {} {p}\n", if *f { "f" } else { "d" }); } s
     }
     fn save(&self) { later("side.txt", self.text()); }
     fn has(&self, o: &One) -> bool { self.top.contains(o) || self.foot.contains(o) }
@@ -64,7 +64,7 @@ impl Side {
         for (t, _) in TOOLS { let o = One::Tool(t); if t == Tool::Settings { self.away.retain(|x| *x != o); } if !self.has(&o) && !self.away.contains(&o) { self.foot.push(o); } }
     }
     /// The order and the groups as they came. Folders somebody picked stay, behind the others: finding them again is work.
-    fn fresh(&self) -> Side { let mut s = Side::new(); let paths = |v: &[One]| -> Vec<One> { v.iter().filter(|o| matches!(o, One::Path(_))).cloned().collect() }; s.not = self.not.clone(); s.top = [paths(&self.top), paths(&self.foot)].concat(); s.away = paths(&self.away); s }
+    fn fresh(&self) -> Side { let mut s = Side::new(); let paths = |v: &[One]| -> Vec<One> { v.iter().filter(|o| matches!(o, One::Path(_))).cloned().collect() }; s.not = self.not.clone(); s.pins = self.pins.clone(); s.top = [paths(&self.top), paths(&self.foot)].concat(); s.away = paths(&self.away); s }
     fn open(&self, g: Group) -> bool { self.groups.iter().any(|x| x.0 == g && x.1) || self.spring.is_some_and(|s| s.0 == g && s.2) }
 }
 
@@ -78,6 +78,8 @@ pub(super) fn later(f: &'static str, s: String) { LATER.lock().unwrap().insert(f
 pub fn written() { let _pen = PEN.lock().unwrap(); let v = std::mem::take(&mut *LATER.lock().unwrap()); for (f, s) in v { like::write(&bin::home().join(f), &s); } }
 
 fn habits(s: &str) -> Vec<Habit> { s.lines().take(400).filter_map(|l| { let mut p = l.splitn(4, '\t'); let much = p.next()?.parse::<f64>().ok().filter(|m| m.is_finite() && *m > 0.0)?.min(1e6); let last = p.next()?.parse().ok()?; let file = match p.next()? { "f" => true, "d" => false, _ => return None }; let path = p.next().filter(|p| !p.is_empty())?.to_string(); Some(Habit { path, file, much, last }) }).collect() }
+/// So many can be pinned at most.
+const PINS: usize = 10;
 /// Shorter is only passing through.
 const STAYED: u128 = 2500;
 /// Two visits within a while. One alone says nothing yet.
@@ -90,7 +92,7 @@ impl App {
     // ---- what is used often ----
 
     fn habit(&mut self, p: &str, file: bool) {
-        if like::get(K::Often) == 2 || p.trim_end_matches('\\').len() <= 2 { return; } let t = bin::now();
+        if like::often() == 0 || p.trim_end_matches('\\').len() <= 2 { return; } let t = bin::now();
         match self.side.habits.iter_mut().find(|h| same(&h.path, p)) { Some(h) => { h.much = h.now(t) + 1.0; h.last = t; } None => self.side.habits.push(Habit { path: p.into(), file, much: 1.0, last: t }) }
         if self.side.habits.len() > 300 { self.side.habits.sort_by(|a, b| b.now(t).total_cmp(&a.now(t))); self.side.habits.truncate(250); } self.habits_kept();
     }
@@ -99,9 +101,16 @@ impl App {
     pub(super) fn kept_places(&self) -> Vec<String> { self.side.top.iter().chain(&self.side.foot).filter_map(|o| self.path_of(o)).collect() }
     pub(super) fn often_folders(&self) -> Vec<String> { let t = bin::now(); let mut v: Vec<&Habit> = self.side.habits.iter().filter(|h| !h.file).collect(); v.sort_by(|a, b| b.now(t).total_cmp(&a.now(t))); v.into_iter().take(60).map(|h| h.path.clone()).collect() }
     pub fn often_now(&mut self) {
-        let (t, n) = (bin::now(), [5, 10, 0][like::get(K::Often) as usize]); let kept: HashSet<String> = self.side.top.iter().chain(&self.side.foot).filter_map(|o| self.path_of(o)).map(|p| lowly(&p)).collect(); let not: HashSet<String> = self.side.not.iter().map(|p| lowly(p)).collect();
-        let mut v: Vec<&Habit> = self.side.habits.iter().filter(|h| h.now(t) >= ENOUGH && !kept.contains(&lowly(&h.path)) && !not.contains(&lowly(&h.path))).collect(); v.sort_by(|a, b| b.now(t).total_cmp(&a.now(t))); v.truncate(n);
-        let mut o: Vec<(String, bool)> = self.side.often.iter().filter(|x| v.iter().any(|h| h.path == x.0)).cloned().collect(); for h in v { if !o.iter().any(|x| x.0 == h.path) { o.push((h.path.clone(), h.file)); } } self.side.often = o;
+        let (t, n) = (bin::now(), like::often().saturating_sub(self.side.pins.len())); let kept: HashSet<String> = self.side.top.iter().chain(&self.side.foot).filter_map(|o| self.path_of(o)).map(|p| lowly(&p)).collect(); let not: HashSet<String> = self.side.not.iter().map(|p| lowly(p)).collect();
+        let mut v: Vec<&Habit> = self.side.habits.iter().filter(|h| h.now(t) >= ENOUGH && !kept.contains(&lowly(&h.path)) && !not.contains(&lowly(&h.path)) && !self.pinned(&h.path)).collect(); v.sort_by(|a, b| b.now(t).total_cmp(&a.now(t))); v.truncate(n);
+        let mut o: Vec<(String, bool)> = self.side.often.iter().filter(|x| v.iter().any(|h| h.path == x.0)).cloned().collect(); for h in v { if !o.iter().any(|x| x.0 == h.path) { o.push((h.path.clone(), h.file)); } } self.side.often = self.side.pins.iter().cloned().chain(o).collect();
+    }
+    pub(super) fn pinned(&self, p: &str) -> bool { self.side.pins.iter().any(|x| same(&x.0, p)) }
+    /// Room for one more pin. Says why if there is none.
+    fn pin_fits(&mut self) -> bool { let n = like::often().max(4); if self.side.pins.len() < n { return true; } let s = if n < PINS { fill!("{n} are pinned already. The settings can make room for up to 10.", n = n) } else { fill!("{n} are pinned already. Unpin one first.", n = n) }; self.say(s, Tone::Plain); false }
+    /// It stays under what is used often, whatever happens. Once more, and it goes back among the others.
+    pub fn pin(&mut self, p: &str, file: bool) {
+        if self.pinned(p) { self.side.pins.retain(|x| !same(&x.0, p)); } else { if !self.pin_fits() { return; } self.side.pins.push((p.into(), file)); self.side.not.retain(|n| !same(n, p)); if let Some(x) = self.side.groups.iter_mut().find(|x| x.0 == Group::Often) { x.1 = true; } self.say(fill!("“{a}” is pinned under “Used often” now.", a = last(p)), Tone::Good); } self.often_now(); self.side.save();
     }
     /// It isn't there any more.
     pub fn forget(&mut self, p: &str) { let n = self.side.habits.len(); self.side.habits.retain(|h| !same(&h.path, p)); if self.side.habits.len() != n { self.habits_kept(); } }
@@ -150,14 +159,14 @@ impl App {
         self.often_now(); self.side.save();
     }
     /// Never among what is used often.
-    pub fn aside(&mut self, p: &str) { self.side.not.push(p.into()); if self.side.not.len() > 300 { self.side.not.remove(0); } self.often_now(); self.side.save(); }
+    pub fn aside(&mut self, p: &str) { self.side.pins.retain(|x| !same(&x.0, p)); self.side.not.push(p.into()); if self.side.not.len() > 300 { self.side.not.remove(0); } self.often_now(); self.side.save(); }
 
     // ---- the picture ----
 
     fn upper_lines(&self) -> Vec<Line> {
         let mut v = vec![]; for (g, _) in &self.side.groups { let open = self.side.open(*g); match g {
             Group::Places => { let w: Vec<_> = self.side.top.iter().filter_map(|o| self.words_of(o).map(|w| Line::One(o.clone(), w.0, w.1))).collect(); if w.is_empty() && !self.lifting() { continue; } v.push(Line::Head(*g)); if open { v.extend(w); } }
-            Group::Often => { if like::get(K::Often) == 2 { continue; } v.push(Line::Head(*g)); if open { if self.side.often.is_empty() { v.push(Line::Word(tr("Fills by itself as you work"))); }
+            Group::Often => { if like::often() == 0 { continue; } v.push(Line::Head(*g)); if open { if self.side.often.is_empty() { v.push(Line::Word(tr("Fills by itself as you work"))); }
                 for (p, f) in &self.side.often { let n = last(p); let twice = self.side.often.iter().filter(|x| last(&x.0).eq_ignore_ascii_case(n)).count() > 1; v.push(Line::Often(p.clone(), *f, match parent(p) { Some(q) if twice => format!("{n} · {}", last(&q)), _ => n.into() })); } } }
             Group::Drives => { let d = self.drives_now(); if like::get(K::Drives) == 1 || d.is_empty() { continue; } v.push(Line::Head(*g)); if open { v.extend(d.into_iter().map(Line::Drive)); } } } } v
     }
@@ -188,18 +197,18 @@ impl App {
             if hot { self.cv.round(b, 7.0, hover()); } let open = self.side.open(g); let k = px(13.0); let t = R::new(b.x + px(11.0), b.y, b.w - px(34.0), b.h); self.cv.text(CAPTION, t, if hot { ink() } else if gone { faint() } else { muted() }, group(g));
             self.cv.icon(if open { path::DOWN } else { path::RIGHT }, b.right() - px(11.0) - k, b.y + (b.h - k) / 2, k, if hot { ink() } else { faint() }); if !open { let n = match g { Group::Places => self.side.top.iter().filter(|o| self.words_of(o).is_some()).count(), Group::Often => self.side.often.len(), Group::Drives => self.drives_now().len() }; if n > 0 { self.cv.text_r(CAPTION, R::new(b.x, b.y, b.w - px(30.0), b.h), faint(), &n.to_string()); } } return;
         }
-        let here = self.page == Page::Folder; let on = match &a { Act::Go(p) => here && self.path == *p, Act::Find(_) => self.page == Page::Find, Act::Bin => self.page == Page::Bin, Act::Space(_) => self.page == Page::Space, Act::Problems => self.page == Page::Problems, Act::Settings => self.page == Page::Settings, _ => false };
-        if on || hot { self.cv.round(b, 7.0, if on { chosen() } else { hover() }); } let k = px(17.0); let mark = |m: Hue| if gone { faint() } else { more(m) };
+        let pinned = matches!(&l, Line::Often(p, ..) if self.pinned(p)); let here = self.page == Page::Folder; let on = match &a { Act::Go(p) => here && self.path == *p, Act::Find(_) => self.page == Page::Find, Act::Bin => self.page == Page::Bin, Act::Space(_) => self.page == Page::Space, Act::Problems => self.page == Page::Problems, Act::Settings => self.page == Page::Settings, _ => false };
+        if on || hot { self.cv.round(b, 7.0, if on { chosen() } else { hover() }); } if pinned { let s = px(12.0); self.cv.icon(path::PIN, b.right() - px(9.0) - s, b.y + (b.h - s) / 2, s, if on || hot { road() } else { faint() }); } let room = b.w - if pinned { px(64.0) } else { px(44.0) }; let k = px(17.0); let mark = |m: Hue| if gone { faint() } else { more(m) };
         if let Line::Drive(i) = l {
             let (at, free, all) = { let d = &self.drives[i]; (d.at.clone(), d.free, d.all.max(1)) }; self.cv.icon(super::super::draw::DRIVE, b.x + px(11.0), b.y + px(7.0), k, mark(Hue::Third)); let l = R::new(b.x + px(38.0), b.y + px(4.0), b.w - px(49.0), px(22.0)); self.cv.text(BODY, l, words, &at[..2]); self.cv.text_r(CAPTION, l, muted(), &fill!("{s} free", s = list::size(free)));
             let g = R::new(l.x, b.y + px(31.0), l.w, px(4.0)); self.cv.round(g, 2.0, line()); let used = ((all - free.min(all)) as f64 / all as f64 * g.w as f64) as i32; if used > 0 { self.cv.round(R::new(g.x, g.y, used.max(px(4.0)), g.h), 2.0, if free < all / 20 { bad() } else if free < all / 7 { more(Hue::Second) } else { more(Hue::Third) }); } return;
         }
         if let What::One(One::Path(p)) = &self.side.at.last().unwrap().1 { if let Some(f) = self.drives.iter().find(|d| same(&d.at, p)).map(|d| d.free) { self.cv.text_r(CAPTION, R::new(b.x + px(38.0), b.y, b.w - px(49.0), b.h), muted(), &fill!("{s} free", s = list::size(f))); } }
         // Windows' folders have a sign of their own, each in its colour. An empty one is a folder like any other.
-        let (icon, m, name) = match l { Line::Often(p, true, n) => { let kind = list::kind_of(&p.to_lowercase()); let low = p.to_lowercase(); let own = crate::pics::signed(list::end(&low)).then(|| (p.clone(), 0, 0, (k, k))); self.emblem(&low, own, kind, R::new(b.x + px(11.0), b.y + (b.h - k) / 2, k, k), if gone { faint() } else { super::super::draw::tone(kind) }, gone); self.cv.text(BODY, R::new(b.x + px(38.0), b.y, b.w - px(44.0), b.h), words, &n); return; } Line::Often(_, _, n) => ("", Hue::Folder, n), Line::One(o, n, _) => { let (i, m) = match &o {
+        let (icon, m, name) = match l { Line::Often(p, true, n) => { let kind = list::kind_of(&p.to_lowercase()); let low = p.to_lowercase(); let own = crate::pics::signed(list::end(&low)).then(|| (p.clone(), 0, 0, (k, k))); self.emblem(&low, own, kind, R::new(b.x + px(11.0), b.y + (b.h - k) / 2, k, k), if gone { faint() } else { super::super::draw::tone(kind) }, gone); self.cv.text(BODY, R::new(b.x + px(38.0), b.y, room, b.h), words, &n); return; } Line::Often(_, _, n) => ("", Hue::Folder, n), Line::One(o, n, _) => { let (i, m) = match &o {
             One::Known(s) => match s.as_str() { "Home" => (super::super::draw::HOME, Hue::Second), "Desktop" => (path::DESK, Hue::Third), "Downloads" => (path::UPDATE, Hue::Making), "Documents" => (path::NOTE, Hue::Code), "Pictures" => (path::PICTURE, Hue::Picture), "Music" => (path::SOUND, Hue::Sound), "Videos" => (path::FILM, Hue::Film), _ => ("", Hue::Folder) },
             One::Path(p) if p.trim_end_matches('\\').len() == 2 => (super::super::draw::DRIVE, Hue::Third), One::Tool(t) => match t { Tool::Search => (path::SEARCH, Hue::Program), Tool::Bin => (super::super::draw::BIN, Hue::Packed), Tool::Space => (super::super::draw::MAP, Hue::Film), Tool::Problems => (path::INFO, Hue::Second), Tool::Settings => (path::SETTINGS, Hue::Text) }, _ => ("", Hue::Folder) }; (i, m, n) } _ => return };
-        let i = icon; let (x, y) = (b.x + px(11.0), b.y + (b.h - k) / 2); if icon.is_empty() { self.folder(x, y, k, mark(m)); } else { self.cv.icon(icon, x, y, k, mark(m)); } self.cv.text(BODY, R::new(b.x + px(38.0), b.y, b.w - px(44.0), b.h), words, &name);
+        let i = icon; let (x, y) = (b.x + px(11.0), b.y + (b.h - k) / 2); if icon.is_empty() { self.folder(x, y, k, mark(m)); } else { self.cv.icon(icon, x, y, k, mark(m)); } self.cv.text(BODY, R::new(b.x + px(38.0), b.y, room, b.h), words, &name);
         // A newer Kaidō was found: a dot, until it is there.
         if i == path::SETTINGS && self.newer() { let d = px(8.0); self.cv.round(R::new(b.right() - px(18.0), b.y + (b.h - d) / 2, d, d), 4.0, road()); }
     }
@@ -226,7 +235,8 @@ impl App {
                 let drives: Vec<(R, String)> = self.side.at.iter().filter_map(|a| if let What::Drive(d) = &a.1 { Some((a.0, d.clone())) } else { None }).collect(); let top: Vec<(R, One)> = self.side.at.iter().filter_map(|a| if let What::One(o) = &a.1 { self.side.top.contains(o).then(|| (a.0, o.clone())) } else { None }).collect(); let foot: Vec<(R, One)> = self.side.at.iter().filter_map(|a| if let What::One(o) = &a.1 { self.side.foot.contains(o).then(|| (a.0, o.clone())) } else { None }).collect();
                 let near = |a: i32, b: i32| if y < a { a - y } else if y > b { y - b } else { 0 }; let span = |a: Option<&R>, b: Option<&R>| a.zip(b).map_or(i32::MAX, |(a, b)| near(a.y, b.bottom())); let head = self.side.at.iter().find(|a| a.1 == What::Group(Group::Places)).map(|a| a.0);
                 let (d, t, f) = (span(drives.first().map(|a| &a.0), drives.last().map(|a| &a.0)), span(head.as_ref().or(top.first().map(|a| &a.0)), top.last().map(|a| &a.0).or(head.as_ref())), span(foot.first().map(|a| &a.0), foot.last().map(|a| &a.0)));
-                if matches!(what, What::Drive(_)) && d <= t.min(f) { among(&drives, y).map(|(d, y)| (To::Drives(d), y)) } else if f < t { among(&foot, y).map(|(o, y)| (To::Foot(o), y)) } else { among(&top, y).map(|(o, y)| (To::Top(o), y)).or_else(|| head.map(|h| (To::Top(None), h.bottom()))) }
+                let of: Vec<(R, String)> = self.side.at.iter().filter_map(|a| if let What::Often(p) = &a.1 { Some((a.0, p.clone())) } else { None }).collect(); let much = self.side.at.iter().find(|a| a.1 == What::Group(Group::Often)).map(|a| a.0); let o = if matches!(what, What::One(One::Tool(_))) { i32::MAX } else { span(much.as_ref(), of.last().map(|a| &a.0).or(much.as_ref())) };
+                if o < t.min(f).min(d) { let pins: Vec<(R, String)> = of.into_iter().filter(|a| self.pinned(&a.1)).collect(); among(&pins, y).map(|(p, y)| (To::Often(p), y)).or_else(|| much.map(|h| (To::Often(None), h.bottom()))) } else if matches!(what, What::Drive(_)) && d <= t.min(f) { among(&drives, y).map(|(d, y)| (To::Drives(d), y)) } else if f < t { among(&foot, y).map(|(o, y)| (To::Foot(o), y)) } else { among(&top, y).map(|(o, y)| (To::Top(o), y)).or_else(|| head.map(|h| (To::Top(None), h.bottom()))) }
             } } }
         // The line stays in sight at the very end too.
         let (a, b) = (w.y + gap, w.bottom() - gap); if let Some(l) = &mut self.lift { l.to = to.map(|(t, y)| (t, y.clamp(a, b))); }
@@ -238,9 +248,15 @@ impl App {
         match (what, to) {
             (What::Group(g), To::Groups(b)) => { if b == Some(g) { return; } let Some(i) = self.side.groups.iter().position(|x| x.0 == g) else { return }; let x = self.side.groups.remove(i); let i = b.and_then(|b| self.side.groups.iter().position(|y| y.0 == b)).unwrap_or(self.side.groups.len()); self.side.groups.insert(i, x); }
             (What::Drive(d), To::Drives(b)) => { if b.as_ref() == Some(&d) { return; } let mut v: Vec<String> = self.drives_now().into_iter().map(|i| self.drives[i].at.clone()).filter(|x| *x != d).collect(); before(&mut v, d, b); /* One that isn't plugged in just now keeps its turn. */ for x in std::mem::take(&mut self.side.drives) { if !v.contains(&x) { v.push(x); } } self.side.drives = v; }
-            (w, To::Top(b) | To::Foot(b)) if matches!(w, What::Group(_)) => { let _ = b; }
+            (What::Group(_), _) => {}
+            // Under what is used often it is pinned where it was put. Out of the places it moves there.
+            (w, To::Often(b)) => {
+                let p = match &w { What::Often(p) | What::Drive(p) => p.clone(), What::One(o) => match self.path_of(o) { Some(p) => p, None => return }, _ => return }; if b.as_ref().is_some_and(|b| same(b, &p)) { return; } let file = self.side.often.iter().any(|x| same(&x.0, &p) && x.1);
+                if !self.pinned(&p) && !self.pin_fits() { return; } self.side.pins.retain(|x| !same(&x.0, &p)); let i = b.and_then(|b| self.side.pins.iter().position(|x| same(&x.0, &b))).unwrap_or(self.side.pins.len()); self.side.pins.insert(i, (p.clone(), file)); self.side.not.retain(|n| !same(n, &p));
+                if let What::One(o) = w { self.side.top.retain(|x| *x != o); self.side.foot.retain(|x| *x != o); if matches!(o, One::Known(_)) { self.side.away.push(o); } } if let Some(x) = self.side.groups.iter_mut().find(|x| x.0 == Group::Often) { x.1 = true; }
+            }
             (w, to) => {
-                let o = match w { What::One(o) => o, What::Often(p) | What::Drive(p) => { if self.side.often.iter().any(|x| x.0 == p && x.1) { return; } One::Path(p) } What::Group(_) => return }; let (top, b) = match to { To::Top(b) => (true, b), To::Foot(b) => (false, b), _ => return }; if b.as_ref() == Some(&o) { return; }
+                let o = match w { What::One(o) => o, What::Often(p) | What::Drive(p) => { if self.side.often.iter().any(|x| x.0 == p && x.1) { return; } One::Path(p) } What::Group(_) => return }; if let One::Path(p) = &o { let p = p.clone(); self.side.pins.retain(|x| !same(&x.0, &p)); } let (top, b) = match to { To::Top(b) => (true, b), To::Foot(b) => (false, b), _ => return }; if b.as_ref() == Some(&o) { return; }
                 self.side.top.retain(|x| *x != o); self.side.foot.retain(|x| *x != o); self.side.away.retain(|x| *x != o); let v = if top { &mut self.side.top } else { &mut self.side.foot }; before(v, o, b); if top { if let Some(x) = self.side.groups.iter_mut().find(|x| x.0 == Group::Places) { x.1 = true; } }
             }
         }
@@ -252,7 +268,7 @@ impl App {
         // Where it stands among those that can be seen, and before which one it goes.
         fn next<T: Clone + PartialEq>(v: &[T], x: &T, up: bool) -> Option<Option<T>> { let i = v.iter().position(|y| y == x)?; if up { (i > 0).then(|| Some(v[i - 1].clone())) } else { (i + 1 < v.len()).then(|| v.get(i + 2).cloned()) } }
         let seen = |v: &[One]| -> Vec<One> { v.iter().filter(|o| self.words_of(o).is_some()).cloned().collect() };
-        let to = match &what { What::Group(g) => { let v: Vec<Group> = self.side.groups.iter().map(|x| x.0).collect(); next(&v, g, up).map(To::Groups) } What::Drive(d) => { let v: Vec<String> = self.drives_now().into_iter().map(|i| self.drives[i].at.clone()).collect(); next(&v, d, up).map(To::Drives) } What::Often(_) => None, What::One(o) => if self.side.top.contains(o) { next(&seen(&self.side.top), o, up).map(To::Top) } else { next(&seen(&self.side.foot), o, up).map(To::Foot) } };
+        let to = match &what { What::Group(g) => { let v: Vec<Group> = self.side.groups.iter().map(|x| x.0).collect(); next(&v, g, up).map(To::Groups) } What::Drive(d) => { let v: Vec<String> = self.drives_now().into_iter().map(|i| self.drives[i].at.clone()).collect(); next(&v, d, up).map(To::Drives) } What::Often(p) => { let v: Vec<String> = self.side.pins.iter().map(|x| x.0.clone()).collect(); next(&v, p, up).map(To::Often) } What::One(o) => if self.side.top.contains(o) { next(&seen(&self.side.top), o, up).map(To::Top) } else { next(&seen(&self.side.foot), o, up).map(To::Foot) } };
         if let Some(to) = to { self.put(what, to); } true
     }
     /// The wheel over it, if there is more than fits.
@@ -265,6 +281,10 @@ impl App {
 
     /// A folded group opens when something is held over it for a moment.
     pub(super) fn spring(&mut self, on: Option<&Act>) { match on { Some(Act::Group(g)) if !self.side.open(*g) => match self.side.spring { Some((k, t, _)) if k == *g => if t.elapsed().as_millis() > 450 { self.side.spring = Some((*g, t, true)); }, _ => self.side.spring = Some((*g, Instant::now(), false)) }, _ => if self.side.spring.is_some_and(|s| !s.2) { self.side.spring = None; } } }
+    pub(super) fn side_holds(&self, x: i32, y: i32) -> bool { self.side.most > 0 && self.side.whole.has(x, y) }
+    pub(super) fn side_upper(&self) -> R { self.side.upper }
+    /// True if it could go on.
+    pub(super) fn side_roll(&mut self, by: i32) -> bool { let to = (self.side.roll + by).clamp(0, self.side.most); let new = to != self.side.roll; self.side.roll = to; new }
     pub fn unspring(&mut self) { self.side.spring = None; }
 
     // ---- its menu ----
@@ -273,12 +293,13 @@ impl App {
     pub(super) fn side_lines(&self, x: i32, y: i32, p: Option<&str>) -> Vec<menu::Line> {
         let on = self.side_on(x, y); let mut v = vec![]; let mut one = p.and_then(|p| self.one_of(p)); if let Some(What::One(o)) = &on { one = Some(o.clone()); }
         match one { Some(One::Tool(Tool::Settings)) => {} Some(o) => v.push(menu::line(tr("Take it off the left side"), Act::Stand(o), "", path::CLOSE)), None => if let Some(p) = p { v.push(menu::line(tr("Keep it on the left side"), Act::Keep(p.into()), "", path::PIN)); } }
+        let much = match &on { Some(What::Often(p)) => Some((p.as_str(), self.side.often.iter().any(|x| x.0 == *p && x.1))), _ => p.map(|p| (p, false)) }; if let Some((p, f)) = much.filter(|_| like::often() > 0) { v.push(menu::line(if self.pinned(p) { tr("Unpin from “Used often”") } else { tr("Pin under “Used often”") }, Act::Pin(p.into(), f), "", path::PIN)); }
         if let Some(What::Often(p)) = &on { v.push(menu::line(tr("Not among what is used often"), Act::Aside(p.clone()), "", path::CLOSE)); } v
     }
     /// Everything that can stand there, to be brought back with one click.
     fn side_list(&self) -> Vec<menu::Line> {
         let mut v: Vec<menu::Line> = self.stands(false).into_iter().map(|(s, o, on)| menu::line(s, Act::Stand(o), "", "").on(on)).collect(); for (i, (s, o, on)) in self.stands(true).into_iter().enumerate() { let l = menu::line(s, Act::Stand(o), "", "").on(on); v.push(if i == 0 { l.gap() } else { l }); }
-        let (o, d) = (like::get(K::Often) != 2, like::get(K::Drives) == 0); v.push(menu::line(group(Group::Often), Act::Like(K::Often, if o { 2 } else { 0 }), "", "").on(o).gap()); v.push(menu::line(group(Group::Drives), Act::Like(K::Drives, d as u8), "", "").on(d)); v.push(menu::line(tr("Settings"), Act::SideSettings, "", path::SETTINGS).gap()); v
+        let (o, d) = (like::often() > 0, like::get(K::Drives) == 0); v.push(menu::line(group(Group::Often), Act::Like(K::Often, if o { 7 } else { 0 }), "", "").on(o).gap()); v.push(menu::line(group(Group::Drives), Act::Like(K::Drives, d as u8), "", "").on(d)); v.push(menu::line(tr("Settings"), Act::SideSettings, "", path::SETTINGS).gap()); v
     }
     /// The menu of the left side, where it isn't about a folder. None: the mouse is somewhere else.
     pub(super) fn side_menu(&self, x: i32, y: i32) -> Option<Vec<menu::Line>> {

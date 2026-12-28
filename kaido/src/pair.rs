@@ -23,6 +23,7 @@ impl App {
         for (r, a) in &mut self.hits { *a = match std::mem::replace(a, Act::Nothing) { Act::Far(b) => *b, a if f.has(r.x + r.w / 2, r.y + r.h / 2) && !matches!(a, Act::Split | Act::Edge(_)) => Act::Far(Box::new(a)), a => a }; }
     }
     /// Does something with the other half, without going there.
+    #[cfg(test)] pub fn far_scroll(&self) -> i32 { self.pair.far.as_ref().map_or(0, |o| o.scroll) }
     pub(super) fn over_there<T>(&mut self, f: impl FnOnce(&mut App) -> T) -> Option<T> { self.pair.far.as_ref()?; self.swap(); let r = f(self); self.swap(); Some(r) }
     /// Draws the other half. Its buttons are noted as such, so nothing has to be turned round.
     pub fn behind(&mut self, f: impl FnOnce(&mut App)) { self.exchange(); self.pair.drawing = true; f(self); self.pair.drawing = false; self.exchange(); }

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds, then runs every test side by side, each in a folder of its own. Everything in there is made up.
 #   run-tests.sh [part of a name]
-cd "$(dirname "$0")"; T="$(cygpath -m "$USERPROFILE")/Desktop/To Delete/Kaido building 2026-12-25/tests/$(date +%H%M%S)"; mkdir -p "$T"
+cd "$(dirname "$0")"; T="$(cygpath -m "$USERPROFILE")/Desktop/To Delete/Kaido building 2026-12-27/tests/$(date +%H%M%S)"; mkdir -p "$T"
 X=$(timeout 300 cargo test --offline --no-run --message-format=json 2>"$T/build.txt" | grep -o '"executable":"[^"]*"' | tail -1 | cut -d'"' -f4); [ -z "$X" ] && { grep -A12 "^error" "$T/build.txt" | head -90; exit 1; }
 X=$(echo "$X" | sed 's/\\\\/\//g')
 for t in $("$X" --list 2>/dev/null | grep ": test$" | sed 's/: test$//' | grep "${1:-.}"); do n=${t##*::}; ( mkdir -p "$T/$n/home"; KAIDO_HOME="$(cygpath -w "$T/$n/home")" timeout 60 "$X" --exact "$t" --nocapture > "$T/$n.txt" 2>&1; echo $? > "$T/$n.code" ) & done; wait

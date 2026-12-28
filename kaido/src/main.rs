@@ -6,7 +6,7 @@ mod app; mod bin; mod cards; mod catch; mod clip; mod counts; mod courier; mod d
 #[cfg(test)] mod courier_test;
 #[cfg(test)] mod safe_test;
 #[cfg(test)] mod shots;
-#[cfg(test)] mod menu_test; #[cfg(test)] mod pair_test;
+#[cfg(test)] mod menu_test; #[cfg(test)] mod pair_test; #[cfg(test)] mod round_test;
 #[cfg(test)] mod words_list;
 use app::{App, Key, Mods, Page};
 use words::tr;
@@ -140,9 +140,14 @@ unsafe fn own_colour(h: HWND) -> Option<u32> { unsafe {
 } }
 /// A folder as it was given at the start. Of "V:\\" in quotation marks Windows leaves V:" behind, sometimes with a space or more after it.
 fn given(p: &str) -> String { let p = p.split('"').next().unwrap_or(""); if p.len() == 2 && p.ends_with(':') { format!("{p}\\") } else { p.into() } }
-fn over(h: isize, x: i32, y: i32, v: &[String], k: u32, may: u32) -> u32 { let r = with(|a| a.over(x, y, v, k, may)).unwrap_or(0); after(h as HWND, true); r }
-fn drop_here(h: isize, x: i32, y: i32, v: &[String], k: u32, may: u32) -> u32 { let r = with(|a| { let r = a.over(x, y, v, k, may); a.dropped(v, r); r }).unwrap_or(0); after(h as HWND, true); r }
-fn gone(h: isize) { with(|a| { a.aimed = None; a.unspring(); }); after(h as HWND, true); }
+fn over(h: isize, x: i32, y: i32, v: &[String], k: u32, may: u32) -> u32 { if !ROLLING.swap(true, std::sync::atomic::Ordering::Relaxed) { unsafe { SetTimer(h as HWND, ROLLS, 30, None); } } let r = with(|a| a.over(x, y, v, k, may)).unwrap_or(0); after(h as HWND, true); r }
+fn drop_here(h: isize, x: i32, y: i32, v: &[String], k: u32, may: u32) -> u32 { let r = with(|a| { let r = a.over(x, y, v, k, may); a.dropped(v, r); a.over_at = None; r }).unwrap_or(0); after(h as HWND, true); r }
+fn gone(h: isize) { with(|a| { a.aimed = None; a.over_at = None; a.unspring(); }); after(h as HWND, true); }
+/// While files are held, Windows' own loop swallows the wheel. This hears it, only on Kaidō's own thread and only for that long.
+unsafe extern "system" fn wheel_heard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT { unsafe {
+    if code >= 0 && w == PM_REMOVE as usize { let m = &*(l as *const MSG); if m.message == WM_MOUSEWHEEL { let n = (m.wParam >> 16) as u16 as i16 as i32; if with(|a| a.held_wheel(if n.abs() >= 120 { n / 40 } else { n.signum() }).then(|| SELF.load(std::sync::atomic::Ordering::Relaxed))) .flatten().is_some_and(|h| { after(h as HWND, true); true }) {} } }
+    CallNextHookEx(null_mut(), code, w, l)
+} }
 /// A menu may go as far as the screen it was opened on.
 fn roomy(h: HWND, a: &mut App) { a.desk = a.menu.as_ref().and_then(|m| cards::room(h, m.x, m.y)); }
 /// Its cards, as they were drawn just now, in windows of their own.
@@ -195,7 +200,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         catch::CAUGHT => { for (n, g) in catch::got() { let ok = match g { /* Kaidō was away too long: by now somebody sees that window and uses it. */ catch::Got::Folder(_, t) if t.elapsed() > veil::UNTAKEN => false, catch::Got::Folder(p, _) => { let ok = with(|a| { a.sent(&p); a.title = true; }).is_some(); if ok { catch::insist(h); } ok } catch::Got::Chosen(v) => with(|a| a.pointed(&v)).is_some() }; catch::did(n, ok); } after(h, true); return 1; }
         catch::SIGN => { if catch::clicked(h, l) { PostMessageW(h, WM_CLOSE, 0, 0); } else if IsWindowVisible(h) != 0 { with(|a| a.title = true); after(h, true); } return 0; }
         rise::STEP => { rise::step(h, w == 1, l as u32); return 0; }
-        WM_TIMER if w == ROLLS => { let (rolls, menu) = with(|a| (a.lasso_rolls() | a.lift_rolls(), a.menu_settles())).unwrap_or_default(); if rolls || menu == Some(true) { InvalidateRect(h, null(), 0); } if !rolls && menu.is_none() { ROLLING.store(false, std::sync::atomic::Ordering::Relaxed); KillTimer(h, ROLLS); } return 0; }
+        WM_TIMER if w == ROLLS => { let (rolls, menu) = with(|a| (a.lasso_rolls() | a.lift_rolls() | a.held_rolls(), a.menu_settles())).unwrap_or_default(); if rolls || menu == Some(true) { InvalidateRect(h, null(), 0); } if !rolls && menu.is_none() { ROLLING.store(false, std::sync::atomic::Ordering::Relaxed); KillTimer(h, ROLLS); } return 0; }
         WM_TIMER if w == catch::TO_FRONT => { catch::front(h); return 0; }
         // Its own button, Alt + F4, or the taskbar. (WM_CLOSE alone, from a newer Kaidō or its setup, really ends it.)
         WM_SYSCOMMAND if w & 0xfff0 == SC_CLOSE as usize && put_away(h) => return 0,
@@ -229,7 +234,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         WM_SETCURSOR if l & 0xffff == HTCLIENT as LPARAM => { let mut p = POINT { x: 0, y: 0 }; GetCursorPos(&mut p); ScreenToClient(h, &mut p); if with(|a| a.on_edge(p.x, p.y)) == Some(true) { SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE)); return 1; } }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => { SetCapture(h); with(|a| a.press(x, y, mods(), m == WM_LBUTTONDBLCLK)); after(h, true); return 0; }
         WM_LBUTTONUP => { with(|a| a.release()); ReleaseCapture(); after(h, true); return 0; }
-        WM_CAPTURECHANGED => { with(|a| { a.drag = None; a.grip = None; a.lasso = None; a.lift = None; a.pair.pulled = false; a.pulls = None; }); return 0; }
+        WM_CAPTURECHANGED => { with(|a| { a.drag = None; a.grip = None; a.lasso = None; a.lift = None; a.pair.pulled = false; a.pulls = None; a.heading = None; a.taken = None; }); return 0; }
         WM_HOTKEY if catch::KEYS.contains(&(w as i32)) => { SetForegroundWindow(h); return 0; }
         WM_HOTKEY => { with(|a| { let p = a.tab_path(a.tab).to_string(); a.work.save_as(p, 0); }); return 0; }
         WM_GETOBJECT => if let Some(r) = access::ask(h, w, l) { InvalidateRect(h, null(), 0); return r; },
@@ -247,7 +252,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         WM_RBUTTONDOWN => { with(|a| a.menu_soon()); return 0; }
         WM_RBUTTONUP => { with(|a| a.context(x, y)); after(h, true); return 0; }
         WM_XBUTTONDOWN => { with(|a| a.act(if w >> 16 & 1 != 0 { app::Act::Before } else { app::Act::After }, Mods::default())); after(h, true); return 1; }
-        WM_MOUSEMOVE => { let mut p = POINT { x: 0, y: 0 }; GetCursorPos(&mut p); /* A card hands its moves on, and says itself when the mouse leaves it. */ if !cards::is(WindowFromPoint(p)) { TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 }); } if with(|a| a.moved(x, y)).unwrap_or(false) { InvalidateRect(h, null(), 0); } if with(|a| a.lasso.is_some() || a.menu.is_some() || a.lifting()) == Some(true) && !ROLLING.swap(true, std::sync::atomic::Ordering::Relaxed) { SetTimer(h, ROLLS, 30, None); } if let Some(Some((v, link))) = with(|a| a.pull_out.take()) { ReleaseCapture(); drag::out(&v, link); with(|a| a.pulled()); after(h, true); } return 0; }
+        WM_MOUSEMOVE => { let mut p = POINT { x: 0, y: 0 }; GetCursorPos(&mut p); /* A card hands its moves on, and says itself when the mouse leaves it. */ if !cards::is(WindowFromPoint(p)) { TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 }); } if with(|a| a.moved(x, y)).unwrap_or(false) { InvalidateRect(h, null(), 0); } if with(|a| a.lasso.is_some() || a.menu.is_some() || a.lifting()) == Some(true) && !ROLLING.swap(true, std::sync::atomic::Ordering::Relaxed) { SetTimer(h, ROLLS, 30, None); } if let Some(Some((v, link))) = with(|a| a.pull_out.take()) { ReleaseCapture(); let ear = SetWindowsHookExW(WH_GETMESSAGE, Some(wheel_heard), null_mut(), windows_sys::Win32::System::Threading::GetCurrentThreadId()); drag::out(&v, link); if !ear.is_null() { UnhookWindowsHookEx(ear); } with(|a| a.pulled()); after(h, true); } return 0; }
         WM_MOUSELEAVE => { let (x, y) = still_on(h); if with(|a| a.moved(x, y)).unwrap_or(false) { InvalidateRect(h, null(), 0); } return 0; } // the mouse left
         WM_MOUSEWHEEL => { let n = (w >> 16) as u16 as i16 as i32; let zoom = w & 8 != 0; with(|a| { if a.question.is_none() && a.props.is_none() { if zoom { return a.zoom(n > 0); } a.wheel(if n.abs() >= 120 { n / 40 } else { n.signum() }); } }); after(h, true); return 0; }
         WM_KEYDOWN | WM_SYSKEYDOWN => {

@@ -28,5 +28,5 @@ impl App {
     }
     pub(super) fn edge_back(&mut self, n: u8) { if n == 0 { self.wide.side = SIDE; } else { self.wide.panel = None; } self.wide_kept(); }
     /// The mouse is on something that is moved from side to side, and its arrow says so.
-    pub fn on_edge(&self, x: i32, y: i32) -> bool { self.pair.pulled || self.pulls.is_some() || matches!(self.under(x, y), Some(Act::Split | Act::Edge(_))) }
+    pub fn on_edge(&self, x: i32, y: i32) -> bool { self.pair.pulled || self.pulls.is_some() || matches!(self.heading, Some(columns::Pull::Rim(..))) || self.heading.is_none() && match self.under(x, y) { Some(Act::Far(a)) => matches!(*a, Act::Rim(_)), a => matches!(a, Some(Act::Split | Act::Edge(_) | Act::Rim(_))) } }
 }

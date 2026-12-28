@@ -5,7 +5,7 @@ use super::*;
 /// How the list was drawn last: where it begins, how large one place is, how many stand side by side.
 #[derive(Clone, Copy, Default)]
 pub struct Cells { pub r: R, pub w: i32, pub h: i32, pub cols: i32, /** Between two of them, where nothing is. */ pub gap: i32, /** Below each other first, and it rolls sideways. */ pub down: bool }
-pub struct Lasso { from: (i32, i32), /** What was chosen before, for Ctrl and Shift. */ base: HashSet<u32>, turn: bool, /** The mouse went far enough: it can be seen. */ pub on: bool, last: Option<(i32, i32, i32, i32)> }
+pub struct Lasso { from: (i32, i32), /** What was chosen before, for Ctrl and Shift. */ base: HashSet<u32>, turn: bool, /** The mouse went far enough: it can be seen. */ pub on: bool, last: Option<(i32, i32, i32, i32)>, /** The row it began on, beside its name. */ row: Option<usize> }
 
 impl Cells {
     /// Rows from and to, columns from and to, of what a box touches. In the list's own measure. None: nothing.
@@ -20,7 +20,13 @@ impl App {
     /// How far the list is rolled, to the right and down.
     fn rolled_by(&self) -> (i32, i32) { let c = &self.cells; if c.down { (self.scroll * c.w, 0) } else { (0, self.scroll * c.h) } }
     /// The mouse was pressed where nothing is, or beside a name.
-    pub fn lasso_from(&mut self, x: i32, y: i32, m: Mods, base: HashSet<u32>) { let p = self.inside(x, y); self.lasso = Some(Lasso { from: p, base: if m.ctrl || m.shift { base } else { HashSet::new() }, turn: m.ctrl, on: false, last: None }); }
+    pub fn lasso_from(&mut self, x: i32, y: i32, m: Mods, base: HashSet<u32>) { let p = self.inside(x, y); self.lasso = Some(Lasso { from: p, base: if m.ctrl || m.shift { base } else { HashSet::new() }, turn: m.ctrl, on: false, last: None, row: None }); }
+    pub(super) fn lasso_at(&mut self, i: usize) { if let Some(l) = &mut self.lasso { l.row = Some(i); } }
+    /// Begun on a row and drawn over into the other half: whoever does that wants to take the file there, not to choose.
+    pub(super) fn box_leaves(&mut self, x: i32, y: i32) -> bool {
+        let Some(i) = self.lasso.as_ref().filter(|l| l.on).and_then(|l| l.row) else { return false }; let e = self.cv.px(20.0); if !self.both() || !self.is_there(x, y) || !self.pair.far.as_ref().is_some_and(|o| x > o.list_at.x + e && x < o.list_at.right() - e) { return false; }
+        self.lasso = None; let Some(id) = self.shown.get(i).copied() else { return true }; self.sel = HashSet::from([id]); self.at = i; self.anchor = i; let r = &self.rows[id as usize]; if !r.odd && self.naming.is_none() { self.pull_out = Some((vec![join(&self.path, &r.name)], r.link)); self.own = true; } true
+    }
     /// Whether that place of a row belongs to its file: the picture or the name.
     pub fn solid(&self, i: usize, x: i32, y: i32) -> bool { self.names.iter().any(|n| n.0 == i && n.1.has(x, y)) }
     /// It goes on to where the mouse is. True if something looks different.

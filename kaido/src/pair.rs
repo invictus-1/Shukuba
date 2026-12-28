@@ -7,7 +7,7 @@ pub struct Half { /** Where it stands in the window, its tabs included. */ frame
 pub struct Pair { pub far: Option<Box<Half>>, pub on: bool, pub fits: bool, pub second: bool, pub share: f32, /** The other one is being drawn. */ pub drawing: bool, pub frame: R, /** The line between them is being moved. */ pub pulled: bool, all: R }
 impl Default for Pair { fn default() -> Pair { Pair { far: None, on: false, fits: false, second: false, share: 0.5, drawing: false, frame: R::default(), pulled: false, all: R::default() } } }
 
-impl Half { #[cfg(test)] pub fn is_calm(&self) -> bool { self.waits.is_none() } pub fn chosen_at(&self, i: usize) -> bool { self.shown.get(i).is_some_and(|r| self.sel.contains(r)) } pub fn waits_for(&self, t: u64) -> bool { self.ticket == t } }
+impl Half { #[cfg(test)] pub fn is_calm(&self) -> bool { self.waits.is_none() } #[cfg(test)] pub fn has(&self, n: &str) -> bool { self.rows.iter().any(|r| r.name == n) } pub fn chosen_at(&self, i: usize) -> bool { self.shown.get(i).is_some_and(|r| self.sel.contains(r)) } pub fn waits_for(&self, t: u64) -> bool { self.ticket == t } }
 impl App {
     /// Both can be seen.
     pub fn both(&self) -> bool { self.pair.on && self.pair.fits && self.pair.far.is_some() && self.page == Page::Folder }

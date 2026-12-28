@@ -37,7 +37,7 @@ impl App {
         if let Some(k) = own { let old = self.pics.get(&k).map(|p| p.map(|p| if dim { logos::pale(&others::Pic { w: p.w, h: p.h, px: p.px.clone() }).px } else { p.px.clone() }).map(|v| (p.map_or((0, 0), |p| (p.w, p.h)), v))); self.wished.push(k); match old { Some(Some(((w, h), v))) => self.cv.picture(q.x + (q.w - w) / 2, q.y + (q.h - h) / 2, w, h, &v), Some(None) => self.mark(sort, q.x, q.y, q.w, c), None => {} } return; }
         match self.logos.get(list::end(low), q.w) { Is::Here(p) => if dim { let p = logos::pale(p); self.cv.picture(q.x, q.y, p.w, p.h, &p.px); } else { self.cv.picture(q.x + (q.w - p.w) / 2, q.y + (q.h - p.h) / 2, p.w, p.h, &p.px); }, Is::None => self.mark(sort, q.x, q.y, q.w, c), Is::Soon => {} }
     }
-    pub fn draw(&mut self, w: i32, h: i32) { self.wished.clear(); self.counting.clear(); self.paint(w, h); let v = std::mem::take(&mut self.wished); self.pics.wish(v); let v = std::mem::take(&mut self.counting); self.counts.wish(v); }
+    pub fn draw(&mut self, w: i32, h: i32) { self.wished.clear(); self.counting.clear(); self.paint(w, h); let v = std::mem::take(&mut self.wished); self.pics.wish(v); let v = std::mem::take(&mut self.counting); self.counts.wish(v); self.heeding(); }
     fn paint(&mut self, w: i32, h: i32) {
         self.hints_now(); self.stays(); let beside = self.side_wide(w); self.halves_fit(w - beside - self.cv.px(36.0)); self.cv.resize(w, h); self.hits.clear(); self.names.clear(); let told = cfg!(test) || crate::access::listening(); self.cv.told = told.then(Vec::new); self.now = list::from_unix(bin::now());
         let sc = self.cv.scale; let px = move |v: f32| (v * sc).round() as i32; let (p8, p12, p16) = (px(8.0), px(12.0), px(16.0));

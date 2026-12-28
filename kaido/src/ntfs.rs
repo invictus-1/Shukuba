@@ -32,7 +32,8 @@ pub fn record(rec: u32, b: &mut [u8]) -> Result<Option<Found>, ()> {
         let named = a[9] != 0;
         if a[8] != 0 {
             // Outside the record. Only the first piece of a stream says how large the whole is.
-            if n8(a, 0x10).ok_or(())? != 0 { continue; } let runs = n2(a, 0x20).ok_or(())? as usize; let took = if runs >= 0x48 { n8(a, 0x40) } else { n8(a, 0x28) }.ok_or(())?;
+            if n8(a, 0x10).ok_or(())? != 0 { continue; } // How much a pressed one or one with holes really takes stands behind the usual head. In all others a stream's name begins at that very place, so only its marks may decide.
+            let took = if n2(a, 0x0C).ok_or(())? & 0x80FF != 0 { n8(a, 0x40) } else { n8(a, 0x28) }.ok_or(())?;
             if kind == 0x80 { f.disk += took; if !named { f.size = n8(a, 0x30).ok_or(())?; } } else { f.lists += took; }
         } else {
             let (n, from) = (n4(a, 0x10).ok_or(())? as usize, n2(a, 0x14).ok_or(())? as usize); let c = a.get(from..from + n).ok_or(())?;
@@ -91,7 +92,7 @@ pub mod tests {
         b[0x30] = 7; for i in 1..3 { let e = i * 512 - 2; let (x, y) = (b[e], b[e + 1]); b[0x30 + i * 2] = x; b[0x31 + i * 2] = y; b[e] = 7; b[e + 1] = 0; } b
     }
     pub fn inside(kind: u32, named: bool, c: &[u8]) -> Vec<u8> { let len = (0x18 + c.len()).next_multiple_of(8); let mut a = vec![0u8; len]; a[..4].copy_from_slice(&kind.to_le_bytes()); a[4..8].copy_from_slice(&(len as u32).to_le_bytes()); a[9] = named as u8; a[0x10..0x14].copy_from_slice(&(c.len() as u32).to_le_bytes()); a[0x14] = 0x18; a[0x18..0x18 + c.len()].copy_from_slice(c); a }
-    pub fn outside(kind: u32, named: bool, first: u64, took: u64, real: u64, sparse: Option<u64>) -> Vec<u8> { let h = if sparse.is_some() { 0x48 } else { 0x40 }; let mut a = vec![0u8; h + 8]; a[..4].copy_from_slice(&kind.to_le_bytes()); let n = a.len() as u32; a[4..8].copy_from_slice(&n.to_le_bytes()); a[8] = 1; a[9] = named as u8; a[0x10..0x18].copy_from_slice(&first.to_le_bytes()); a[0x20] = h as u8; a[0x28..0x30].copy_from_slice(&took.to_le_bytes()); a[0x30..0x38].copy_from_slice(&real.to_le_bytes()); if let Some(s) = sparse { a[0x40..0x48].copy_from_slice(&s.to_le_bytes()); } a }
+    pub fn outside(kind: u32, named: bool, first: u64, took: u64, real: u64, sparse: Option<u64>) -> Vec<u8> { let h = if sparse.is_some() { 0x48 } else { 0x40 }; let w: Vec<u8> = if named { "second one".encode_utf16().flat_map(|c| c.to_le_bytes()).collect() } else { vec![] }; let runs = (h + w.len()).next_multiple_of(8); let mut a = vec![0u8; runs + 8]; a[h..h + w.len()].copy_from_slice(&w); a[0x0A] = h as u8; if sparse.is_some() { a[0x0D] = 0x80; } a[..4].copy_from_slice(&kind.to_le_bytes()); let n = a.len() as u32; a[4..8].copy_from_slice(&n.to_le_bytes()); a[8] = 1; a[9] = (w.len() / 2) as u8; a[0x10..0x18].copy_from_slice(&first.to_le_bytes()); a[0x20] = runs as u8; a[0x28..0x30].copy_from_slice(&took.to_le_bytes()); a[0x30..0x38].copy_from_slice(&real.to_le_bytes()); if let Some(s) = sparse { a[0x40..0x48].copy_from_slice(&s.to_le_bytes()); } a }
     pub fn name(up: u64, sort: u8, n: &str) -> Vec<u8> { let w: Vec<u8> = n.encode_utf16().flat_map(|c| c.to_le_bytes()).collect(); let mut c = vec![0u8; 0x42]; c[..8].copy_from_slice(&(up | 3 << 48).to_le_bytes()); c[0x40] = (w.len() / 2) as u8; c[0x41] = sort; c.extend(w); inside(0x30, false, &c) }
     #[test]
     fn records_are_read_right() {
@@ -100,6 +101,8 @@ pub mod tests {
         let f = r(made(1, 0, &[name(40, 2, "HARBOU~1.PNG"), name(40, 1, "Harbour 写真.png"), name(41, 0, "again.png"), outside(0x80, false, 0, 8192, 5000, None), outside(0x80, true, 0, 4096, 10, None)])).unwrap().unwrap(); assert_eq!(f, Found { rec: 77, up: 40, size: 5000, disk: 12288, names: 2, name: "Harbour 写真.png".into(), ..Default::default() });
         // Sparse: what it takes up, not what it claims. A later piece says nothing about the size.
         let f = r(made(1, 0, &[name(5, 1, "disk.vhdx"), outside(0x80, false, 0, 1 << 40, 1 << 40, Some(65536)), outside(0x80, false, 900, 7, 7, None)])).unwrap().unwrap(); assert_eq!((f.size, f.disk), (1 << 40, 65536));
+        // Windows' own pressing ("CompactOS"): the file itself is one hole, its content lies in a named stream. On a drive with programs that is every second file.
+        let f = r(made(1, 0, &[name(5, 1, "tool.exe"), outside(0x80, false, 0, 1 << 20, 1_000_000, Some(0)), outside(0x80, true, 0, 409_600, 408_000, None)])).unwrap().unwrap(); assert_eq!((f.size, f.disk), (1_000_000, 409_600));
         // Small ones lie in the table itself. A folder, a link, and a part of something else.
         let f = r(made(1, 0, &[name(5, 3, "a.txt"), inside(0x80, false, b"words")])).unwrap().unwrap(); assert_eq!((f.size, f.disk, f.up), (5, 0, 5)); let f = r(made(3, 0, &[name(5, 1, "Maps"), outside(0xA0, true, 0, 4096, 4096, None)])).unwrap().unwrap(); assert!(f.dir && f.lists == 4096 && f.disk == 0);
         let f = r(made(3, 0, &[name(5, 1, "way"), inside(0xC0, false, &0xA000_0003u32.to_le_bytes())])).unwrap().unwrap(); assert!(f.link); let f = r(made(1, 60 | 2 << 48, &[outside(0x80, false, 0, 4096, 4000, None)])).unwrap().unwrap(); assert!(f.part && f.rec == 60 && f.size == 4000); assert!(r(made(1, 0, &[inside(0x20, false, &[0; 32]), name(5, 1, "x")])).unwrap().unwrap().more);

@@ -63,11 +63,15 @@ pub fn run(tops: &[String], keep: bool, l: &Live) {
 pub fn count_direct(letter: char, wake: Wake) -> Arc<Live> { let l = Arc::new(Live::default()); l.direct.store(true, Relaxed); let m = l.clone(); thread::spawn(move || { direct(letter, &m); wake(); }); l }
 pub fn direct(letter: char, l: &Live) {
     let mut t = None; let mut b = Gather::default();
-    let r = helper::read(letter, |f| { t.get_or_insert_with(Instant::now); if !l.stop.load(Relaxed) { b.take(f, l); } });
+    let most = holds(letter); let mut wrong = false; let r = helper::read(letter, |f| { t.get_or_insert_with(Instant::now); if f.disk > most { wrong = true; } if !l.stop.load(Relaxed) { b.take(f, l); } });
+    // More than fits on the drive can't be true. Then the folders are counted instead.
+    let r = r.and_then(|s| if wrong || l.disk.load(Relaxed) > most { Err(Not::Code(windows_sys::Win32::Foundation::ERROR_INVALID_DATA)) } else { Ok(s) });
     match r { Err(e) => { l.refused.store(match e { Not::No => 1, Not::Code(c) => (c as u64).max(2) }, Relaxed); }
         Ok(s) => { l.shut.store(s.damaged, Relaxed); if !l.stop.load(Relaxed) { *l.tree.lock().unwrap() = Some(b.end(l)); } } }
     l.took.store(t.map_or(0, |t| t.elapsed().as_millis() as u64), Relaxed); l.done.store(true, Release);
 }
+/// How much fits on a drive.
+fn holds(letter: char) -> u64 { let mut all = 0; if unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(safe::wide(&format!("{letter}:\\")).as_ptr(), std::ptr::null_mut(), &mut all, std::ptr::null_mut()) } == 0 || all == 0 { u64::MAX } else { all } }
 /// Puts together what comes from the drive's table: things in no order, some of them in several parts.
 #[derive(Default)]
 pub struct Gather { raw: Raw, /** Record number to folder. */ place: Vec<u32>, parts: HashMap<u32, Found> }

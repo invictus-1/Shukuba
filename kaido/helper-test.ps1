@@ -18,18 +18,24 @@ function Start-It($folder) { $script:p = Start-Process C:\mine\kaido.exe -Argume
 function Wait-For($s, $f) { for ($i = 0; $i -lt 100; $i++) { if (& $f) { return $true }; Start-Sleep -Milliseconds 100 }; $false }
 
 
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+# A button by what a screen reader hears, wherever it is drawn.
+function Named($s) { foreach ($i in 1..20) { $e = [Windows.Automation.AutomationElement]::FromHandle($h).FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ? { $_.Current.Name -like $s } | Select-Object -First 1; if ($e) { return $e }; Start-Sleep -Milliseconds 100 }; Say $false "no button $s" }
+function Press($s) { $e = Named $s; if ($e) { $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep -Milliseconds 700 } }
+# What the page says about each thing in the list, and never more than the drive holds.
+function Rows { [Windows.Automation.AutomationElement]::FromHandle($h).FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Where-Object { $_ -match 'Ships|large\.bin|Streams|pressed|MFT' } }
+function Sane($s) { $v = @(Rows); $v | ForEach-Object { "     $_" }; Say ($v.Count -ge 4 -and -not ($v -match ' [TPE]B')) "${s}: every size can be true" }
 function Helpers { @(Get-CimInstance Win32_Process -Filter "Name='kaido.exe'" | Where-Object { $_.CommandLine -match '--read-drives' }).Count }
 md C:\t -Force | Out-Null; "create vdisk file=C:\t\d.vhdx maximum=3000 type=expandable`nselect vdisk file=C:\t\d.vhdx`nattach vdisk`ncreate partition primary`nformat fs=ntfs quick label=Harbour`nassign letter=V" | Set-Content C:\t\d.txt; diskpart /s C:\t\d.txt | Out-Null
-foreach ($k in 1..30) { md "V:\Ships\set $k" -Force | Out-Null; foreach ($i in 1..100) { [IO.File]::WriteAllBytes("V:\Ships\set $k\item $i.png", [byte[]]::new(9000)) } }; [IO.File]::WriteAllBytes("V:\large.bin", [byte[]]::new(50MB)); Start-Sleep 4
-Start-It 'V:\'; Click 90 578; Start-Sleep -Milliseconds 1200; Shot 'a walked'; Say ((Helpers) -eq 0) 'no helper without a click'
-$r = New-Object W+R; [W]::GetWindowRect($h, [ref]$r) | Out-Null; $f = [W]::GetDpiForWindow($h) / 96; $w = ($r.r - $r.l) / $f - 16; $hh = ($r.b - $r.t) / $f - 39
-Click ($w - 70) ($hh - 30); Start-Sleep -Milliseconds 3500; Shot 'b direct'; Say ((Helpers) -eq 1) 'one helper after "Count faster"'
+foreach ($k in 1..30) { md "V:\Ships\set $k" -Force | Out-Null; foreach ($i in 1..100) { [IO.File]::WriteAllBytes("V:\Ships\set $k\item $i.png", [byte[]]::new(9000)) } }; [IO.File]::WriteAllBytes("V:\large.bin", [byte[]]::new(50MB)); md V:\Streams | Out-Null; foreach ($i in 1..40) { [IO.File]::WriteAllText("V:\Streams\note $i.txt", 'boats'); Set-Content -LiteralPath "V:\Streams\note $i.txt" -Stream "second stream $i" -Value ('nets ' * 4000) }; [IO.File]::WriteAllText('V:\pressed.exe', ('boats and nets ' * 600000)); compact /c /exe:lzx V:\pressed.exe | Out-Null; Start-Sleep 4
+Start-It 'V:\'; Press 'Space'; Start-Sleep -Milliseconds 1200; Shot 'a walked'; Sane 'walked'; Say ((Helpers) -eq 0) 'no helper without a click'
+Press 'Count faster'; Start-Sleep -Milliseconds 3500; Shot 'b direct'; Sane 'read directly'; Say (-not (Get-Content "$env:LOCALAPPDATA\Kaido\Problems\problems.txt" -EA 0)) 'and nothing went wrong'; Say ((Helpers) -eq 1) 'one helper after "Count faster"'
 $z = @(Get-CimInstance Win32_Process -Filter "Name='kaido.exe'"); "     programs: $($z.Count), helper uses $([int](($z | Where-Object { $_.CommandLine -match '--read' }).WorkingSetSize / 1MB)) MB"
 Key 0x74; Start-Sleep -Milliseconds 1500; Shot 'c again'; Say ((Helpers) -eq 1) 'counted again with the same helper'
 Key 0x1b; Start-Sleep -Milliseconds 300; [W]::PostMessageW($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Say ($p.WaitForExit(6000)) 'it closes'; Start-Sleep -Milliseconds 800; Say ((Helpers) -eq 0) 'the helper ended with it'
-Start-It 'V:\'; Click 90 578; Start-Sleep -Milliseconds 900; Click ($w - 70) ($hh - 30); Start-Sleep -Milliseconds 2500; $n = Helpers; Stop-Process -Id $p.Id -Force; Start-Sleep -Milliseconds 1200; Say ($n -eq 1 -and (Helpers) -eq 0) 'Kaidō ended by force: the helper ends too'
 # A drive whose table can't be read: the folders instead.
-Start-It 'C:\'; Click 90 578; Start-Sleep -Milliseconds 500; Click ($w - 70) ($hh - 30); Start-Sleep 7; Shot 'd refused'; Say (-not $p.HasExited) 'a drive that can not be read directly'
+Start-It 'C:\'; Press 'Space'; Start-Sleep -Milliseconds 500; Press 'Count faster'; Start-Sleep 7; Shot 'd refused'; Say (-not $p.HasExited) 'a drive that can not be read directly'; [W]::PostMessageW($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; $p.WaitForExit(6000) | Out-Null
+Start-It 'V:\'; Press 'Space'; Start-Sleep -Milliseconds 900; Press 'Count faster'; Start-Sleep -Milliseconds 2500; $n = Helpers; Stop-Process -Id $p.Id -Force; Start-Sleep -Milliseconds 1200; Say ($n -eq 1 -and (Helpers) -eq 0) 'Kaidō ended by force: the helper ends too'
 # The helper alone, or with nonsense: it ends at once and does nothing.
 foreach ($a in '--read-drives', '--read-drives Kaido-1 1', "--read-drives Kaido-0123456789abcdef0123456789abcdef $PID") { $q = Start-Process C:\mine\kaido.exe -ArgumentList $a -PassThru; Say ($q.WaitForExit(3000)) "ends at once: $a" }
 Get-Content -Encoding UTF8 "$env:LOCALAPPDATA\Kaido\Problems\problems.txt" -EA 0 | Select-Object -Last 2; "$($script:bad) bad"

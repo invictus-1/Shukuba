@@ -118,11 +118,11 @@ pub fn remove(p: &Place, everything: bool) -> Result<(), Stop> {
     if !p.plain() { return Err(Stop::Link); } let ran = end(p)?;
     // Ended by force before, Noren's taskbar may have left Windows' own hidden. Nobody could bring it back once the program is gone.
     if !cfg!(test) { crate::bar::rescue(); }
-    aside(p).map_err(|e| { if ran { begin(p); } Stop::Held(e.raw_os_error().unwrap_or(0)) })?; if !cfg!(test) { if door::leads_to(&p.exe()) { let _ = door::list(&p.exe(), false); crate::early::set(&p.exe(), &p.home, false, crate::early::Ask::Never); } unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(LISTED).as_ptr()); } }
+    aside(p).map_err(|e| { if ran { begin(p); } Stop::Held(e.raw_os_error().unwrap_or(0)) })?; if !cfg!(test) { if door::leads_to(&p.exe()) { let _ = door::list(&p.exe(), false); } /* The task goes by itself, also if somebody took the entry away before. */ crate::early::forget(&p.exe(), &p.home); unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(LISTED).as_ptr()); } }
     unlink(p, &p.menu); let _ = gone(&p.fresh()); let _ = gone(&p.program.join(BACK)); let _ = fs::remove_dir(&p.program);
     // Kaidō's lists stay. Only a file of ours that was half written goes from there.
     if let Ok(v) = fs::read_dir(p.other.join("Names")) { for f in v.flatten() { if f.path().extension().is_some_and(|e| e == "noren") && f.file_type().is_ok_and(|t| t.is_file()) { let _ = gone(&f.path()); } } }
-    for d in ["Names"].iter().chain(everything.then_some(&"Problems")) { clear(&p.home.join(d)); } for f in ["apps.bin", "apps.new", "ended.txt", "gave up.txt", "speed.txt", "early no.txt", "bar hidden.txt"] { let _ = gone(&p.home.join(f)); }
+    for d in ["Names"].iter().chain(if everything { &["Problems", "Pinned"][..] } else { &[] }) { clear(&p.home.join(d)); } for f in ["apps.bin", "apps.new", "ended.txt", "gave up.txt", "speed.txt", "early no.txt", "bar hidden.txt", "Licences.txt"] { let _ = gone(&p.home.join(f)); }
     if everything { for f in ["set.txt", "set.new", "asked.txt", "asked.new", "pins.txt", "pins.new", "pins.old", "behind.bin", "behind.new", "bar on.txt", "bar pinned.txt", "bar pinned.new", "bar pins.txt", "bar signs.txt", "bar signs.new", "bar trouble.txt"] { let _ = gone(&p.home.join(f)); } } let _ = fs::remove_dir(&p.home); Ok(())
 }
 /// One of our own folders with only files in it. Never through a link.

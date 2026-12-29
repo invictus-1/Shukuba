@@ -69,12 +69,12 @@ fn look(rx: mpsc::Receiver<()>, keeper: isize) { unsafe {
         for bar in all { if !settled(bar) { continue; }
             let mut b: RECT = std::mem::zeroed(); if GetWindowRect(bar, &mut b) == 0 { continue; } let of = |r: RECT| sane((r.left, r.top, r.right, r.bottom), (b.left, b.top, b.right, b.bottom));
             let ask = |e: &IUIAutomationElement| e.CurrentBoundingRectangle().ok().and_then(|r| of(RECT { left: r.left, top: r.top, right: r.right, bottom: r.bottom }));
-            let mut s = known.get(&(bar as isize)).and_then(&ask);
+            let mut plain = false; let mut s = known.get(&(bar as isize)).and_then(&ask);
             if s.is_none() { known.remove(&(bar as isize)); if let Ok(e) = u.ElementFromHandle(windows::Win32::Foundation::HWND(bar)).and_then(|e| e.FindFirst(TreeScope_Descendants, &name)) { s = ask(&e); signs.remove(&(bar as isize)); if let Ok(p) = e.FindFirst(TreeScope_Descendants, &image) { signs.insert(bar as isize, p); } known.insert(bar as isize, e); } }
             // Older Windows: the button is a window of its own.
-            if s.is_none() { let w = FindWindowExW(bar, null_mut(), wide("Start").as_ptr(), null()); let mut r = std::mem::zeroed(); if !w.is_null() && GetWindowRect(w, &mut r) != 0 { s = of(r); } }
+            if s.is_none() { let w = FindWindowExW(bar, null_mut(), wide("Start").as_ptr(), null()); let mut r = std::mem::zeroed(); if !w.is_null() && GetWindowRect(w, &mut r) != 0 { s = of(r); plain = s.is_some(); } }
             // A hidden taskbar may not say. Then it is where it was.
-            if let Some((x, y, w, h)) = s { let sign = signs.get(&(bar as isize)).and_then(|p| p.CurrentBoundingRectangle().ok()).map(|r| (r.left - b.left - x, r.right - r.left)); v.push(Spot { bar, x, y, w, h, mid: middle(w, h, sign) }); } else if let Some(o) = old.iter().find(|o| o.bar == bar) { v.push(*o); }
+            if let Some((x, y, w, h)) = s { let sign = signs.get(&(bar as isize)).and_then(|p| p.CurrentBoundingRectangle().ok()).map(|r| (r.left - b.left - x, r.right - r.left)); v.push(Spot { bar, x, y, w, h, mid: if plain { w / 2 } else { middle(w, h, sign) } }); } else if let Some(o) = old.iter().find(|o| o.bar == bar) { v.push(*o); }
         }
         if v != old { for s in &v { log("button", &[now(), s.x as i64, s.w as i64, s.mid as i64]); } *SPOTS.lock().unwrap_or_else(|e| e.into_inner()) = v; PostMessageW(keeper as HWND, FOUND, 0, 0); }
     }

@@ -216,8 +216,13 @@ pub fn first_pins(home: &Path, apps: &[App]) -> Vec<Pin> {
             let Some(to) = (1..100).map(|i| d.join(if i == 1 { format!("{n}.{e}") } else { format!("{n} {i}.{e}") })).find(|t| std::fs::read(t).map_or(true, |o| o == b)) else { continue }; if std::fs::write(&to, &b).is_err() { continue; } to.to_string_lossy().into_owned() } };
         if v.iter().all(|x| x.key != key) { v.push(Pin { key, name: a.name, group: String::new() }); }
     }
-    if v.is_empty() { for n in ["Seikatsu", "Kaidō", "Zakki", "Shorui", "Tasogare", "Ongaku", "Dōga", "Hizou", "Hikyaku", "Saihai", "Calculator", "Notepad", "Paint", "Settings"] { if let Some(a) = apps.iter().find(|a| a.plain == plain(n)) { v.push(Pin { key: a.key.clone(), name: a.name.clone(), group: String::new() }); } } }
+    if v.is_empty() { for n in ["Seikatsu", "Kaidō", "Zakki", "Shorui", "Tasogare", "Ongaku", "Dōga", "Hizou", "Hikyaku", "Saihai", "Calculator", "Notepad", "Paint", "Settings"] { if let Some(a) = apps.iter().find(|a| a.plain == plain(n)).or_else(|| apps.iter().find(|a| is_windows(n, a))) { v.push(Pin { key: a.key.clone(), name: a.name.clone(), group: String::new() }); } } }
     v
+}
+/// Windows' own programs have another name in every language: by what they are.
+fn is_windows(n: &str, a: &App) -> bool {
+    let (store, file) = match n { "Calculator" => ("microsoft.windowscalculator_", ""), "Notepad" => ("microsoft.windowsnotepad_", r"\notepad.exe"), "Paint" => ("microsoft.paint_", r"\mspaint.exe"), "Settings" => ("windows.immersivecontrolpanel_", ""), _ => return false };
+    match &a.how { How::Store(i) => i.to_lowercase().starts_with(store), How::Direct { exe, args, .. } => !file.is_empty() && args.is_empty() && exe.to_lowercase().ends_with(file), How::Shell(_) => false }
 }
 /// The value's name is a shortcut, its text the place in the order.
 fn start11() -> Vec<String> { unsafe {
@@ -249,6 +254,11 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt; let h = crate::home(); std::fs::create_dir_all(&h).unwrap(); let f = h.join("pins.txt"); let _ = std::fs::remove_file(&f); assert!(pins(&h).is_none()); let one = |n: &str| vec![Pin { key: format!("k{n}"), name: n.into(), group: String::new() }]; assert!(keep_pins(&h, &one("a"))); assert_eq!(pins(&h).unwrap().len(), 1);
         let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap(); assert_eq!(pins(&h).map(|v| v.len()), Some(0), "not the first start"); assert!(!keep_pins(&h, &one("b"))); drop(held);
         assert!(keep_pins(&h, &one("b"))); assert_eq!(pins(&h).unwrap()[0].name, "b"); assert!(std::fs::read_to_string(h.join("pins.old")).unwrap().contains("ka"));
+    }
+    #[test]
+    fn windows_programs_in_any_language() {
+        let made = |name: &str, how: How| App { how, ..app(name) }; let v = [made("Rechner", How::Store("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into())), made("Einstellungen", How::Store(r"windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel".into())), made("Editor", How::Direct { exe: r"C:\WINDOWS\system32\notepad.exe".into(), args: String::new(), dir: String::new(), show: 1, link: "x".into() }), made("Editor mit Datei", How::Direct { exe: r"C:\WINDOWS\system32\notepad.exe".into(), args: "a.txt".into(), dir: String::new(), show: 1, link: "x".into() })];
+        for (n, i) in [("Calculator", 0), ("Settings", 1), ("Notepad", 2)] { assert_eq!(v.iter().position(|a| is_windows(n, a)), Some(i), "{n}"); } assert!(!v.iter().any(|a| is_windows("Paint", a) || is_windows("Kaid\u{14d}", a)));
     }
     #[test]
     fn a_server_is_never_asked() { assert!(away(r"\\nobody\share\a.exe") && !away(r"C:\nothing here.exe") && !away("") && !away("Some.App_x!App")); assert!(!near(r"\\nobody\share\a.exe") && near(r"C:\Windows\explorer.exe") && near("") && near("a")); }

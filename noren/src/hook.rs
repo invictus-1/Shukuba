@@ -20,7 +20,7 @@ static ASKED: AtomicU32 = AtomicU32::new(0); pub static HEARD: AtomicU32 = Atomi
 /// When the key was let go, for measuring.
 pub static AT: AtomicI64 = AtomicI64::new(0);
 static ALONE: AtomicBool = AtomicBool::new(false); static THEIRS: AtomicBool = AtomicBool::new(false); static HOT: AtomicBool = AtomicBool::new(false);
-static LISTENER: AtomicU32 = AtomicU32::new(0); static OUT: OnceLock<mpsc::SyncSender<u16>> = OnceLock::new();
+static LISTENER: AtomicU32 = AtomicU32::new(0); static OUT: OnceLock<mpsc::SyncSender<(u16, u32)>> = OnceLock::new();
 
 fn key(vk: u16, up: bool) -> INPUT { INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: if up { KEYEVENTF_KEYUP } else { 0 } | if vk == VK_LWIN || vk == VK_RWIN { KEYEVENTF_EXTENDEDKEY } else { 0 }, time: 0, dwExtraInfo: OURS } } } }
 /// A game or a film over the whole screen: the key is none of our business there. A maximised window isn't that, even if the taskbar hides.
@@ -48,7 +48,7 @@ unsafe extern "system" fn listen(n: i32, w: WPARAM, l: LPARAM) -> LRESULT { unsa
                 ALONE.store(!held, SeqCst); THEIRS.store(whole_screen(), SeqCst);
                 PostMessageW(WINDOW.load(SeqCst) as HWND, PING, ASKED.fetch_add(1, SeqCst).wrapping_add(1) as usize, 0);
             } else if down { ALONE.store(false, SeqCst); } // also Kaidō's 0x97, with which it brings itself to the front: never use that one here
-            else if win && ALONE.swap(false, SeqCst) && !THEIRS.load(SeqCst) && answers() && OUT.get().is_some_and(|o| o.try_send(k.vkCode as u16).is_ok()) { AT.store(now(), SeqCst); return 1; }
+            else if win && ALONE.swap(false, SeqCst) && !THEIRS.load(SeqCst) && answers() && OUT.get().is_some_and(|o| o.try_send((k.vkCode as u16, ASKED.load(SeqCst))).is_ok()) { AT.store(now(), SeqCst); return 1; }
         }
     }
     CallNextHookEx(null_mut(), n, w, l)
@@ -70,11 +70,17 @@ pub fn begin(h: HWND) { unsafe {
     WINDOW.store(h as isize, SeqCst);
     // As a shortcut of ours it also gives the right to come to the front. Without it the window is told directly.
     HOT.store(RegisterHotKey(h, 1, MOD_WIN, NOTHING as u32) != 0, SeqCst);
-    let (tx, rx) = mpsc::sync_channel::<u16>(16); let _ = OUT.set(tx);
-    std::thread::spawn(move || { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL); for vk in rx {
+    let (tx, rx) = mpsc::sync_channel::<(u16, u32)>(16); let _ = OUT.set(tx);
+    std::thread::spawn(move || { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL); // What still has to be looked at: a key Windows may take for held, at which press that was, and how often it was looked.
+        let mut due: Option<(u16, u32, u32)> = None;
+        loop {
+        let (vk, at) = if let Some((k, at, n)) = due { match rx.recv_timeout(Duration::from_millis(50)) { Ok(v) => v, Err(mpsc::RecvTimeoutError::Disconnected) => return, Err(_) => {
+            // While the lock screen or a question of Windows' is there it refuses. Pressed anew it is somebody's own again.
+            due = if ASKED.load(SeqCst) != at || GetAsyncKeyState(k as i32) >= 0 || n >= 60 { None } else { let i = [key(k, true)]; SendInput(1, i.as_ptr(), size_of::<INPUT>() as i32); Some((k, at, n + 1)) }; continue; } } } else { match rx.recv() { Ok(v) => v, Err(_) => return } };
         let k = [key(NOTHING, false), key(NOTHING, true), key(vk, true)]; let n = SendInput(3, k.as_ptr(), size_of::<INPUT>() as i32);
         if n != 3 || !HOT.load(SeqCst) { PostMessageW(WINDOW.load(SeqCst) as HWND, ASK, 0, 0); }
         if n != 3 { let k = [key(vk, true)]; SendInput(1, k.as_ptr(), size_of::<INPUT>() as i32); } // it must never stay down
+        due = Some((vk, at, 0));
     } });
     std::thread::spawn(|| {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL); let me = GetModuleHandleW(null()); let mut m: MSG = std::mem::zeroed(); PeekMessageW(&mut m, null_mut(), 0, 0, PM_NOREMOVE); LISTENER.store(GetCurrentThreadId(), SeqCst);

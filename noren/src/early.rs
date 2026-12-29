@@ -47,6 +47,8 @@ pub fn set(exe: &Path, home: &Path, on: bool, ask: Ask) -> bool {
     if ask == Ask::Never || ask == Ask::Once && no_mark(home).exists() { return false; }
     if raised(exe, &format!("{MAKE} {sid}")) && kept(n).is_some_and(|x| is_ours(&x, exe)) { let _ = std::fs::remove_file(no_mark(home)); return true; } let _ = std::fs::create_dir_all(home); let _ = std::fs::write(no_mark(home), "1"); false
 }
+/// Takes the task away if it starts the Noren at `exe`.
+pub fn forget(exe: &Path, home: &Path) { if cfg!(test) { return; } if let Some(s) = who() { if [name(&s), NAME.into()].into_iter().any(|n| kept(n).is_some_and(|x| is_ours(&x, exe))) { set(exe, home, false, Ask::Never); } } }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Ask { Never, /** Not if somebody said no before. */ Once, Yes }
 /// Runs it with an administrator's rights, if somebody allows it, and waits for its end.

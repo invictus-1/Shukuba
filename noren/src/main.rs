@@ -76,7 +76,7 @@ fn main() {
     match a.first().map(String::as_str) {
         Some("--menu") => run(id(), has(door::QUIET)),
         Some(find::FLAG) => find::serve(), Some(theirs::FLAG) => theirs::serve(&a),
-        Some(bar::FLAG) => bar::watch(), Some(bar::RUN) => std::process::exit(bar::run(id().unwrap_or(0))),
+        Some(bar::FLAG) => bar::watch(std::env::args().nth(2).as_deref() == Some(bar::KEPT)), Some(bar::RUN) => std::process::exit(bar::run(id().unwrap_or(0), std::env::args().nth(3).as_deref() == Some(bar::KEPT))),
         Some("--door") => door::watch(id(), true),
         // Somebody starts it a second time: the menu that runs opens.
         _ => unsafe { let h = FindWindowW(wide(&class()).as_ptr(), null()); if !h.is_null() { if has(door::QUIET) || has(early::FLAG) { return; } let mut p = 0; GetWindowThreadProcessId(h, &mut p); AllowSetForegroundWindow(p); PostMessageW(h, OPEN, has(SETTINGS) as usize, 0); return; }
@@ -116,8 +116,10 @@ unsafe fn spot(h: HWND) -> (RECT, f32) { unsafe {
     let ((wide, high), hall) = with(|m| (m.size(), m.look == menu::Look::Hall)).unwrap_or(((menu::W, menu::H), false));
     let mut m: MONITORINFO = std::mem::zeroed(); m.cbSize = size_of::<MONITORINFO>() as u32; let mut s = SCREEN.load(SeqCst) as HMONITOR; let mut middle = THERE.load(SeqCst); if s.is_null() || GetMonitorInfoW(s, &mut m) == 0 { s = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY); GetMonitorInfoW(s, &mut m); middle = if bar::wanted() { with(|m| m.style == bar::Style::Islands).unwrap_or(false) } else { MIDDLE.load(SeqCst) }; } let r = m.rcWork;
     let (mut dx, mut dy) = (96, 96); windows_sys::Win32::UI::HiDpi::GetDpiForMonitor(s, 0, &mut dx, &mut dy); let _ = h; let k = dx as f32 / 96.0; let g = (12.0 * k) as i32;
-    let (w, hh) = (((wide * k) as i32).min(r.right - r.left - 2 * g), ((high * k) as i32).min(r.bottom - r.top - 2 * g)); let left = if middle || hall { (r.left + r.right - w) / 2 } else { r.left + g }; (RECT { left, top: r.bottom - g - hh, right: left + w, bottom: r.bottom - g }, k)
+    let (w, hh) = (((wide * k) as i32).min(r.right - r.left - 2 * g), ((high * k) as i32).min(r.bottom - r.top - 2 * g)); let left = if middle || hall { (r.left + r.right - w) / 2 } else { r.left + g }; let (left, top) = beside_taskbar((r.left, r.top, r.right, r.bottom), (m.rcMonitor.left, m.rcMonitor.top, m.rcMonitor.right, m.rcMonitor.bottom), (left, r.bottom - g - hh), (w, hh), g); (RECT { left, top, right: left + w, bottom: top + hh }, k)
 } }
+/// Beside the taskbar when it stands at the top or on the right. `r`: what it leaves free of the screen `m`. `at`: the place for one at the bottom or on the left.
+fn beside_taskbar(r: (i32, i32, i32, i32), m: (i32, i32, i32, i32), at: (i32, i32), size: (i32, i32), g: i32) -> (i32, i32) { if r.3 < m.3 { at } else if r.1 > m.1 { (at.0, r.1 + g) } else if r.2 < m.2 { (r.2 - g - size.0, r.1 + g) } else if r.0 > m.0 { (at.0, r.1 + g) } else { at } }
 /// While nobody sees it: puts it in its place and draws it as it will look when it opens.
 unsafe fn ready(h: HWND) { unsafe { let (r, k) = spot(h); with(|m| { m.cv.set_scale(k); listen(m); m.draw(r.right - r.left, r.bottom - r.top); }); SetWindowPos(h, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE); if !SHOWN.load(SeqCst) { wait(h); } } }
 /// See-through, it waits shown but cloaked: nobody sees it, and clicks go to what lies there. Windows prepares its blurred background only for a shown window, and
@@ -128,8 +130,12 @@ unsafe fn wait(h: HWND) { unsafe {
 } }
 /// The thin line around the window, in the theme's colour. Windows wants it the other way round.
 unsafe fn rim(h: HWND) { let c = theme::edge(); let v = (c & 0xff) << 16 | c & 0xff00 | c >> 16; unsafe { DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR as u32, &v as *const _ as _, 4); } }
-/// Windows' own switch for transparency.
-pub fn see_through() -> bool { use windows_sys::Win32::System::Registry::*; let (mut on, mut n) = (0u32, 4u32); unsafe { RegGetValueW(HKEY_CURRENT_USER, wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize").as_ptr(), wide("EnableTransparency").as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut on as *mut _ as _, &mut n) == 0 && on != 0 } }
+/// Which Windows this is, by its number. 22000 is the first Windows 11. Not known counts as new.
+pub fn build() -> u32 { static B: OnceLock<u32> = OnceLock::new(); *B.get_or_init(|| { use windows_sys::Win32::System::Registry::*; let (mut b, mut n) = ([0u16; 16], 32u32); if unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion").as_ptr(), wide("CurrentBuildNumber").as_ptr(), RRF_RT_REG_SZ, null_mut(), b.as_mut_ptr() as _, &mut n) } != 0 { return u32::MAX; } String::from_utf16_lossy(&b).trim_end_matches('\0').parse().unwrap_or(u32::MAX) }) }
+/// Before that one Windows can't blur what lies behind a window of ours: it would be see-through without it, and hard to read.
+pub fn blurs() -> bool { build() >= 22621 }
+/// Windows' own switch for transparency, and whether it can do it at all.
+pub fn see_through() -> bool { if !blurs() { return false; } use windows_sys::Win32::System::Registry::*; let (mut on, mut n) = (0u32, 4u32); unsafe { RegGetValueW(HKEY_CURRENT_USER, wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize").as_ptr(), wide("EnableTransparency").as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut on as *mut _ as _, &mut n) == 0 && on != 0 } }
 /// The line, and Windows' blurred background behind the menu, if somebody wants that, Windows' own switch for transparency is on, and there is no picture of one's own.
 /// True if the menu has to be drawn again for it.
 unsafe fn dress(h: HWND) -> bool { unsafe {
@@ -193,6 +199,8 @@ unsafe fn hide(h: HWND) { unsafe { daily(); *THEIR.lock().unwrap_or_else(|e| e.i
 unsafe fn shut(h: HWND) { unsafe { if !SHOWN.swap(false, SeqCst) { return; } still(h); ROSE.store(0, SeqCst); KillTimer(h, BLINK); cloak(h, 1); ShowWindow(h, SW_HIDE); if ASKED.swap(0, SeqCst) != 0 { find::ask(0, ""); } if GetCapture() == h { ReleaseCapture(); } with(|m| { m.forget_old(); m.fresh(); }); SCREEN.store(0, SeqCst); ready(h); log("hidden", &[now()]); } }
 /// The helper that offers other programs' lines, by the number of the question. Letting go of it ends it.
 static THEIR: Mutex<(u32, Option<std::process::ChildStdin>)> = Mutex::new((0, None));
+/// Noren's own licence, and those of what it is built with. The second part is made by licenses/make.py.
+pub const LICENCES: &str = concat!(include_str!("../LICENSE"), "\n\n", include_str!("../licenses/THIRD-PARTY.txt"));
 // ---- updates ----
 
 const ME: update::Who = update::Who { app: "Noren", setup: "Noren-Setup-", version: env!("CARGO_PKG_VERSION") };
@@ -225,6 +233,7 @@ unsafe fn after(h: HWND, what: &'static str, t: i64) { unsafe {
     for j in jobs { match j {
         Job::Start { key, how, admin } => { SetTimer(h, WAITED, if admin { 60_000 } else { 5_000 }, None); std::thread::spawn(move || { let a = now(); let r = launch::start(&how, admin); log("start", &[t, a, now(), r.err().unwrap_or(0) as i64]); if let Err(c) = r { problems::note(Problem::Start, Detail::System(c as i32)); } tell(News::Started(key, r)); }); }
         Job::Show(how) => { std::thread::spawn(move || { let _ = launch::show(&how); }); }
+        Job::Licences => { std::thread::spawn(|| { let f = home().join("Licences.txt"); let r = std::fs::write(&f, LICENCES).map_err(|e| e.raw_os_error().unwrap_or(0) as u32).and_then(|_| launch::shell(&f.to_string_lossy(), false)); if let Err(c) = r { problems::note(Problem::Start, Detail::System(c as i32)); } }); }
         Job::Place(p) => { std::thread::spawn(move || { if let Err(c) = launch::shell(&p, false) { problems::note(Problem::Start, Detail::System(c as i32)); } }); }
         Job::Run(exe, args) => { AllowSetForegroundWindow(u32::MAX); std::thread::spawn(move || { if let Err(c) = launch::run(&exe, &args) { problems::note(Problem::Start, Detail::System(c as i32)); } }); }
         Job::Others(n, path) => { *THEIR.lock().unwrap_or_else(|e| e.into_inner()) = (n, None); std::thread::spawn(move || { let (v, to) = theirs::list(&path).map_or((vec![], None), |x| (x.0, Some(x.1))); { let mut g = THEIR.lock().unwrap_or_else(|e| e.into_inner()); if g.0 != n { return; } g.1 = to; } tell(News::Theirs(n, v)); }); }

@@ -45,7 +45,8 @@ fn answers(o: &Other) -> bool { unsafe {
     let mut r = 0; SendMessageTimeoutW(f.1, WM_NULL, 0, 0, SMTO_BLOCK, ANSWER, &mut r) != 0
 } }
 /// Only one doorman and one menu for each home.
-pub fn first(role: &str) -> bool { unsafe { CreateMutexW(null(), 1, wide(&format!("Local\\{}-{role}", crate::class())).as_ptr()); GetLastError() != ERROR_ALREADY_EXISTS } }
+/// Kept until the program ends. Somebody else's is let go again, otherwise it would never count as free.
+pub fn first(role: &str) -> bool { unsafe { let m = CreateMutexW(null(), 1, wide(&format!("Local\\{}-{role}", crate::class())).as_ptr()); let had = GetLastError() == ERROR_ALREADY_EXISTS; if had && !m.is_null() { CloseHandle(m); } !had } }
 
 /// The doorman's whole life. `menu` is one that runs already, whose doorman was lost.
 pub fn watch(menu: Option<u32>, quiet: bool) { unsafe {

@@ -10,7 +10,7 @@ use windows_sys::Win32::{Foundation::*, Globalization::*, Graphics::{Dwm::*, Gdi
 pub const FLAG: &str = "--bar"; pub const RUN: &str = "--bar-run";
 /// How high an island is, how far apart its icons stand, and how large they are. In points.
 const HIGH: f32 = 44.0; const STEP: f32 = 46.0; const FACE: f32 = 28.0; const PAD: f32 = 6.0; /** The rod's look: as high as the room Windows keeps free, and the rod itself. */ const ROOM: f32 = 48.0; const WOOD: f32 = 5.0;
-const NEWS: u32 = WM_APP + 1; /** Somebody wants Windows' own back. */ const LEAVE: u32 = WM_APP + 2; /** Signs, sound, network or progress changed. */ const SIGNS: u32 = WM_APP + 3; /** The watcher asks whether it still works. Answering alone isn't enough: one that goes in circles does that too. */ const BEAT: u32 = WM_APP + 4; /** Windows says that icons are others now. */ const FACES: u32 = WM_APP + 9; const REFACE: usize = 21; const RENAMED: usize = 22; /** Some windows may wear another picture now. */ const CLOTHED: usize = 23; static DRESSED: Mutex<Vec<isize>> = Mutex::new(vec![]); /** Whose picture comes from their window, not from their file. */ static WORN: Mutex<Vec<String>> = Mutex::new(vec![]); static NAMED: AtomicBool = AtomicBool::new(false); const TICK: usize = 1; /** A moment after signs changed. */ const SIGNED: usize = 24; /** The pinned ones came later. */ const PINS: u32 = WM_APP + 10; static LATER: Mutex<Option<Vec<(String, App)>>> = Mutex::new(None); /** Not there yet: until then the list isn't written. */ static WAITS: AtomicBool = AtomicBool::new(false); /** The mouse rested; is it still there? */ const REST: usize = 2; const AWAY: usize = 3; const RESTED: u32 = 350; /** A cloth comes down, for so many milliseconds. */ const FALL: usize = 4; /** So long the pictures stay when the mouse left and comes no nearer to them; and so long it may stop on another icon on its way there. */ const STAYS: f64 = 350.0; const PAUSE: u32 = 200; /** Nothing is in front. Still? */ const LOST: usize = 6; const SECOND: usize = 7; /** The desktop's picture changed: a moment later Windows has its copy ready. */ const HUNG: usize = 8; /** The glass is worked out. */ const PAPER: u32 = WM_APP + 5; const FALLS: f64 = 170.0;
+const NEWS: u32 = WM_APP + 1; /** Somebody wants Windows' own back. */ const LEAVE: u32 = WM_APP + 2; /** Signs, sound, network or progress changed. */ const SIGNS: u32 = WM_APP + 3; /** The watcher asks whether it still works. Answering alone isn't enough: one that goes in circles does that too. */ const BEAT: u32 = WM_APP + 4; /** Windows says that icons are others now. */ const FACES: u32 = WM_APP + 9; const REFACE: usize = 21; const RENAMED: usize = 22; /** Some windows may wear another picture now. */ const CLOTHED: usize = 23; static DRESSED: Mutex<Vec<isize>> = Mutex::new(vec![]); /** Whose picture comes from their window, not from their file. */ static WORN: Mutex<Vec<String>> = Mutex::new(vec![]); static NAMED: AtomicBool = AtomicBool::new(false); const TICK: usize = 1; /** Whether the mouse is at the lower edge, while the bar is away under a maximised window. */ const EDGE: usize = 25; /** A moment after signs changed. */ const SIGNED: usize = 24; /** The pinned ones came later. */ const PINS: u32 = WM_APP + 10; static LATER: Mutex<Option<Vec<(String, App)>>> = Mutex::new(None); /** Not there yet: until then the list isn't written. */ static WAITS: AtomicBool = AtomicBool::new(false); /** The mouse rested; is it still there? */ const REST: usize = 2; const AWAY: usize = 3; const RESTED: u32 = 350; /** A cloth comes down, for so many milliseconds. */ const FALL: usize = 4; /** So long the pictures stay when the mouse left and comes no nearer to them; and so long it may stop on another icon on its way there. */ const STAYS: f64 = 350.0; const PAUSE: u32 = 200; /** Nothing is in front. Still? */ const LOST: usize = 6; const SECOND: usize = 7; /** The desktop's picture changed: a moment later Windows has its copy ready. */ const HUNG: usize = 8; /** The glass is worked out. */ const PAPER: u32 = WM_APP + 5; const FALLS: f64 = 170.0;
 /// The look: over the whole width with cloths on it, the same with the wooden rod they hang from, or two islands.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Style { Cloths, Wood, Islands }
@@ -40,8 +40,13 @@ pub fn heard() { let f = trouble(); if let Ok(s) = std::fs::read_to_string(&f) {
 pub fn want(on: bool) { set(on); if on { begin(); } else { leave(); } }
 /// Asks a running one to end. Its watcher ends with it, Windows' own comes back.
 pub fn leave() { let h = unsafe { FindWindowW(wide(&class()).as_ptr(), null()) }; if !h.is_null() { unsafe { PostMessageW(h, LEAVE, 0, 0); } } }
+/// Started by the switch: then the bar only stays while the switch is on, however quickly somebody changes their mind.
+pub const KEPT: &str = "kept"; static BY_SWITCH: AtomicBool = AtomicBool::new(false);
+/// Whether Windows' own taskbar stands at another edge than the lower one. Ours only knows that one.
+pub fn aside() -> bool { let h = theirs(); if h.is_null() { return false; } unsafe { let mut r: RECT = std::mem::zeroed(); if GetWindowRect(h, &mut r) == 0 { return false; } let m = area(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) as isize); elsewhere_than_below((r.left, r.top, r.right, r.bottom), (m.left, m.top, m.right, m.bottom)) } }
+fn elsewhere_than_below(r: (i32, i32, i32, i32), m: (i32, i32, i32, i32)) -> bool { let (w, h) = (r.2 - r.0, r.3 - r.1); w > 0 && h > 0 && (h > w || (r.1 + r.3) / 2 < (m.1 + m.3) / 2) }
 /// Starts it if it is wanted. One that is there already stays the only one.
-pub fn begin() { if wanted() { std::thread::spawn(|| { if let Ok(mut c) = std::process::Command::new(std::env::current_exe().unwrap_or_default()).arg(FLAG).spawn() { let _ = c.wait(); } }); } }
+pub fn begin() { if wanted() { std::thread::spawn(|| { if let Ok(mut c) = std::process::Command::new(std::env::current_exe().unwrap_or_default()).args([FLAG, KEPT]).spawn() { let _ = c.wait(); } }); } }
 
 // ---- what stands in it ----
 
@@ -100,19 +105,19 @@ impl Bar {
         self.part(Isle::Apps, second, cv, R::new(r.x, r.y, r.w - side, r.h), &mut v); self.part(Isle::Clock, second, cv, R::new(r.right() - side, r.y, side, r.h), &mut v);
         for (q, a) in &mut v { q.y = 0; q.h = all.h; if *a == Act::Start { q.w += q.x; q.x = 0; } if *a == Act::Clock { q.w = all.w - q.x; } } v
     }
-    fn part(&self, i: Isle, second: bool, cv: &mut Canvas, all: R, v: &mut Vec<(R, Act)>) { let k = cv.scale; let px = move |v: f32| (v * k).round() as i32; let (pad, high) = (px(PAD), all.h);
+    fn part(&self, i: Isle, second: bool, cv: &mut Canvas, all: R, v: &mut Vec<(R, Act)>) { let k = cv.scale; let px = move |v: f32| (v * k).round() as i32; let (pad, high) = (px(PAD), all.h); /* On a low taskbar everything is a little smaller. */ let (tall, box_) = (px(38.0).min(high - 2), px(36.0).min(high - 2)); let face = px(FACE).min(high - px(8.0));
         let light = |cv: &mut Canvas, r: R, a: Act, on: bool| { let hot = self.hot == Some(a); if on || hot || self.down == Some(a) { cv.round(r, 10.0, if on || self.down == Some(a) { c::tint() } else { c::sheet() }); } };
         match i {
             Isle::Apps => {
-                let r = R::new(all.x + pad, all.y, px(STEP), high); let q = r.mid(px(40.0), px(38.0)); light(cv, q, Act::Start, false); let s = px(30.0); if let Some(p) = crate::logo::pic(s) { let q = r.mid(p.w, p.h); cv.picture(q.x, q.y, p.w, p.h, &p.px); } v.push((r, Act::Start));
+                let r = R::new(all.x + pad, all.y, px(STEP), high); let q = r.mid(px(40.0), tall); light(cv, q, Act::Start, false); let s = px(30.0).min(high - px(6.0)); if let Some(p) = crate::logo::pic(s) { let q = r.mid(p.w, p.h); cv.picture(q.x, q.y, p.w, p.h, &p.px); } v.push((r, Act::Start));
                 let x = r.right() + px(5.0); if !self.rod { cv.fill(R::new(x, (high - px(22.0)) / 2, 1, px(22.0)), c::edge()); } let from = x + px(6.0);
                 for (n, it) in self.items.iter().enumerate() {
                     let (a, b) = ((n as f32 * self.step * k) as i32, ((n + 1) as f32 * self.step * k) as i32); let r = R::new(from + a, all.y, b - a, high); let act = Act::Item(n); let on = it.wins.contains(&self.front); let wants = it.wins.iter().any(|w| self.wants.contains(w));
-                    let q = r.mid((r.w - px(4.0)).max(4), px(38.0)); light(cv, q, act, on && !self.rod);
+                    let q = r.mid((r.w - px(4.0)).max(4), tall); light(cv, q, act, on && !self.rod);
                     if self.rod {
                         let w = px(42.0).min(r.w - px(2.0)); let long = ((high - px(2.0)) as f32 * self.down(it)) as i32; cloth::hang(cv, R::new(r.x + (r.w - w) / 2, r.y, w, long), 2, c::cloth(), 1.0 - self.veil as f32 / 10.0);
                     }
-                    let up = px(1.0); let s = px(FACE).min(r.w - px(2.0)).max(8); if matches!(&self.carry, Some(Carry::Item(c)) if *c == it.id) { cv.round(r.mid(s, s), 7.0, c::tint()); v.push((r, act)); continue; }
+                    let up = px(1.0); let s = face.min(r.w - px(2.0)).max(8); if matches!(&self.carry, Some(Carry::Item(c)) if *c == it.id) { cv.round(r.mid(s, s), 7.0, c::tint()); v.push((r, act)); continue; }
                     match &it.app.pic { Some(p) if p.w == s => { let q = r.mid(s, s); cv.picture(q.x, q.y - up, s, s, &p.px); } Some(p) => { let p = apps::shrink(p, s); let q = r.mid(s, s); cv.picture(q.x, q.y - up, s, s, &p.px); } None => { let q = r.mid(s, s); cv.round(q, 7.0, c::btn()); let l: String = it.app.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default(); cv.text_c(TIME, q, c::ink(), &l); } }
                     // At the upper corner: below are the marks for its windows.
                     if let Some(p) = self.notes.get(n).and_then(|p| p.as_ref()) { let w = px(FINE); let q = R::new((r.x + (r.w + s) / 2 - w + px(5.0)).min(r.right() - w), r.y + (r.h - s) / 2 - up - px(4.0), w, w); if p.w == w { cv.picture(q.x, q.y, w, w, &p.px); } else { cv.picture(q.x, q.y, w, w, &apps::shrink(p, w).px); } }
@@ -131,13 +136,13 @@ impl Bar {
                 let r = R::new(all.x + px(RIM + (n % ROW) as f32 * CELL), all.y + px(RIM + (n / ROW) as f32 * CELL), px(CELL), px(CELL)); light(cv, r.mid(px(CELL - 4.0), px(CELL - 4.0)), Act::Sign(i), false); if self.carry == Some(Carry::Sign(self.signs[i].key())) { cv.round(r.mid(px(FINE), px(FINE)), 4.0, c::tint()); } else if let Some(p) = &self.signs[i].pic { let s = px(FINE); let q = r.mid(s, s); if p.w == s { cv.picture(q.x, q.y, s, s, &p.px); } else { cv.picture(q.x, q.y, s, s, &apps::shrink(p, s).px); } } v.push((r, Act::Sign(i)));
             }
             Isle::Clock => {
-                let mut x = all.x + px(6.0); if self.arrow(second) { let r = R::new(x, all.y, px(ARROW), high); light(cv, r.mid(px(ARROW - 2.0), px(36.0)), Act::More, false); let s = px(15.0); let q = r.mid(s, s); cv.icon(if self.open { "M6 9l6 6l6 -6" } else { "M6 15l6 -6l6 6" }, q.x, q.y, s, c::soft()); v.push((r, Act::More)); x += r.w; }
-                for i in self.seen(second) { let r = R::new(x, all.y, px(SIGN), high); light(cv, r.mid(px(SIGN - 2.0), px(36.0)), Act::Sign(i), false); if self.carry == Some(Carry::Sign(self.signs[i].key())) { cv.round(r.mid(px(FINE), px(FINE)), 4.0, c::tint()); } else if let Some(p) = &self.signs[i].pic { let s = px(FINE); if p.w == s { let q = r.mid(s, s); cv.picture(q.x, q.y, s, s, &p.px); } else { let p = apps::shrink(p, s); let q = r.mid(s, s); cv.picture(q.x, q.y, s, s, &p.px); } } v.push((r, Act::Sign(i))); x += r.w; }
-                if !self.tongue.word.is_empty() { let r = R::new(x, all.y, px(TONGUE), high); light(cv, r.mid(r.w - px(2.0), px(36.0)), Act::Tongue, false); cv.text_c(DAY, r, c::ink(), &self.tongue.word); v.push((r, Act::Tongue)); x += r.w; }
-                if let Some(w) = self.tongue.way { let r = R::new(x, all.y, px(SIGN), high); light(cv, r.mid(px(SIGN - 2.0), px(36.0)), Act::Way, false); cv.text_c(TIME, r, c::ink(), w); v.push((r, Act::Way)); x += r.w; }
-                let r = R::new(x + px(2.0), all.y, px(QUICK), high); light(cv, r.mid(r.w - px(2.0), px(36.0)), Act::Quick, false); let s = px(18.0); let y = all.y + (high - s) / 2; let e = self.ears;
+                let mut x = all.x + px(6.0); if self.arrow(second) { let r = R::new(x, all.y, px(ARROW), high); light(cv, r.mid(px(ARROW - 2.0), box_), Act::More, false); let s = px(15.0); let q = r.mid(s, s); cv.icon(if self.open { "M6 9l6 6l6 -6" } else { "M6 15l6 -6l6 6" }, q.x, q.y, s, c::soft()); v.push((r, Act::More)); x += r.w; }
+                for i in self.seen(second) { let r = R::new(x, all.y, px(SIGN), high); light(cv, r.mid(px(SIGN - 2.0), box_), Act::Sign(i), false); if self.carry == Some(Carry::Sign(self.signs[i].key())) { cv.round(r.mid(px(FINE), px(FINE)), 4.0, c::tint()); } else if let Some(p) = &self.signs[i].pic { let s = px(FINE); if p.w == s { let q = r.mid(s, s); cv.picture(q.x, q.y, s, s, &p.px); } else { let p = apps::shrink(p, s); let q = r.mid(s, s); cv.picture(q.x, q.y, s, s, &p.px); } } v.push((r, Act::Sign(i))); x += r.w; }
+                if !self.tongue.word.is_empty() { let r = R::new(x, all.y, px(TONGUE), high); light(cv, r.mid(r.w - px(2.0), box_), Act::Tongue, false); cv.text_c(DAY, r, c::ink(), &self.tongue.word); v.push((r, Act::Tongue)); x += r.w; }
+                if let Some(w) = self.tongue.way { let r = R::new(x, all.y, px(SIGN), high); light(cv, r.mid(px(SIGN - 2.0), box_), Act::Way, false); cv.text_c(TIME, r, c::ink(), w); v.push((r, Act::Way)); x += r.w; }
+                let r = R::new(x + px(2.0), all.y, px(QUICK), high); light(cv, r.mid(r.w - px(2.0), box_), Act::Quick, false); let s = px(18.0); let y = all.y + (high - s) / 2; let e = self.ears;
                 cv.icon(match e.net { Net::Air => AIR, Net::Cable => CABLE, Net::None => NONET }, r.x + px(9.0), y, s, if e.net == Net::None { c::soft() } else { c::ink() }); cv.icon(match e.loud { Some(l) if !e.mute && l > 0 => if l < 40 { QUIET } else { LOUD }, _ => MUTE }, r.x + px(35.0), y, s, c::ink()); v.push((r, Act::Quick));
-                let r = R::new(r.right() + px(2.0), all.y, all.right() - r.right() - px(8.0), high); light(cv, r.mid(r.w, px(36.0)), Act::Clock, false); let t = R::new(r.x, r.y, r.w - px(8.0), r.h); let half = high / 2; cv.text_r(TIME, R::new(t.x, t.y + px(4.0), t.w, half - px(3.0)), c::ink(), &self.time); cv.text_r(DAY, R::new(t.x, t.y + half, t.w, half - px(4.0)), c::soft(), &self.day); v.push((r, Act::Clock));
+                let r = R::new(r.right() + px(2.0), all.y, all.right() - r.right() - px(8.0), high); light(cv, r.mid(r.w, box_), Act::Clock, false); let t = R::new(r.x, r.y, r.w - px(8.0), r.h); let half = high / 2; if high < px(36.0) { /* No room for the day below it, as with Windows' own. */ cv.text_r(TIME, t, c::ink(), &self.time); } else { cv.text_r(TIME, R::new(t.x, t.y + px(4.0), t.w, half - px(3.0)), c::ink(), &self.time); cv.text_r(DAY, R::new(t.x, t.y + half, t.w, half - px(4.0)), c::soft(), &self.day); } v.push((r, Act::Clock));
             }
         }
     }
@@ -162,7 +167,7 @@ fn mark() -> std::path::PathBuf { home().join("bar hidden.txt") }
 pub fn finished(h: HWND) -> bool { unsafe {
     let empty = FindWindowExW(h, null_mut(), wide("Windows.UI.Composition.DesktopWindowContentBridge").as_ptr(), null()).is_null();
     let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, owner(h)); if p.is_null() { return false; } let mut t = [0u64; 4]; let q = t.as_mut_ptr() as *mut FILETIME; let ok = GetProcessTimes(p, q, q.add(1), q.add(2), q.add(3)); CloseHandle(p); let mut n: FILETIME = std::mem::zeroed(); windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime(&mut n);
-    let n = (n.dwHighDateTime as u64) << 32 | n.dwLowDateTime as u64; ok != 0 && old_enough(t[0], n) && (!empty || old_enough(t[0] + 200_000_000, n))
+    let n = (n.dwHighDateTime as u64) << 32 | n.dwLowDateTime as u64; ok != 0 && old_enough(t[0], n) && (/* Windows 10 has no such part, nothing is waited for there. */ !empty || crate::build() < 22000 || old_enough(t[0] + 200_000_000, n))
 } }
 /// Six seconds, in the hundreds of nanoseconds Windows counts in. A clock that was set back counts as old.
 fn old_enough(born: u64, now: u64) -> bool { now < born || now - born >= 60_000_000 }
@@ -185,13 +190,15 @@ pub fn rescue() { if !mark().exists() { return; } unsafe { let m = OpenMutexW(SY
 unsafe extern "system" fn its(h: HWND, l: LPARAM) -> i32 { unsafe { let f = &mut *(l as *mut (u32, HWND)); let mut c = [0u16; 10]; let n = GetClassNameW(h, c.as_mut_ptr(), 10).max(0) as usize; if owner(h) == f.0 && String::from_utf16_lossy(&c[..n]).starts_with("NorenBar-") { f.1 = h; 0 } else { 1 } } }
 
 /// The watcher's whole life.
-pub fn watch() { unsafe {
-    if !door::first("bar-door") { return; } let me = std::env::current_exe().unwrap_or_default(); let mut ended: Vec<Instant> = vec![];
+pub fn watch(kept: bool) { unsafe {
+    // Switched off and on again at once, the one before is still ending. It gets some seconds.
+    let t = Instant::now(); while !door::first("bar-door") { if !kept || !wanted() || t.elapsed() > Duration::from_secs(8) { return; } std::thread::sleep(Duration::from_millis(100)); } let me = std::env::current_exe().unwrap_or_default(); let mut ended: Vec<Instant> = vec![];
     loop {
-        let Ok(mut p) = std::os::windows::process::CommandExt::creation_flags(std::process::Command::new(&me).args([RUN, &std::process::id().to_string()]), ABOVE_NORMAL_PRIORITY_CLASS).spawn() else { bring_back(); return }; let since = Instant::now(); let mut silent = 0; let mut its_own: HWND = null_mut();
+        if kept && !wanted() { return; }
+        let Ok(mut p) = std::os::windows::process::CommandExt::creation_flags(std::process::Command::new(&me).args([RUN, &std::process::id().to_string(), if kept { KEPT } else { "" }]), ABOVE_NORMAL_PRIORITY_CLASS).spawn() else { bring_back(); return }; let since = Instant::now(); let mut silent = 0; let mut its_own: HWND = null_mut();
         let good = loop {
             if let Ok(Some(s)) = p.try_wait() { break s.success(); } use std::os::windows::io::AsRawHandle; WaitForSingleObject(p.as_raw_handle() as _, 1000);
-            let mut f: (u32, HWND) = (p.id(), its_own); /* Looked for once, not every second. */ if f.1.is_null() || IsWindow(f.1) == 0 || owner(f.1) != f.0 { f.1 = null_mut(); EnumWindows(Some(its), &mut f as *mut _ as LPARAM); its_own = f.1; } let mut r = 0; let ok = if f.1.is_null() { since.elapsed() < Duration::from_secs(10) } else { SendMessageTimeoutW(f.1, BEAT, 0, 0, SMTO_BLOCK, 2000, &mut r) != 0 && r == 1 };
+            let mut f: (u32, HWND) = (p.id(), its_own); /* Looked for once, not every second. */ if f.1.is_null() || IsWindow(f.1) == 0 || owner(f.1) != f.0 { f.1 = null_mut(); EnumWindows(Some(its), &mut f as *mut _ as LPARAM); its_own = f.1; } let mut r = 0; /* Its windows are there long before it listens, and right after signing in everything is slow. */ let ok = if since.elapsed() < Duration::from_secs(15) { true } else if f.1.is_null() { false } else { SendMessageTimeoutW(f.1, BEAT, 0, 0, SMTO_BLOCK, 2000, &mut r) != 0 && r == 1 };
             silent = if ok { 0 } else { silent + 1 }; if silent >= 2 { let _ = p.kill(); let _ = p.wait(); break false; }
         };
         bring_back(); if good { return; } ended.push(Instant::now()); ended.retain(|t| t.elapsed().as_secs() < 120); if ended.len() >= 3 { set(false); tell("gave up"); return; } tell("ended"); std::thread::sleep(Duration::from_millis(300));
@@ -319,31 +326,40 @@ unsafe fn dress(h: HWND) { unsafe {
 /// Puts every island in its place and draws it.
 fn place() { unsafe {
     let t = now(); let screens: Vec<(isize, bool)> = with(|a| a.wins.iter().filter(|w| w.isle == Isle::Apps).map(|w| (w.screen, w.second)).collect()).unwrap_or_default(); let mut moves = vec![];
-    for (s, second) in screens { let r = area(s); /* It was just taken away. */ if r.right <= r.left { continue; } let (mut dx, mut dy) = (96, 96); GetDpiForMonitor(s as HMONITOR, MDT_EFFECTIVE_DPI, &mut dx, &mut dy); let k = dx as f32 / 96.0;
+    for (s, second) in screens { let r = area(s); /* It was just taken away. */ if r.right <= r.left { continue; } let (mut dx, mut dy) = (96, 96); GetDpiForMonitor(s as HMONITOR, MDT_EFFECTIVE_DPI, &mut dx, &mut dy); let k = dx as f32 / 96.0; let room = room(s, k);
     moves.extend(with(|a| { let All { bar, wins, over, papers, count, .. } = a; let paper = papers.iter().find(|p| p.0 == s); let hot = if *over == s { bar.hot } else { None }; let was = std::mem::replace(&mut bar.hot, hot); bar.ways = bar.items.iter().map(|i| signs::way(&i.wins)).collect(); bar.notes = bar.items.iter().map(|i| signs::note(&i.wins)).collect(); let whole = (r.right - r.left) as f32 / k; let mut side = 0.0; let mut v = vec![];
         for i in [Isle::Clock, Isle::Apps] { let Some(w) = wins.iter_mut().find(|w| w.isle == i && w.screen == s) else { continue }; w.cv.set_scale(k); if bar.rod && i == Isle::Clock { side = bar.beside(second, &mut w.cv); w.spots.clear(); continue; }
-            if bar.rod { bar.wide(i, second, &mut w.cv, whole - side - 16.0); let (ww, hh) = (r.right - r.left, w.cv.px(ROOM)); let at = (r.left, r.bottom - hh, ww, hh); w.cv.resize(ww, hh); w.spots = bar.draw(i, second, &mut w.cv); w.glaze(at, &r, paper, *count); if at != w.at { w.at = at; v.push((w.h, at)); } continue; }
+            if bar.rod { bar.wide(i, second, &mut w.cv, whole - side - 16.0); let (ww, hh) = (r.right - r.left, w.cv.px(room)); let at = (r.left, r.bottom - hh, ww, hh); w.cv.resize(ww, hh); w.spots = bar.draw(i, second, &mut w.cv); w.glaze(at, &r, paper, *count); if at != w.at { w.at = at; v.push((w.h, at)); } continue; }
             let wide = bar.wide(i, second, &mut w.cv, whole - 2.0 * side - 32.0); if i == Isle::Clock { side = wide; }
-            let (ww, hh, low) = ((wide * k).round() as i32, w.cv.px(HIGH), w.cv.px(3.0)); let x = match i { Isle::Clock => r.right - w.cv.px(8.0) - ww, _ => (r.left + r.right - ww) / 2 }; let at = (x, r.bottom - low - hh, ww, hh); w.cv.resize(ww, hh); w.spots = bar.draw(i, second, &mut w.cv); w.glaze(at, &r, paper, *count); if at != w.at { w.at = at; v.push((w.h, at)); } } 
+            let (ww, hh, low) = ((wide * k).round() as i32, w.cv.px(HIGH - ROOM + room), w.cv.px(3.0)); let x = match i { Isle::Clock => r.right - w.cv.px(8.0) - ww, _ => (r.left + r.right - ww) / 2 }; let at = (x, r.bottom - low - hh, ww, hh); w.cv.resize(ww, hh); w.spots = bar.draw(i, second, &mut w.cv); w.glaze(at, &r, paper, *count); if at != w.at { w.at = at; v.push((w.h, at)); } } 
         // The box stands above its arrow, on the first screen.
         if !second { let arrow = wins.iter().filter(|w| w.screen == s && w.isle != Isle::Box).find_map(|w| w.spots.iter().find(|q| q.1 == Act::More).map(|q| (w.at.0 + q.0.x + q.0.w / 2, w.at.1))); if arrow.is_none() && std::mem::take(&mut bar.open) { for w in wins.iter_mut().filter(|w| w.isle == Isle::Box) { w.shown = false; } } crate::log("arrow", &[arrow.map_or(-1, |a| a.0 as i64)]); let at = |t: Act| wins.iter().filter(|w| w.screen == s).find_map(|w| w.spots.iter().find(|q| q.1 == t).map(|q| (w.at.0 + q.0.x + q.0.w / 2) as i64)).unwrap_or(-1); crate::log("tongue at", &[at(Act::Tongue), at(Act::Way), at(Act::Quick), at(Act::Clock)]);
             if let Some(w) = wins.iter_mut().find(|w| w.isle == Isle::Box) { w.spots.clear(); if let (true, Some((mid, top))) = (bar.open, arrow) { w.cv.set_scale(k); let wide = bar.wide(Isle::Box, false, &mut w.cv, 0.0); let (ww, hh, g) = (w.cv.px(wide), w.cv.px(bar.box_high()), w.cv.px(8.0)); let at = ((mid - ww / 2).clamp(r.left + g, (r.right - g - ww).max(r.left + g)), (top - g - hh).max(r.top), ww, hh); w.cv.resize(ww, hh); w.spots = bar.draw(Isle::Box, false, &mut w.cv); if at != w.at { w.at = at; v.push((w.h, at)); } } } }
         bar.hot = was; v }).unwrap_or_default()); }
     for (h, (x, y, w, hh)) in moves { SetWindowPos(h, HWND_TOPMOST, x, y, w, hh, SWP_NOACTIVATE); } show(); let said: Vec<HWND> = with(|a| a.wins.iter().map(|w| w.h).collect()).unwrap_or_default(); for h in said { access::drawn_in(h, || with(|a| in_words(a, h)).flatten()); } let _ = DREW.fetch_add(1, SeqCst); crate::log("bar", &[t, now()]);
 } }
+/// How high it is on this screen, in points: as high as the room Windows keeps free there. Windows 11 keeps 48, Windows 10 40 or, with small buttons, 30. If it keeps none, because the taskbar hides, 48.
+fn room(s: isize, k: f32) -> f32 { unsafe { let mut m: MONITORINFO = std::mem::zeroed(); m.cbSize = size_of::<MONITORINFO>() as u32; if GetMonitorInfoW(s as HMONITOR, &mut m) == 0 { return ROOM; } high((m.rcMonitor.bottom - m.rcWork.bottom) as f32 / k) } }
+fn high(free: f32) -> f32 { if (29.5..=60.5).contains(&free) { free } else { ROOM } }
+/// The screens where a maximised window reaches down to the edge, because Windows' taskbar is to hide by itself. There ours goes away as well, and comes when the mouse touches the edge.
+static LOW: Mutex<Vec<isize>> = Mutex::new(vec![]);
+/// Whether somebody wants the bar on such a screen just now.
+fn near(s: isize) -> bool { let r = area(s); let mut p = POINT { x: 0, y: 0 }; unsafe { GetCursorPos(&mut p); } with(|a| { let w = a.wins.iter().find(|w| w.screen == s && w.isle == Isle::Apps); let there = w.is_some_and(|w| !w.film); there && (a.bar.open && w.is_some_and(|w| !w.second) || a.about.is_some_and(|x| x.0 == s) || a.drag.is_some()) || at_edge((p.x, p.y), (r.left, r.top, r.right, r.bottom), if there { w.map_or(2, |w| r.bottom - w.at.1) } else { 2 }) }).unwrap_or(false) }
+fn at_edge(p: (i32, i32), r: (i32, i32, i32, i32), high: i32) -> bool { p.0 >= r.0 && p.0 < r.2 && p.1 >= r.3 - high && p.1 < r.3 }
 fn area(s: isize) -> RECT { unsafe { let mut m: MONITORINFO = std::mem::zeroed(); m.cbSize = size_of::<MONITORINFO>() as u32; GetMonitorInfoW(s as HMONITOR, &mut m); m.rcMonitor } }
 fn show() { with(|a| for w in &mut a.wins { unsafe { let d = GetDC(w.h); let r = w.cv.full(); w.cv.onto(d, r); ReleaseDC(w.h, d); } }); }
 /// A film or a game fills the first screen: then nothing of ours is there. The uppermost window of any size counts, whoever is in front.
 unsafe extern "system" fn film_(h: HWND, l: LPARAM) -> i32 { unsafe {
-    let f = &mut *(l as *mut (RECT, u32, bool)); let mut r: RECT = std::mem::zeroed(); if IsWindowVisible(h) == 0 || IsIconic(h) != 0 || GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT != 0 || GetWindowRect(h, &mut r) == 0 { return 1; } let s = f.0;
+    let f = &mut *(l as *mut (RECT, u32, u8)); let mut r: RECT = std::mem::zeroed(); if IsWindowVisible(h) == 0 || IsIconic(h) != 0 || GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT != 0 || GetWindowRect(h, &mut r) == 0 { return 1; } let s = f.0;
     let (w, hh) = (r.right.min(s.right) - r.left.max(s.left), r.bottom.min(s.bottom) - r.top.max(s.top)); if w < 300 || hh < 300 { return 1; } let mut c = 0u32; DwmGetWindowAttribute(h, DWMWA_CLOAKED as u32, &mut c as *mut _ as _, 4); let p = owner(h); if c != 0 || p == std::process::id() { return 1; }
     let mut b = [0u16; 32]; let n = GetClassNameW(h, b.as_mut_ptr(), 32).max(0) as usize; let n = String::from_utf16_lossy(&b[..n]); if n.starts_with("Noren-") || p == f.1 && n != "CabinetWClass" { return 1; }
-    f.2 = r.left <= s.left && r.top <= s.top && r.right >= s.right && r.bottom >= s.bottom; 0
+    // A maximised window with its title fills the screen too if Windows' taskbar hides by itself. That is no film.
+    if r.left <= s.left && r.top <= s.top && r.right >= s.right && r.bottom >= s.bottom { f.2 = if IsZoomed(h) != 0 && GetWindowLongW(h, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION { 2 } else { 1 }; } 0
 } }
 /// Every screen by itself: a film on one leaves the other alone.
 fn film() { unsafe { let mut screens: Vec<isize> = with(|a| a.wins.iter().map(|w| w.screen).collect()).unwrap_or_default(); screens.dedup(); let o = owner(theirs());
-    for s in screens { let mut f = (area(s), o, false); EnumWindows(Some(film_), &mut f as *mut _ as LPARAM); let v = with(|a| { let (rod, open) = (a.bar.rod, a.bar.open); a.wins.iter_mut().filter(|w| w.screen == s).filter_map(|w| { let new = w.film != f.2 || !w.shown; w.film = f.2; w.shown = true; new.then_some((w.h, f.2 || rod && w.isle == Isle::Clock || !open && w.isle == Isle::Box)) }).collect::<Vec<_>>() }).unwrap_or_default(); if v.is_empty() { continue; }
-        for (h, away) in v { /* Before it is seen: a window that gets its glass afterwards stays grey. */ if !away { dress(h); } SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | if away { SWP_HIDEWINDOW } else { SWP_SHOWWINDOW }); if !away { fresh(h); } } if !f.2 { show(); } } } }
+    for s in screens { let mut f = (area(s), o, 0u8); EnumWindows(Some(film_), &mut f as *mut _ as LPARAM); { let mut v = LOW.lock().unwrap_or_else(|e| e.into_inner()); v.retain(|x| *x != s); if f.2 == 2 { v.push(s); SetTimer(with(|a| a.wins[0].h).unwrap_or(null_mut()), EDGE, 100, None); } } let away_all = f.2 == 1 || f.2 == 2 && !near(s); let v = with(|a| { let (rod, open) = (a.bar.rod, a.bar.open); a.wins.iter_mut().filter(|w| w.screen == s).filter_map(|w| { let new = w.film != away_all || !w.shown; w.film = away_all; w.shown = true; new.then_some((w.h, away_all || rod && w.isle == Isle::Clock || !open && w.isle == Isle::Box)) }).collect::<Vec<_>>() }).unwrap_or_default(); if v.is_empty() { continue; }
+        for (h, away) in v { /* Before it is seen: a window that gets its glass afterwards stays grey. */ if !away { dress(h); } SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | if away { SWP_HIDEWINDOW } else { SWP_SHOWWINDOW }); if !away { fresh(h); } } if !away_all { show(); } } } }
 /// Two islands on every screen where Windows has a taskbar: only there is room for them.
 fn screens() -> bool { unsafe {
     let first = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) as isize; let mut want = vec![first]; for b in bars() { let s = MonitorFromWindow(b, MONITOR_DEFAULTTONEAREST) as isize; if !want.contains(&s) { want.push(s); } }
@@ -426,7 +442,9 @@ unsafe fn peeked(h: HWND, m: u32, x: i32, y: i32) -> Option<LRESULT> { unsafe {
     }
 } }
 fn chord(k: &[u16]) { unsafe { button::keys(k); } }
-unsafe fn to_front(h: HWND) { unsafe { if IsIconic(h) != 0 { ShowWindowAsync(h, SW_RESTORE); } if SetForegroundWindow(h) == 0 { SwitchToThisWindow(h, 1); } } }
+/// A window with an administrator's rights doesn't let itself be shown or made small by us, Windows refuses it. What its own title bar's menu does it still does when asked.
+unsafe fn ask(h: HWND, how: i32, or: u32) { unsafe { if ShowWindowAsync(h, how) == 0 { PostMessageW(h, WM_SYSCOMMAND, or as usize, 0); } } }
+unsafe fn to_front(h: HWND) { unsafe { if IsIconic(h) != 0 { ask(h, SW_RESTORE, SC_RESTORE); } if SetForegroundWindow(h) == 0 { SwitchToThisWindow(h, 1); } } }
 fn press(i: usize, hand: Hand) { if let Some(k) = with(|a| a.bar.signs.get(i).map(|s| s.key())).flatten() { signs::click(k, hand); } }
 /// Opens or shuts the box of the signs.
 unsafe fn boxes(on: bool) { unsafe { if !on || !with(|a| a.bar.open).unwrap_or(false) { STAYS_OPEN.store(false, SeqCst); } let Some(first) = with(|a| (a.bar.open != on).then(|| { a.bar.open = on; for w in a.wins.iter_mut().filter(|w| w.isle == Isle::Box) { w.shown = false; } a.front = GetForegroundWindow() as isize; a.wins[0].h })).flatten() else { return };
@@ -441,8 +459,8 @@ unsafe fn elsewhere() -> bool { unsafe {
 } }
 unsafe fn does(h: HWND, a: Act, again: bool) { unsafe { if !matches!(a, Act::More | Act::Sign(_)) { boxes(false); } match a {
     Act::Start => { let m = FindWindowW(wide(&crate::class()).as_ptr(), null()); if m.is_null() { std::thread::spawn(|| { let _ = launch::run(&std::env::current_exe().unwrap_or_default().to_string_lossy(), ""); }); } else { AllowSetForegroundWindow(owner(m)); PostMessageW(m, button::CLICK, MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY) as usize, !ROD.load(SeqCst) as isize); } }
-    Act::Item(i) => { let Some((it, front)) = with(|a| a.bar.items.get(i).cloned().map(|i| (i, a.bar.front))).flatten() else { return }; match if again { Click::Open } else { clicked(&it.wins, front) } { Click::Front(h) => to_front(h as HWND), Click::Away(h) => { ShowWindowAsync(h as HWND, SW_MINIMIZE); } Click::Open => { std::thread::spawn(move || if launch::start(&it.app.how, false).is_err() { tell("start"); }); } } }
-    Act::More => { let on = with(|a| a.bar.open).unwrap_or(true); boxes(!on); } Act::Sign(i) => press(i, Hand::Left), Act::Quick => chord(&[VK_LWIN, b'A' as u16]), Act::Tongue => chord(&[VK_LWIN, VK_SPACE]), Act::Way => tongue::turn(), Act::Clock => chord(&[VK_LWIN, b'N' as u16]),
+    Act::Item(i) => { let Some((it, front)) = with(|a| a.bar.items.get(i).cloned().map(|i| (i, a.bar.front))).flatten() else { return }; match if again { Click::Open } else { clicked(&it.wins, front) } { Click::Front(h) => to_front(h as HWND), Click::Away(h) => ask(h as HWND, SW_MINIMIZE, SC_MINIMIZE), Click::Open => { std::thread::spawn(move || if launch::start(&it.app.how, false).is_err() { tell("start"); }); } } }
+    Act::More => { let on = with(|a| a.bar.open).unwrap_or(true); boxes(!on); } Act::Sign(i) => press(i, Hand::Left), Act::Quick => chord(&[VK_LWIN, b'A' as u16]), Act::Tongue => chord(&[VK_LWIN, VK_SPACE]), Act::Way => tongue::turn(), /* Windows 10 has another shortcut for it. */ Act::Clock => if crate::build() < 22000 { chord(&[VK_LWIN, VK_MENU, b'D' as u16]) } else { chord(&[VK_LWIN, b'N' as u16]) },
 } } }
 // ---- in words, for screen readers ----
 
@@ -503,7 +521,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         WM_PAINT => { let mut p = std::mem::zeroed(); let d = BeginPaint(h, &mut p); with(|a| if let Some(w) = a.wins.iter_mut().find(|w| w.h == h) { let r = w.cv.full(); w.cv.onto(d, r); }); EndPaint(h, &p); return 0; }
         NEWS => { with(|a| for (id, p) in std::mem::take(&mut *POST.lock().unwrap_or_else(|e| e.into_inner())) { let p = Arc::new(p); a.pics.insert(id.clone(), p.clone()); for i in a.bar.items.iter_mut().filter(|i| i.id == id) { i.app.pic = Some(p.clone()); } }); place(); return 0; }
         BEAT => return (now() as u64 - BEATEN.load(SeqCst) < (4000.0 * crate::per_ms()) as u64) as LRESULT,
-        WM_TIMER if w == TICK => { BEATEN.store(now() as u64, SeqCst); let mut new = tells(); if settings() { new = true; tells(); next_second(h); place(); for h in with(|a| a.wins.iter().map(|w| w.h).collect::<Vec<_>>()).unwrap_or_default() { dress(h); } } new |= look(); new |= screens(); beside(); windows_own(false); film(); if new { place(); }
+        WM_TIMER if w == TICK => { BEATEN.store(now() as u64, SeqCst); if BY_SWITCH.load(SeqCst) && !wanted() { PostQuitMessage(0); return 0; } let mut new = tells(); if settings() { new = true; tells(); next_second(h); place(); for h in with(|a| a.wins.iter().map(|w| w.h).collect::<Vec<_>>()).unwrap_or_default() { dress(h); } } new |= look(); new |= screens(); beside(); windows_own(false); film(); if new { place(); }
             // Pictures that change by themselves, by day or in turn: nobody says so.
             static BEATS: AtomicU64 = AtomicU64::new(0); if BEATS.fetch_add(1, SeqCst) % 20 == 19 && c::glass() { let at = paper::changed(); if with(|a| a.copied != at).unwrap_or(false) { papers(); } } return 0; }
         PAPER => { let p = std::mem::take(&mut *PAPERS.lock().unwrap_or_else(|e| e.into_inner())); if !p.is_empty() { with(|a| { a.papers = p; a.count += 1; }); place(); } return 0; }
@@ -511,6 +529,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         WM_TIMER if w == HUNG => { KillTimer(h, HUNG); papers(); return 0; }
         WM_DISPLAYCHANGE | WM_DPICHANGED => { screens(); place(); SetTimer(with(|a| a.wins[0].h).unwrap_or(h), HUNG, 700, None); return 0; }
         WM_TIMER if w == BOX => { if !with(|a| a.bar.open).unwrap_or(true) || !dragged() && elsewhere() { let open = with(|a| a.bar.open).unwrap_or(false); if open { boxes(false); } else { KillTimer(h, BOX); film(); } } return 0; }
+        WM_TIMER if w == EDGE => { let v = LOW.lock().unwrap_or_else(|e| e.into_inner()).clone(); if v.is_empty() { KillTimer(h, EDGE); } else if v.iter().any(|s| { let there = near(*s); with(|a| a.wins.iter().any(|w| w.screen == *s && w.isle == Isle::Apps && w.film == there)).unwrap_or(false) }) { film(); } return 0; }
         WM_TIMER if w == SECOND => { if tells() { place(); } next_second(h); return 0; }
         WM_TIMER if w == CLOTHED => { KillTimer(h, CLOTHED); clothed(); return 0; }
         WM_TIMER if w == RENAMED => { KillTimer(h, RENAMED); NAMED.store(false, SeqCst); if look() { place(); } return 0; }
@@ -549,7 +568,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     } DefWindowProcW(h, m, w, l)
 } }
 /// The bar's whole life. 0 when somebody wanted Windows' own back.
-pub fn run(door: u32) -> i32 { unsafe {
+pub fn run(door: u32, kept: bool) -> i32 { unsafe {
+    BY_SWITCH.store(kept, SeqCst);
     if !door::first("bar") { return 0; } launch::around(); let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
     // Awake at once, however busy the PC is.
     let s = PROCESS_POWER_THROTTLING_STATE { Version: 1, ControlMask: 1 | 4, StateMask: 0 }; SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &s as *const _ as _, size_of_val(&s) as u32); windows_sys::Win32::System::Memory::SetProcessWorkingSetSizeEx(GetCurrentProcess(), 12 << 20, 64 << 20, 1 | 8);
@@ -561,7 +581,7 @@ pub fn run(door: u32) -> i32 { unsafe {
     // One of the pinned ones may lie on a server that is off. Then the bar begins without them, and they come when they are there.
     let to = first as isize; WAITS.store(true, SeqCst); std::thread::spawn(move || { let c = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED); let v = pins(); *LATER.lock().unwrap_or_else(|e| e.into_inner()) = Some(v); PostMessageW(to as HWND, PINS, 0, 0); if c.is_ok() { windows::Win32::System::Com::CoUninitialize(); } });
     let mut early = None; let t = Instant::now(); while early.is_none() && t.elapsed() < Duration::from_millis(1500) { std::thread::sleep(Duration::from_millis(1)); early = LATER.lock().unwrap_or_else(|e| e.into_inner()).take(); } if early.is_some() { WAITS.store(false, SeqCst); } ALL.with(|a| *a.borrow_mut() = Some(All { drag: None, ghost: (null_mut(), 0), papers: vec![], count: 0, copied: None, bar: Bar { time, day, ..Bar::new() }, wins: v, pins: early.unwrap_or_default(), known: HashMap::new(), hook: RegisterWindowMessageW(wide("SHELLHOOK").as_ptr()), made: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), over: 0, moves: true, front: 0, fell: 0, lost: 0, trail: vec![], left: (0, 0), peek: None, about: None, set: None, asked: HashSet::new(), pics: HashMap::new() }));
-    settings(); tells(); next_second(first); screens(); papers(); place(); look(); place(); let (r, size) = (area(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) as isize), with(|a| (a.wins[0].cv.px(FINE), a.wins[0].cv.px(48.0))).unwrap_or((16, 48))); signs::begin(first, SIGNS, size.0, (r.left, r.bottom - size.1, r.right - r.left, size.1)); RegisterShellHookWindow(first); { use windows_sys::Win32::UI::Shell::*; let all = SHChangeNotifyEntry { pidl: null_mut(), fRecursive: 1 }; SHChangeNotifyRegister(first, SHCNRF_ShellLevel, (SHCNE_ASSOCCHANGED | SHCNE_UPDATEIMAGE) as i32, FACES, 1, &all); } SetTimer(first, TICK, 500, None); film(); windows_own(false); beside(); crate::log("bar there", &[now()]);
+    settings(); tells(); next_second(first); screens(); papers(); place(); look(); place(); let (r, size) = (area(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) as isize), with(|a| (a.wins[0].cv.px(FINE), a.wins[0].cv.px(room(a.wins[0].screen, a.wins[0].cv.scale)))).unwrap_or((16, 48))); signs::begin(first, SIGNS, size.0, (r.left, r.bottom - size.1, r.right - r.left, size.1)); RegisterShellHookWindow(first); { use windows_sys::Win32::UI::Shell::*; let all = SHChangeNotifyEntry { pidl: null_mut(), fRecursive: 1 }; SHChangeNotifyRegister(first, SHCNRF_ShellLevel, (SHCNE_ASSOCCHANGED | SHCNE_UPDATEIMAGE) as i32, FACES, 1, &all); } SetTimer(first, TICK, 500, None); film(); windows_own(false); beside(); crate::log("bar there", &[now()]); BEATEN.store(now() as u64, SeqCst);
     let mut m = std::mem::zeroed(); while GetMessageW(&mut m, null_mut(), 0, 0) > 0 { TranslateMessage(&m); DispatchMessageW(&m); } bring_back(); 0
 } }
 
@@ -577,6 +597,15 @@ mod tests {
         // Unpinned while open it stays, otherwise it goes.
         assert_eq!(say(&arrange(&two, &pins[..1], &[(2, "b".into(), app("b"))])), "a*[] b[2]"); assert_eq!(say(&arrange(&three, &pins[..1], &[])), "a*[]");
     }
+    #[test]
+    fn as_high_as_windows_leaves_room() { for (free, want) in [(48.0, 48.0), (40.0, 40.0), (30.0, 30.0), (0.0, 48.0), (2.0, 48.0), (90.0, 48.0)] { assert_eq!(high(free), want); } }
+    #[test]
+    fn a_low_bar_has_everything() {
+        for (k, h) in [(1.0, 30.0), (1.0, 40.0), (1.5, 40.0), (1.0, 48.0)] { let mut b = Bar::new(); b.rod = true; (b.time, b.day) = ("23:58".into(), "Wed 30 Sep".into()); b.items = arrange(&[], &[("a".into(), app("a"))], &[(1, "x".into(), app("x"))]); let mut cv = Canvas::new(k); let side = b.beside(false, &mut cv); b.wide(Isle::Apps, false, &mut cv, 800.0 - side - 16.0); let (w, hh) = (cv.px(800.0), cv.px(h)); cv.resize(w, hh); let v = b.draw(Isle::Apps, false, &mut cv); assert!(v.iter().all(|x| x.0.y >= 0 && x.0.bottom() <= hh)); assert!([Act::Start, Act::Item(1), Act::Quick, Act::Clock].iter().all(|a| v.iter().any(|x| x.1 == *a))); cv.png(&crate::home().with_file_name(format!("low {h} {k}.png"))); }
+    }
+    #[test]
+    fn where_windows_taskbar_stands() { let m = (0, 0, 1920, 1080); for (r, side) in [((0, 1040, 1920, 1080), false), ((0, 1078, 1920, 1118), false), ((0, 0, 1920, 40), true), ((0, 0, 62, 1080), true), ((1858, 0, 1920, 1080), true), ((0, 0, 0, 0), false)] { assert_eq!(elsewhere_than_below(r, m), side, "{r:?}"); }
+        for (p, h, on) in [((5, 1079), 2, true), ((5, 1077), 2, false), ((5, 1040), 48, true), ((-1, 1079), 2, false), ((5, 1080), 48, false)] { assert_eq!(at_edge(p, m, h), on); } }
     #[test]
     fn moved_by_hand() {
         let pins = [("a".to_string(), app("a")), ("b".to_string(), app("b"))]; let mut b = Bar::new(); let open = [(1, "x".to_string(), app("x")), (2, "y".to_string(), app("y"))]; b.items = arrange(&[], &pins, &open); let say = |b: &Bar| b.items.iter().map(|i| i.id.as_str()).collect::<String>(); assert_eq!(say(&b), "abxy");

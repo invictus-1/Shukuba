@@ -79,7 +79,7 @@ fn has_room(lang: Lang) {
     { words::set(lang); for l in Look::ALL { for k in [1.0, 1.25] { let mut m = made(k); m.look = l; let tag = lang.tag(); let shot = |m: &mut Menu, n: &str| { show(m); if k == 1.0 { m.cv.png(&d.join(format!("{tag} {} {n}.png", l.name()))); } };
         shot(&mut m, "1"); let r = m.spot_of(&Act::Pin(7)).unwrap(); m.right(r.x + 40, r.y + 20); shot(&mut m, "2 right button"); m.key(Key::Escape, Mods::default()); let r = m.spot_of(&Act::Recent(1)).unwrap(); m.right(r.x + 40, r.y + 20); shot(&mut m, "3 file"); m.key(Key::Escape, Mods::default()); if l == Look::Classic { click(&mut m, Act::Power2); shot(&mut m, "4 power"); m.key(Key::Escape, Mods::default()); } grouped(&mut m); shot(&mut m, "5 groups"); m.act(Act::Group(1)); shot(&mut m, "6 name"); m.key(Key::Escape, Mods::default());
         for p in [Power::ShutDown, Power::Restart, Power::SignOut] { m.act(Act::Power(p)); shot(&mut m, "7 question"); m.act(Act::No); } for c in [2, 5, 1155, 0x80070490] { m.act(Act::Pin(m.pins.iter().position(|p| p.name.starts_with("Studio of")).unwrap())); show(&mut m); m.started("k15", Err(c)); shot(&mut m, "8 failed"); } for s in ["Noren ended three times in two minutes, so Windows' own menu took over. Now it is back.", "Windows' clipboard didn't work. Try again.", "The pinned programs couldn't be saved."] { m.said = Some((words::tr(s).into(), true)); shot(&mut m, "9 said"); } m.fresh();
-        typed(&mut m, "har"); answer(&mut m, &FILES, 1234567, Is::Ready); shot(&mut m, "a typed"); typed(&mut m, "zz"); shot(&mut m, "b looking"); answer(&mut m, &[], 0, Is::Reading(7_204_551)); shot(&mut m, "b first time"); answer(&mut m, &[], 0, Is::Failed); shot(&mut m, "b failed"); m.fresh(); typed(&mut m, "12*12"); shot(&mut m, "c sum"); m.fresh(); typed(&mut m, "a"); shot(&mut m, "c more"); m.fresh(); m.go(View::Set); shot(&mut m, "d settings"); m.behind = Some(Arc::new(Pic { w: 2, h: 2, px: vec![0; 4] })); m.scroll_to_end(); shot(&mut m, "e settings below"); m.go(View::All); shot(&mut m, "f all");
+        typed(&mut m, "har"); answer(&mut m, &FILES, 1234567, Is::Ready); shot(&mut m, "a typed"); typed(&mut m, "zz"); shot(&mut m, "b looking"); answer(&mut m, &[], 0, Is::Reading(7_204_551)); shot(&mut m, "b first time"); answer(&mut m, &[], 0, Is::Failed); shot(&mut m, "b failed"); m.fresh(); typed(&mut m, "12*12"); shot(&mut m, "c sum"); m.fresh(); typed(&mut m, "a"); shot(&mut m, "c more"); m.fresh(); m.go(View::Set); shot(&mut m, "d settings"); m.behind = Some(Arc::new(Pic { w: 2, h: 2, px: vec![0; 4] })); m.scroll_to_end(); shot(&mut m, "e settings below"); { let (one, last) = (m.spot_of(&Act::Look(Look::Classic)).or(m.spot_of(&Act::Daily)).unwrap(), m.spot_of(&Act::Licences).unwrap()); assert!(last.right() <= one.right(), "{tag} {}: the row of buttons is too long, {} of {}", l.name(), last.right(), one.right()); } m.go(View::All); shot(&mut m, "f all");
         // Every page of the settings, a few at a time.
         for p in crate::pages::PAGES { m.fresh(); typed(&mut m, words::tr(p.name)); } 
         for c in &m.cv.cut { let t = c.0.trim_end_matches('…'); if !FILES.iter().any(|f| f.0.starts_with(t) || f.1.starts_with(t)) && !m.recent.iter().any(|r| r.name.starts_with(t)) && !NAMES.iter().any(|n| n.contains(t)) { short.insert(format!("{tag} {}: {:?} needs {} and has {}", l.name(), c.0, c.1, c.2)); } }
@@ -190,6 +190,19 @@ fn typing_and_enter() {
     let mut m = made(1.0); typed(&mut m, "dog"); assert!(m.view == View::Find); m.key(Key::Enter, Mods::default()); m.jobs.retain(|j| !matches!(j, Job::Find(..))); assert!(matches!(&m.jobs[..], [Job::Start { key, .. }] if key == "k7"), "{:?}", m.jobs);
     m.fresh(); m.jobs.clear(); typed(&mut m, " "); assert!(m.view == View::Home); typed(&mut m, "har"); m.key(Key::Digit(2), Mods::default()); m.jobs.retain(|j| !matches!(j, Job::Find(..))); assert!(matches!(&m.jobs[..], [Job::Start { key, .. }] if key == "k26"), "{:?}", m.jobs);
     m.fresh(); m.jobs.clear(); typed(&mut m, "ha"); m.key(Key::Back, Mods::default()); m.key(Key::Back, Mods::default()); assert!(m.view == View::Home); m.key(Key::Escape, Mods::default()); m.jobs.retain(|j| !matches!(j, Job::Find(..))); assert_eq!(m.jobs, [Job::Hide]);
+}
+#[test]
+fn no_bar_beside_one_at_another_edge() {
+    let mut m = made(1.0); m.go(View::Set); m.bar_aside = true; for _ in 0..200 { show(&mut m); if m.spot_of(&Act::Bar).is_some() { break; } m.wheel(-40); } m.jobs.clear(); click(&mut m, Act::Bar); assert!(!m.bar_on && m.jobs.is_empty()); m.bar_on = true; click(&mut m, Act::Bar); assert!(!m.bar_on && !m.jobs.is_empty(), "switching off always works");
+}
+#[test]
+fn the_licences_are_in_it() {
+    for s in ["GNU GENERAL PUBLIC LICENSE", "minisign-verify", "windows-sys", "The standard library of Rust", "IBM Corp", "SIL OPEN FONT LICENSE", "Permission is hereby granted"] { assert!(crate::LICENCES.contains(s), "{s}"); } assert!(!crate::LICENCES.contains("Zakki") && !crate::LICENCES.contains("Kaid"));
+    let mut m = made(1.0); m.go(View::Set); for _ in 0..200 { show(&mut m); if m.spot_of(&Act::Licences).is_some() { break; } m.wheel(-40); } m.jobs.clear(); click(&mut m, Act::Licences); assert!(matches!(&m.jobs[..], [Job::Licences, Job::Hide]));
+}
+#[test]
+fn the_menu_stands_by_the_taskbar() {
+    let m = (0, 0, 1920, 1080); let f = |r| crate::beside_taskbar(r, m, (12, 400), (600, 660), 12); assert_eq!(f((0, 0, 1920, 1040)), (12, 400)); assert_eq!(f((0, 40, 1920, 1080)), (12, 52)); assert_eq!(f((0, 0, 1858, 1080)), (1246, 12)); assert_eq!(f((62, 0, 1920, 1080)), (12, 12)); assert_eq!(f(m), (12, 400));
 }
 #[test]
 fn a_double_click_never_shuts_down() {

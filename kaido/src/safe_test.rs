@@ -126,6 +126,13 @@ fn on_a_stick_and_far_away() {
     for p in [&share, &mapped] { let r = real(&follow(p).unwrap()).unwrap(); println!("     {p} is really {r}"); assert!(r.starts_with(r"\\") && !r.starts_with(r"\\?") && fs::read_dir(&r).unwrap().count() > 0); let (at, rows, _) = crate::list::read(p).unwrap(); assert!(at == r && !rows.is_empty()); assert!(facts(&format!(r"{r}\{}", rows[0].name)).is_some()); }
     assert!(exactly(&share).is_ok()); println!("ok   a folder on another PC, by its name and by its letter");
 }
+/// Tests empty every bin they find. So they may find none but their own, on any drive, whatever lies there.
+#[test]
+fn never_a_real_bin() {
+    let (_g, _d) = ground("own bins"); let own = s(home()).to_lowercase(); let mine = format!(".kaido test {}", std::process::id());
+    for d in 'A'..='Z' { if let Ok((p, _)) = open_bin(d, false) { assert!(p.to_lowercase().starts_with(&own) || p.contains(&mine), "{p}"); } }
+    assert!(all().is_empty() && waiting().is_empty()); assert!(!top('D').ends_with(r"\.kaido"));
+}
 #[test]
 fn back_again() {
     let (_g, d) = ground("back");

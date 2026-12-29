@@ -52,14 +52,16 @@ fn able(d: char) -> bool { unsafe {
     let mut f = [0u16; 32];
     GetVolumeInformationW(root.as_ptr(), null_mut(), 0, null_mut(), null_mut(), null_mut(), f.as_mut_ptr(), 32) != 0 && matches!(String::from_utf16_lossy(&f).trim_end_matches('\0'), "NTFS" | "ReFS")
 } }
+/// Where the bin of a drive lies. The tests have one of their own, each run another: they empty bins, and whoever builds this has a real one.
+pub fn top(d: char) -> String { if cfg!(test) { format!(r"{d}:\.kaido test {}", std::process::id()) } else { format!(r"{d}:\.kaido") } }
 /// The bin on a drive, open, and where it is. `make` makes it if it isn't there yet.
-fn open_bin(d: char, make: bool) -> Res<(String, Handle)> {
+pub fn open_bin(d: char, make: bool) -> Res<(String, Handle)> {
     let own = fs::canonicalize(home()).ok().and_then(|p| p.to_str().map(|s| s.trim_start_matches(r"\\?\").to_string()));
     let place = match own {
         Some(h) if drive_of(&h) == Some(d) => { let p = format!(r"{h}\Bin"); if make { let _ = fs::create_dir(&p); } p }
         _ => {
             if !able(d) { return Err(Why::NoBin); }
-            let (top, sid) = (format!(r"{d}:\.kaido"), who().ok_or(Why::NoBin)?);
+            let (top, sid) = (top(d), who().ok_or(Why::NoBin)?);
             let p = format!(r"{top}\{sid}");
             if make && exactly(&p).is_err() {
                 if !std::path::Path::new(&top).is_dir() { fs::create_dir(&top).map_err(|_| Why::NoBin)?; unsafe { SetFileAttributesW(safe::wide(&top).as_ptr(), FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_DIRECTORY); } }

@@ -17,7 +17,7 @@ impl Shared {
     /// The next one for a hand: what comes from outside, or what is read in here.
     pub fn next(&mut self, outside: bool) -> Option<Key> { let i = self.wants.iter().position(|k| far(&k.0) == outside)?; let k = self.wants.remove(i)?; self.doing.insert(k.clone()); Some(k) } }
 fn far(p: &str) -> bool { snaps::how(crate::list::end(&p.to_lowercase())).is_some() }
-pub struct Pics { s: Arc<(Mutex<Shared>, Condvar)>, have: HashMap<Key, (Option<Pic>, u64)>, turn: u64, bytes: usize, wake: Wake }
+pub struct Pics { s: Arc<(Mutex<Shared>, Condvar)>, have: HashMap<Key, (Option<Pic>, u64)>, /** The signs of programs, more or less colourful than they are, and how much. */ tinged: HashMap<Key, (u32, Vec<u32>)>, turn: u64, bytes: usize, wake: Wake }
 /// A hand with nothing to do for so long goes home.
 pub const HOME: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 /// How long it still waits. By the clock: Windows wakes a waiting one too early now and then, or for nothing, and that is no reason to begin anew.
@@ -43,9 +43,14 @@ pub fn begin() { loop { while HOLD.load(SeqCst) > 0 { thread::sleep(Duration::fr
 pub fn done() { READING.fetch_sub(1, SeqCst); }
 
 impl Pics {
-    pub fn new(wake: Wake) -> Pics { Pics { s: Arc::new((Mutex::new(Shared::default()), Condvar::new())), have: HashMap::new(), turn: 0, bytes: 0, wake } }
+    pub fn new(wake: Wake) -> Pics { Pics { s: Arc::new((Mutex::new(Shared::default()), Condvar::new())), have: HashMap::new(), tinged: HashMap::new(), turn: 0, bytes: 0, wake } }
     /// None: not there yet. Some(None): there is no picture to be had.
     pub fn get(&self, k: &Key) -> Option<Option<&Pic>> { self.have.get(k).map(|p| p.0.as_ref()) }
+    /// The sign of a program, as colourful as somebody wants it.
+    pub fn sign(&mut self, k: &Key) -> Option<Option<(i32, i32, Vec<u32>)>> {
+        let n = crate::theme::vivid(); let Some(p) = self.have.get(k)?.0.as_ref() else { return Some(None) }; if n == 100 { return Some(Some((p.w, p.h, p.px.clone()))); }
+        if self.tinged.len() > 400 { self.tinged.clear(); } let t = self.tinged.entry(k.clone()).or_default(); if t.0 != n { *t = (n, crate::theme::stretch_all(&p.px, n)); } Some(Some((p.w, p.h, t.1.clone())))
+    }
     /// What is wanted now, most important first. Older wishes are dropped.
     pub fn wish(&mut self, v: Vec<Key>) {
         self.turn += 1; let turn = self.turn;
@@ -68,7 +73,7 @@ impl Pics {
     /// What didn't work is tried again.
     pub fn retry(&mut self) { self.have.retain(|_, p| p.0.is_some()); }
     /// Nobody looks: the pictures leave the memory. They are made again when somebody does.
-    pub fn forget(&mut self) { self.wish(vec![]); self.have = HashMap::new(); self.bytes = 0; }
+    pub fn forget(&mut self) { self.wish(vec![]); self.have = HashMap::new(); self.tinged = HashMap::new(); self.bytes = 0; }
     pub fn busy(&self) -> bool { let s = self.s.0.lock().unwrap(); !s.wants.is_empty() || !s.doing.is_empty() }
     pub fn end(&mut self) { let mut s = self.s.0.lock().unwrap(); s.over = true; s.wants.clear(); drop(s); self.s.1.notify_all(); }
 }

@@ -63,8 +63,9 @@ pub fn sift(v: &[Row], ask: &str) -> Vec<u32> {
 
 // ---- words for people ----
 
+/// As Windows writes it, digit for digit: in steps of 1,024 and never rounded up. So a file has the same size here, in Explorer and on most pages it is sent to.
 pub fn size(n: u64) -> String {
-    if n < 1000 { return fill!("{n} B||size", n = n); } let (mut v, mut i) = (n as f64 / 1000.0, 0); while v >= 999.5 && i < 4 { v /= 1000.0; i += 1; } let v = if v < 9.95 { words::tenth(v) } else { format!("{v:.0}") };
+    if n < 1024 { return fill!("{n} B||size", n = n); } let (mut u, mut i) = (1u64 << 10, 0); while n / u >= 1000 && i < 4 { u <<= 10; i += 1; } let h = (n as u128 * 100 / u as u128) as u64; let v = match h { 0..1000 => words::hundredth(h as f64 / 100.0), 1000..10000 => words::tenth((h / 10) as f64 / 10.0), _ => (h / 100).to_string() };
     match i { 0 => fill!("{n} KB||size", n = v), 1 => fill!("{n} MB||size", n = v), 2 => fill!("{n} GB||size", n = v), 3 => fill!("{n} TB||size", n = v), _ => fill!("{n} PB||size", n = v) }
 }
 pub fn number(n: u64) -> String { let s = n.to_string(); let gap = match words::lang() { Lang::De | Lang::Es => '.', Lang::Ru => '\u{a0}', _ => ',' }; let mut o = String::new(); for (i, c) in s.chars().enumerate() { if i > 0 && (s.len() - i) % 3 == 0 { o.push(gap); } o.push(c); } o }
@@ -126,7 +127,8 @@ mod tests {
         sort(&mut v, By::Name, false); assert_eq!(v.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["b", "item 1.txt", "Item 9.PNG", "item 10.png", "png notes.md", "写真 2.txt"]);
         sort(&mut v, By::Size, true); assert_eq!(v[0].name, "b"); assert_eq!(v[1].name, "png notes.md");
         assert_eq!((sift(&v, ".png").len(), sift(&v, "*.PNG item").len(), sift(&v, "png").len(), sift(&v, "写真").len(), sift(&v, "").len(), sift(&v, ".").len()), (2, 2, 3, 1, 6, 5));
-        assert_eq!((size(999), size(1000), size(296_200_000_000), size(999_600), number(405421), files(1)), ("999 B".into(), "1.0 KB".into(), "296 GB".into(), "1.0 MB".into(), "405,421".into(), "1 file".to_string()));
+        assert_eq!((size(999), size(1024), size(296_200_000_000), size(9_519_000_000), number(405421), files(1)), ("999 B".into(), "1.00 KB".into(), "275 GB".into(), "8.86 GB".into(), "405,421".into(), "1 file".to_string()));
+        assert_eq!([1023, 1023 << 10, 95 << 19, u64::MAX].map(size), ["1023 B", "0.99 MB", "47.5 MB", "16383 PB"].map(String::from));
         let now = from_unix(1_798_200_000); assert!(day(now, now).starts_with("Today") && day(now - 864_000_000_000, now).starts_with("Yesterday") && day(0, now).is_empty());
         assert!(key("99999999999999999999999999") > key("5"));
         // The quick way for plain names says the same as the other one.

@@ -97,3 +97,26 @@ fn others_change_an_open_folder() {
     let i = a.shown.iter().position(|i| a.rows[*i as usize].name == "f 15.txt").unwrap(); a.act(Act::Row(i), Mods::default()); let m = mid(&mut a, &Act::Row(i)); a.context(m.0, m.1); assert!(a.menu.is_some()); fs::write(p.join("b late.txt"), "x").unwrap(); assert!(!until(&mut a, 1300, &|a| has(a, "b late.txt"))); assert!(a.menu.is_some());
     a.key(Key::Escape, Mods::default()); assert!(a.menu.is_none()); assert!(until(&mut a, 2500, &|a| has(a, "b late.txt"))); end(a);
 }
+
+/// The slider for the icons' colours: pulled, clicked, step by step, back to its middle, and kept. The signs of programs go along, photos don't.
+#[test]
+fn icons_more_or_less_colourful() {
+    let (_g, d) = ground("Vivid"); let out = d.parent().unwrap().parent().unwrap().join("shots"); fs::create_dir_all(&out).unwrap(); fs::create_dir_all(crate::bin::home()).unwrap(); let none = Mods::default(); fs::create_dir(d.join("Harbour")).unwrap();
+    for n in ["plan.txt", "ferry.mp4", "bells.wav", "boats.zip", "tide.rs", "lamp.exe", "sail.blend"] { fs::write(d.join(n), [7u8; 900]).unwrap(); } fs::write(d.join("dusk.ico"), crate::mark::file(3, &[64])).unwrap();
+    let mut a = new(); a.go(d.to_str().unwrap()); let waits = |a: &mut App| { let t = Instant::now(); let mut quiet = Instant::now(); while quiet.elapsed() < Duration::from_millis(200) { a.draw(1180, 760); if a.news() || a.pics.busy() || a.logos.busy() { quiet = Instant::now(); } assert!(t.elapsed().as_secs() < 20); std::thread::sleep(Duration::from_millis(4)); } }; waits(&mut a);
+    let far = |a: &mut App| -> u64 { a.draw(1180, 760); a.cv.pixels().iter().map(|p| { let v = [16, 8, 0].map(|s| p >> s & 255); (v.iter().max().unwrap() - v.iter().min().unwrap()) as u64 }).sum() };
+    let set = |a: &mut App, n: u8| a.act(Act::Like(K::Vivid, n), none); let mut sums = vec![]; for (n, s) in [(0, "h0 pale"), (8, "h1 as it came"), (18, "h2 colourful")] { set(&mut a, n); sums.push(far(&mut a)); shot(&mut a, &out, s); a.act(Act::View(crate::app::View::Large), none); waits(&mut a); shot(&mut a, &out, &format!("{s}, large")); a.act(Act::View(crate::app::View::Details), none); waits(&mut a); } assert!(sums[0] < sums[1] && sums[1] < sums[2], "{sums:?}");
+    // The page itself. A pull goes with the mouse, also beyond the ends, and nothing is written before it is let go.
+    set(&mut a, 8); a.act(Act::Settings, none); a.act(Act::Part(crate::like::Part::Look), none); shot(&mut a, &out, "h3 slider"); let file = || fs::read_to_string(crate::bin::home().join("settings.txt")).unwrap_or_default(); let b = spot(&mut a, &Act::Vivid); let y = b.y + b.h / 2;
+    a.press(b.x + b.w / 2, y, none, false); assert_eq!(like::get(K::Vivid), 9); assert!(a.moved(b.right() + 300, y + 90)); assert_eq!(like::get(K::Vivid), 18); assert!(file().contains("vivid 8")); shot(&mut a, &out, "h4 pulled"); a.moved(-50, y); assert_eq!(like::get(K::Vivid), 0); a.moved(b.x + b.w * 3 / 4, y); let n = like::get(K::Vivid); assert!((12..=15).contains(&n)); a.release(); assert!(file().contains(&format!("vivid {n}"))); a.moved(b.x, y); assert_eq!(like::get(K::Vivid), n);
+    let t = Instant::now(); a.press(b.x + 20, y, none, false); for i in 0..60 { a.moved(b.x + i * b.w / 60, y); a.draw(1180, 760); } a.release(); println!("a pull: {:.1?} a picture", t.elapsed() / 60);
+    // Twice is the middle. The two ends, one step each and never beyond. A screen reader hears how much.
+    a.press(b.x + 3, y, none, true); a.release(); assert_eq!((like::get(K::Vivid), crate::theme::vivid()), (8, 100)); let m = mid(&mut a, &Act::Tinge(true)); a.press(m.0, m.1, none, false); a.release(); assert_eq!(like::get(K::Vivid), 9); a.act(Act::Tinge(false), none); a.act(Act::Tinge(false), none); assert_eq!(like::get(K::Vivid), 7); for _ in 0..30 { a.act(Act::Tinge(false), none); } assert_eq!(like::get(K::Vivid), 0); for _ in 0..30 { a.act(Act::Tinge(true), none); } assert_eq!(like::get(K::Vivid), 18);
+    a.draw(1180, 760); let says = |a: &App| a.describe().nodes.iter().map(|n| n.name.clone()).collect::<Vec<_>>(); assert!(says(&a).iter().any(|s| s == "Colour of the icons: 200 %")); a.ring = None; for _ in 0..60 { a.round(false); assert_ne!(a.ring, Some(Act::Vivid)); }
+    for t in [3, 4, 7] { a.act(Act::Theme(t), none); shot(&mut a, &out, &format!("h5 {}", crate::theme::ALL[t].name)); } a.act(Act::Theme(0), none); a.draw(560, 420); a.cv.png(&out.join("h6 narrow.png")); a.act(Act::AsItCame(crate::like::Part::Look), none); assert_eq!((like::get(K::Vivid), crate::theme::sign(crate::theme::Hue::Folder)), (8, crate::theme::more(crate::theme::Hue::Folder))); end(a);
+}
+/// Right after the PC was switched on there is no time "twenty seconds ago", and asking for it ends the program.
+#[test]
+fn no_time_before_the_start() {
+    let bad = ["Instant::now()", " - "].concat(); for f in fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap().flatten() { let s = fs::read_to_string(f.path()).unwrap_or_default(); assert!(!s.contains(&bad), "{:?}", f.file_name()); }
+}

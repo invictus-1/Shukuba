@@ -8,7 +8,7 @@ type Key = (String, i32);
 #[derive(Default)]
 struct Shared { wants: Vec<(Key, u32)>, doing: usize, done: Vec<(Key, u32, Option<Pic>)>, over: bool }
 /// `age` goes up when Windows says that files are opened by other programs now. Until the new one is here, the old one stays in view.
-pub struct Logos { s: Arc<(Mutex<Shared>, Condvar)>, have: HashMap<Key, (u32, Option<Option<Pic>>)>, age: u32, on: bool, wake: Wake }
+pub struct Logos { s: Arc<(Mutex<Shared>, Condvar)>, have: HashMap<Key, (u32, Option<Option<Pic>>)>, /** More or less colourful than they are, and how much. */ tinged: HashMap<Key, (u32, Pic)>, age: u32, on: bool, wake: Wake }
 #[derive(Debug, PartialEq)]
 pub enum Is<'a> { Here(&'a Pic), /** Nobody opens such a file. */ None, Soon }
 
@@ -16,18 +16,19 @@ pub enum Is<'a> { Here(&'a Pic), /** Nobody opens such a file. */ None, Soon }
 fn asks(ext: &str) -> bool { !ext.is_empty() && ext.len() <= 40 && !matches!(ext, "exe" | "lnk" | "url" | "msi" | "scr" | "ico" | "cur" | "ani" | "dll" | "sys") && !ext.contains(['\\', '/', '"', '*', '?', '<', '>', '|', ':', '\0']) }
 
 impl Logos {
-    pub fn new(wake: Wake) -> Logos { Logos { s: Default::default(), have: HashMap::new(), age: 0, on: false, wake } }
+    pub fn new(wake: Wake) -> Logos { Logos { s: Default::default(), have: HashMap::new(), tinged: HashMap::new(), age: 0, on: false, wake } }
     pub fn get(&mut self, ext: &str, size: i32) -> Is<'_> {
         if !asks(ext) || !(8..=256).contains(&size) { return Is::None; } let k = (ext.to_string(), size);
         if self.have.get(&k).is_none_or(|h| h.0 != self.age) {
             // A drive full of odd endings: begin anew, rather than keep all of them.
-            if self.have.len() > 600 { self.have.clear(); } let old = self.have.remove(&k).and_then(|h| h.1); self.have.insert(k.clone(), (self.age, old));
+            if self.have.len() > 600 { self.have.clear(); self.tinged.clear(); } let old = self.have.remove(&k).and_then(|h| h.1); self.have.insert(k.clone(), (self.age, old));
             if !self.on { self.on = true; let (s, w) = (self.s.clone(), self.wake.clone()); std::thread::spawn(move || hand(&s, &w)); } self.s.0.lock().unwrap().wants.push((k.clone(), self.age)); self.s.1.notify_all();
         }
+        let n = crate::theme::vivid(); if n == 100 { if !self.tinged.is_empty() { self.tinged = HashMap::new(); } } else if let Some(Some(p)) = &self.have[&k].1 { if self.tinged.get(&k).is_none_or(|t| t.0 != n) { let p = Pic { w: p.w, h: p.h, px: crate::theme::stretch_all(&p.px, n) }; self.tinged.insert(k.clone(), (n, p)); } return Is::Here(&self.tinged[&k].1); }
         match &self.have[&k].1 { Some(Some(p)) => Is::Here(p), Some(None) => Is::None, None => Is::Soon }
     }
     /// Takes in what was found. True if there is something new.
-    pub fn take(&mut self) -> bool { let d = std::mem::take(&mut self.s.0.lock().unwrap().done); let any = !d.is_empty(); for (k, age, p) in d { if age == self.age { self.have.insert(k, (age, Some(p))); } } any }
+    pub fn take(&mut self) -> bool { let d = std::mem::take(&mut self.s.0.lock().unwrap().done); let any = !d.is_empty(); for (k, age, p) in d { if age == self.age { self.tinged.remove(&k); self.have.insert(k, (age, Some(p))); } } any }
     /// Files may be opened by other programs now.
     pub fn again(&mut self) { self.age += 1; self.s.0.lock().unwrap().wants.clear(); }
     pub fn busy(&self) -> bool { let s = self.s.0.lock().unwrap(); !s.wants.is_empty() || s.doing > 0 || !s.done.is_empty() }

@@ -4,7 +4,7 @@ use crate::{bin, words::key};
 use std::{collections::BTreeSet, sync::{atomic::{AtomicU8, Ordering::Relaxed}, Mutex}};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum K { Glass, Tabs, Rows, Size, Motion, View, Hidden, Ends, First, Open, Dates, Start, From, Others, Zakki, Shoko, Saihai, Ask, Often, Drives, Logos, Panel, Counts, Daily, Openers }
+pub enum K { Glass, Tabs, Rows, Size, Motion, View, Hidden, Ends, First, Open, Dates, Start, From, Others, Zakki, Shoko, Saihai, Ask, Often, Drives, Logos, Panel, Counts, Daily, Openers, Vivid }
 /// The pages under Settings.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Part { Look, Side, Folders, Menu, Bin, Windows, Language, Updates }
@@ -12,10 +12,11 @@ impl Part {
     pub const ALL: [Part; 8] = [Part::Look, Part::Side, Part::Folders, Part::Menu, Part::Bin, Part::Windows, Part::Language, Part::Updates];
     pub fn words(self) -> &'static str { match self { Part::Look => key("Look||settings: how Kaidō looks"), Part::Side => key("Left side||settings"), Part::Folders => key("Folders||settings"), Part::Menu => key("Right-click menu"), Part::Bin => key("Deleting"), Part::Windows => key("With Windows||settings: how Kaidō works together with Windows"), Part::Language => key("Language"), Part::Updates => key("Updates") } }
 }
-pub struct Wish { pub k: K, name: &'static str, pub part: Part, pub title: &'static str, pub help: &'static str, pub ways: &'static [&'static str], first: u8 }
+pub struct Wish { pub k: K, name: &'static str, pub part: Part, pub title: &'static str, pub help: &'static str, pub ways: &'static [&'static str], pub first: u8 }
 
 const SHOW: &str = key("Show"); const HIDE: &str = key("Hide||settings: don't show it");
-pub static ALL: [Wish; 25] = [
+pub static ALL: [Wish; 26] = [
+    /* A slider: its steps have no names. */ Wish { k: K::Vivid, name: "vivid", part: Part::Look, title: key("Colour of the icons"), help: key("How colourful folders and the icons of files and programs are. Your photos and videos stay as they are."), ways: &[""; 19], first: 8 },
     Wish { k: K::Glass, name: "glass", part: Part::Look, title: key("Transparency"), help: key("What lies behind Kaidō shines through, softly blurred. Words stay readable in every theme."), ways: &[key("Off||settings"), key("Soft||settings: a little transparent"), key("Clear||settings: more transparent")], first: 1 },
     Wish { k: K::Tabs, name: "tabs", part: Part::Look, title: key("Tabs"), help: key("At the very top, or above the list, where they only show when several folders are open."), ways: &[key("At the top||settings: the tabs"), key("Above the list||settings: the tabs")], first: 0 },
     Wish { k: K::Panel, name: "panel", part: Part::Look, title: key("Preview beside the list"), help: key("What is in the chosen file, without opening it. Alt + P shows and hides it."), ways: &[HIDE, SHOW], first: 0 },
@@ -43,7 +44,7 @@ pub static ALL: [Wish; 25] = [
     Wish { k: K::Ask, name: "ask", part: Part::Bin, title: key("A folder goes into the bin"), help: key("It can be put back either way. Deleting for good always asks."), ways: &[key("After a question"), key("At once||settings: without a question")], first: 0 },
 ];
 /// What each of them is now, by its place in `K`. 255: nobody chose, so it is as it came.
-static NOW: [AtomicU8; 25] = [const { AtomicU8::new(255) }; 25];
+static NOW: [AtomicU8; 26] = [const { AtomicU8::new(255) }; 26];
 pub fn wish(k: K) -> &'static Wish { ALL.iter().find(|w| w.k == k).unwrap() }
 pub fn get(k: K) -> u8 { let v = NOW[k as usize].load(Relaxed); if v == 255 { wish(k).first } else { v } }
 fn file() -> std::path::PathBuf { bin::home().join("settings.txt") }
@@ -56,7 +57,9 @@ pub fn load() {
     *HIDDEN.lock().unwrap() = std::fs::read_to_string(hidden_file()).unwrap_or_default().lines().filter(|l| !l.is_empty()).take(300).map(String::from).collect();
 }
 pub fn set(k: K, v: u8) { if (v as usize) < wish(k).ways.len() { NOW[k as usize].store(v, Relaxed); save(); } }
-fn save() { write(&file(), &ALL.iter().filter_map(|w| { let v = NOW[w.k as usize].load(Relaxed); (v != 255).then(|| format!("{} {v}\n", w.name)) }).collect::<String>()); }
+/// Only to look at, while somebody pulls the slider. `save` keeps it.
+pub fn try_on(k: K, v: u8) { if (v as usize) < wish(k).ways.len() { NOW[k as usize].store(v, Relaxed); } }
+pub fn save() { write(&file(), &ALL.iter().filter_map(|w| { let v = NOW[w.k as usize].load(Relaxed); (v != 255).then(|| format!("{} {v}\n", w.name)) }).collect::<String>()); }
 /// How many stand under "Used often". 0: it is off.
 pub fn often() -> usize { match get(K::Often) { 7 => 0, n => n as usize + 4 } }
 /// A page as it came. False: it was already.

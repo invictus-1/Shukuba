@@ -226,7 +226,7 @@ impl App {
                 if small > 0 && i as i32 == small { self.cv.fill(R::new(b.x + side, y - px(self, 4.0), inner, px(self, 1.0).max(1)), edge()); } else if l.gap && i > 0 { self.cv.fill(R::new(b.x + side, y + sep / 2, inner, px(self, 1.0).max(1)), edge()); y += sep; }
                 let r = R::new(b.x + side, y, inner, row); y += row; rows.push(r); if r.bottom() < in_it.y || r.y > in_it.bottom() { continue; } if self.hit(r, act) && !l.off || keyed || open { self.cv.round(r, 6.0, chosen()); }
                 let s = px(self, 17.0); let (ix, iy) = (r.x + px(self, 9.0), r.y + (row - s) / 2); let c = if l.off { muted() } else { ink() };
-                match &l.face { Face::None => if l.on { self.cv.icon(path::CHECK, ix, iy, s, road()); }, Face::Own(d) => self.cv.icon(d, ix, iy, s, if l.on { road() } else if l.off { faint() } else { hue(d) }), Face::Pic(p) => self.cv.face(p, R::new(ix, iy, s, s)), Face::Exe(e) => if let Some(p) = kin::face(e, 32, &self.wake) { self.cv.face(&p, R::new(ix, iy, s, s)); } }
+                match &l.face { Face::None => if l.on { self.cv.icon(path::CHECK, ix, iy, s, road()); }, Face::Own(d) => self.cv.icon(d, ix, iy, s, if l.on { road() } else if l.off { faint() } else { hue(d) }), Face::Pic(p) => self.cv.face(&tinged(p), R::new(ix, iy, s, s)), Face::Exe(e) => if let Some(p) = kin::face(e, 32, &self.wake) { self.cv.face(&tinged(&p), R::new(ix, iy, s, s)); } }
                 let t = R::new(r.x + px(self, 36.0), r.y, r.right() - px(self, 12.0) - r.x - px(self, 36.0), r.h); let mut room = t.w; if l.more.is_some() { let s = px(self, 13.0); self.cv.icon(path::RIGHT, t.right() - s, r.y + (row - s) / 2, s, muted()); room -= px(self, 18.0); } else if !l.key.is_empty() { let k = words::keys(l.key); room -= self.cv.width(CAPTION, &k) + px(self, 10.0); } self.cv.text(BODY, R::new(t.x, t.y, room, t.h), c, &l.words); if l.more.is_none() && !l.key.is_empty() { self.cv.text_r(CAPTION, t, muted(), &words::keys(l.key)); }
             }
             self.cv.unclip(old); let s = px(self, 11.0); let k = &mut m.cards[c]; k.rows = rows; k.lines = lines; if k.roll > 0 { self.cv.icon(path::UP, b.x + (w - s) / 2, b.y - px(self, 1.0), s, road()); } if k.roll < k.most { self.cv.icon(path::DOWN, b.x + (w - s) / 2, b.bottom() - s + px(self, 1.0), s, road()); }
@@ -235,10 +235,12 @@ impl App {
         self.menu = Some(m);
     }
 }
+/// A program's picture, as colourful as somebody wants it. They are small and few.
+fn tinged(p: &crate::others::Pic) -> std::borrow::Cow<'_, crate::others::Pic> { let n = crate::theme::vivid(); if n == 100 { std::borrow::Cow::Borrowed(p) } else { std::borrow::Cow::Owned(crate::others::Pic { w: p.w, h: p.h, px: crate::theme::stretch_all(&p.px, n) }) } }
 /// The colour of a drawing in the menu: the same as wherever else it stands.
 pub(super) fn hue(d: &str) -> u32 { match d {
-    path::TRASH => bad(), path::OPEN | path::FOLDER | path::TAB => more(Hue::Folder), path::CUT | path::INFO | path::BOOKMARK | path::PIN => more(Hue::Second), path::COPY | path::PASTE | path::SEARCH => more(Hue::Program), path::PEN | path::PLUS | path::UPDATE => more(Hue::Making), path::PICTURE => more(Hue::Picture),
-    path::LINK | path::CODE | path::PROMPT => more(Hue::Code), path::PIE | path::SORT | path::LOCK => more(Hue::Film), path::GRID | path::NINE | path::AGAIN | path::UNDO => more(Hue::Third), path::SHORTCUT => more(Hue::Packed), _ => muted() } }
+    path::TRASH => sign_bad(), path::OPEN | path::FOLDER | path::TAB => sign(Hue::Folder), path::CUT | path::INFO | path::BOOKMARK | path::PIN => sign(Hue::Second), path::COPY | path::PASTE | path::SEARCH => sign(Hue::Program), path::PEN | path::PLUS | path::UPDATE => sign(Hue::Making), path::PICTURE => sign(Hue::Picture),
+    path::LINK | path::CODE | path::PROMPT => sign(Hue::Code), path::PIE | path::SORT | path::LOCK => sign(Hue::Film), path::GRID | path::NINE | path::AGAIN | path::UNDO => sign(Hue::Third), path::SHORTCUT => sign(Hue::Packed), _ => muted() } }
 fn unwanted(name: &str) -> bool { let k = match name { "Zakki" => K::Zakki, "Shoko" => K::Shoko, "Saihai" => K::Saihai, _ => K::Openers }; like::get(k) == 1 }
 fn nothing() -> Line { Line { off: true, ..line(tr("Nothing here"), Act::Nothing, "", "") } }
 /// The folder something lies in, and its name there. A drive lies in none.

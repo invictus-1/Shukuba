@@ -188,8 +188,8 @@ mod tests {
     }
     #[test]
     fn numbers_and_sizes() {
-        use crate::list::{number, size}; assert_eq!((number(1234567), size(1_500_000)), ("1,234,567".into(), "1.5 MB".into()));
-        set(Lang::De); assert_eq!((number(1234567), size(1_500_000)), ("1.234.567".into(), "1,5 MB".into())); set(Lang::Ru); assert_eq!((number(1234567), size(1_500_000)), ("1\u{a0}234\u{a0}567".into(), "1,5 МБ".into()));
+        use crate::list::{number, size}; assert_eq!((number(1234567), size(1_500_000)), ("1,234,567".into(), "1.43 MB".into()));
+        set(Lang::De); assert_eq!((number(1234567), size(1_500_000)), ("1.234.567".into(), "1,43 MB".into())); set(Lang::Ru); assert_eq!((number(1234567), size(1_500_000)), ("1\u{a0}234\u{a0}567".into(), "1,43 МБ".into()));
     }
     #[test]
     fn a_long_language_for_tests() {

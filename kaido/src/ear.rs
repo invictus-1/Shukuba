@@ -46,8 +46,8 @@ fn round(e: &mut Ear, since: Duration) -> Duration {
 pub fn start(home: &Path) {
     let first = with(|e| { e.home = home.into(); !std::mem::replace(&mut e.on, true) }); if !first { return; } let home = home.to_path_buf();
     std::thread::spawn(move || {
-        crate::safe::calm(); let v: Vec<Heard> = ('A'..='Z').filter_map(|c| Heard::load(&home, c)).collect(); let mut e = EAR.lock().unwrap_or_else(|e| e.into_inner()); if let Some(e) = e.as_mut() { for h in v { if !e.v.iter().any(|o| o.letter == h.letter) { e.v.push(h); } } } let mut last = Instant::now() - Duration::from_secs(20);
-        loop { let Some(x) = e.as_mut() else { return }; if x.over { return; } let wait = round(x, last.elapsed()); last = Instant::now(); e = TURN.wait_timeout_while(e, wait, |e| e.as_ref().is_some_and(|e| !e.over)).unwrap_or_else(|e| e.into_inner()).0; }
+        crate::safe::calm(); let v: Vec<Heard> = ('A'..='Z').filter_map(|c| Heard::load(&home, c)).collect(); let mut e = EAR.lock().unwrap_or_else(|e| e.into_inner()); if let Some(e) = e.as_mut() { for h in v { if !e.v.iter().any(|o| o.letter == h.letter) { e.v.push(h); } } } /* Not a time before now: right after the PC was switched on there is none. */ let mut last: Option<Instant> = None;
+        loop { let Some(x) = e.as_mut() else { return }; if x.over { return; } let wait = round(x, last.map_or(Duration::from_secs(20), |l| l.elapsed())); last = Some(Instant::now()); e = TURN.wait_timeout_while(e, wait, |e| e.as_ref().is_some_and(|e| !e.over)).unwrap_or_else(|e| e.into_inner()).0; }
     });
 }
 /// Kaidō ends: what was heard is written down.

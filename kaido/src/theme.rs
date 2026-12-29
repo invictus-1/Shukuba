@@ -44,7 +44,8 @@ pub fn accent(i: usize) -> Option<u32> { Some(OWN[i].load(Relaxed)).filter(|c| *
 fn accents() -> std::path::PathBuf { bin::home().join("accents.txt") }
 pub fn choose(c: Option<u32>) { OWN[index()].store(c.map_or(NONE, |c| c & 0xffffff), Relaxed); put(index()); like::write(&accents(), &ALL.iter().enumerate().filter_map(|(i, t)| accent(i).map(|c| format!("{} {c:06x}\n", t.name))).collect::<String>()); }
 /// As light or as deep as it has to be, so that words in it can be read on all of these.
-fn fit(c: u32, on: &[u32], dark: bool) -> u32 { (0..=255).map(|n| blend(if dark { 0xffffff } else { 0 }, c, n)).find(|c| on.iter().all(|b| against(*c, *b) >= 4.6)).unwrap_or(c) }
+fn fit(c: u32, on: &[u32], dark: bool) -> u32 { seen(c, on, dark, 4.6) }
+fn seen(c: u32, on: &[u32], dark: bool, least: f32) -> u32 { (0..=255).map(|n| blend(if dark { 0xffffff } else { 0 }, c, n)).find(|c| on.iter().all(|b| against(*c, *b) >= least)).unwrap_or(c) }
 /// The theme with another colour for its road.
 fn coloured(t: &Theme, c: u32) -> Theme {
     let road = fit(c, &[t.bg, t.panel, over(t)], t.dark); let ink = blend(0, road, 215); let on = if against(ink, road) >= against(0xffffff, road) { ink } else { 0xffffff };
@@ -54,7 +55,7 @@ fn coloured(t: &Theme, c: u32) -> Theme {
 /// A theme as it is worn.
 pub fn worn(i: usize) -> Theme { accent(i).map_or(ALL[i], |c| coloured(&ALL[i], c)) }
 /// Every reader has the old one or the new one, never a mixture. The old ones stay: somebody may be drawing with one.
-fn put(i: usize) { NOW.store(i, Relaxed); let p = if accent(i).is_some() { Box::leak(Box::new(worn(i))) as *const Theme } else { &ALL[i] as *const Theme }; WORN.store(p as *mut Theme, Release); tune(); }
+fn put(i: usize) { NOW.store(i, Relaxed); let p = if accent(i).is_some() { Box::leak(Box::new(worn(i))) as *const Theme } else { &ALL[i] as *const Theme }; WORN.store(p as *mut Theme, Release); tune(); tinge(); }
 fn file() -> std::path::PathBuf { bin::home().join("theme.txt") }
 pub fn load() {
     for a in &OWN { a.store(NONE, Relaxed); } for l in std::fs::read_to_string(accents()).unwrap_or_default().lines() { if let Some((i, c)) = l.split_once(' ').and_then(|(n, c)| Some((ALL.iter().position(|t| t.name == n)?, u32::from_str_radix(c.trim(), 16).ok().filter(|c| *c <= 0xffffff)?))) { OWN[i].store(c, Relaxed); } }
@@ -63,6 +64,24 @@ pub fn load() {
 /// Only to look at. Nothing is kept.
 pub fn try_on(i: usize) { put(i.min(ALL.len() - 1)); }
 pub fn wear(i: usize) { let i = i.min(ALL.len() - 1); put(i); let _ = std::fs::write(file(), ALL[i].name); }
+
+// ---- how colourful the icons are ----
+
+/// Of 100: from nearly grey to twice as strong, in steps of the slider. 100 is as each theme came.
+pub fn share(n: u8) -> u32 { 20 + 10 * n as u32 }
+pub fn vivid() -> u32 { share(like::get(K::Vivid)) }
+/// Nearer to the grey that is just as light, or further from it. What is strong already gains less, and nothing passes `top`, so nothing glares.
+fn stretch(c: [f32; 3], n: u32, top: f32) -> [f32; 3] {
+    let y = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]; let (hi, lo) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2])); let by = n as f32 / 100.0; let by = if by > 1.0 && hi > 0.0 { 1.0 + (by - 1.0) * (1.0 - 0.6 * (hi - lo) / hi) } else { by }; c.map(|v| (y + (v - y) * by).clamp(0.0, top))
+}
+pub fn stretched(c: u32, n: u32) -> u32 { if n == 100 { return c; } let v = stretch([16, 8, 0].map(|s| (c >> s & 255) as f32), n, 255.0).map(|v| v.round() as u32); v[0] << 16 | v[1] << 8 | v[2] }
+/// The same for a picture, whose colours are weakened by how much is seen through them.
+pub fn stretch_all(px: &[u32], n: u32) -> Vec<u32> { px.iter().map(|p| { let a = p >> 24; if a == 0 { return *p; } let v = stretch([16, 8, 0].map(|s| (p >> s & 255) as f32), n, a as f32).map(|v| v.round() as u32); a << 24 | v[0] << 16 | v[1] << 8 | v[2] }).collect() }
+/// The colours of the icons in this theme, and last the one for deleting. As strong as wished, but always to be seen on whatever they stand.
+static SIGNS: [AtomicU32; 12] = [const { AtomicU32::new(0) }; 12];
+pub fn tinge() { let t = now(); let n = vivid(); for (i, s) in SIGNS.iter().enumerate() { let c = t.more.get(i).copied().unwrap_or(t.bad); s.store(if n == 100 { c } else { seen(stretched(c, n), &[t.bg, t.panel, t.tint, over(t)], t.dark, 3.0) }, Relaxed); } }
+pub fn sign(m: Hue) -> u32 { SIGNS[m as usize].load(Relaxed) }
+pub fn sign_bad() -> u32 { SIGNS[11].load(Relaxed) }
 
 // ---- transparency ----
 
@@ -132,6 +151,14 @@ mod tests {
     fn readable(who: &str) {
         for (what, a, b) in [("ink", ink(), bg()), ("ink on a row", ink(), hover()), ("ink chosen", ink(), chosen()), ("ink on a button", ink(), raised()), ("ink above", ink(), above()), ("muted", muted(), bg()), ("muted on a row", muted(), hover()), ("muted chosen", muted(), chosen()), ("muted above", muted(), above()), ("road", road(), bg()), ("road on a panel", road(), panel()), ("on the road", on_road(), road()), ("on the road, hot", on_road(), road_hot()), ("bad", bad(), bg()), ("bad above", bad(), above())] { let n = against(a, b); assert!(n >= 4.5, "{who}: {what} {n:.2}"); }
         for (i, c) in now().more.into_iter().enumerate() { for (what, b) in [("panel", panel()), ("ground", bg()), ("chosen", chosen()), ("above", above())] { let n = against(c, b); assert!(n >= 3.0, "{who}: colour {i} on {what} {n:.2}"); let n = against(softly(c), b); assert!(n >= 4.5, "{who}: words in colour {i} on {what} {n:.2}"); } }
+    }
+    /// However far the slider is pulled: every icon can be seen in every theme, the middle changes nothing, and it goes one way all along.
+    #[test]
+    fn icons_as_colourful_as_wished() {
+        let far = |c: u32| { let v = [16, 8, 0].map(|s| (c >> s & 255) as i32); v.iter().max().unwrap() - v.iter().min().unwrap() }; let most = like::wish(K::Vivid).ways.len() as u8; assert_eq!((share(0), share(like::wish(K::Vivid).first), share(most - 1)), (20, 100, 200));
+        for (i, t) in ALL.iter().enumerate() { let mut sums = vec![]; for n in 0..most { like::try_on(K::Vivid, n); put(i); let v: Vec<u32> = SIGNS.iter().map(|s| s.load(Relaxed)).collect(); for c in &v { for b in [bg(), panel(), chosen(), above()] { assert!(against(*c, b) >= 2.99, "{}: {c:06x} at {n}", t.name); } } if share(n) == 100 { assert_eq!(v[..11], t.more); assert_eq!(v[11], t.bad); } sums.push(v.iter().map(|c| far(*c)).sum::<i32>()); } println!("{}: {sums:?}", t.name); assert!(sums.windows(2).all(|w| w[1] >= w[0] - 6) && sums[0] * 3 < sums[8] && sums[18] > sums[8] * 11 / 10, "{}: {sums:?}", t.name); }
+        // A picture: what is seen through stays, and nothing is brighter than its share.
+        let p = [0, 0xff80_4020, 0x4030_1008, 0xffff_ffff, 0x8080_0000, 0xff00_0000]; for n in [20, 60, 140, 200] { for (a, b) in p.iter().zip(stretch_all(&p, n)) { assert_eq!(a >> 24, b >> 24); assert!([16, 8, 0].iter().all(|s| b >> s & 255 <= b >> 24)); } } let v = stretch_all(&p, 200); assert_eq!((v[0], v[3], v[5]), (0, 0xffff_ffff, 0xff00_0000)); assert!(far(v[1]) > far(p[1])); like::try_on(K::Vivid, 8); put(0);
     }
     #[test]
     fn every_word_can_be_read() { for (i, t) in ALL.iter().enumerate() { put(i); readable(t.name); } put(0); }

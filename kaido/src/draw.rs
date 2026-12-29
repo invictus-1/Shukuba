@@ -34,7 +34,7 @@ impl App {
     /// its path, time and size). Until it is known nothing is drawn: a moment later the right one is there, instead of two one after the other.
     pub fn emblem(&mut self, low: &str, own: Option<pics::Key>, sort: Sort, q: R, c: u32, dim: bool) {
         if sort == Sort::Folder || like::get(K::Logos) == 1 { return self.mark(sort, q.x, q.y, q.w, c); }
-        if let Some(k) = own { let old = self.pics.get(&k).map(|p| p.map(|p| if dim { logos::pale(&others::Pic { w: p.w, h: p.h, px: p.px.clone() }).px } else { p.px.clone() }).map(|v| (p.map_or((0, 0), |p| (p.w, p.h)), v))); self.wished.push(k); match old { Some(Some(((w, h), v))) => self.cv.picture(q.x + (q.w - w) / 2, q.y + (q.h - h) / 2, w, h, &v), Some(None) => self.mark(sort, q.x, q.y, q.w, c), None => {} } return; }
+        if let Some(k) = own { let old = self.pics.sign(&k).map(|p| p.map(|(w, h, px)| ((w, h), if dim { logos::pale(&others::Pic { w, h, px }).px } else { px }))); self.wished.push(k); match old { Some(Some(((w, h), v))) => self.cv.picture(q.x + (q.w - w) / 2, q.y + (q.h - h) / 2, w, h, &v), Some(None) => self.mark(sort, q.x, q.y, q.w, c), None => {} } return; }
         match self.logos.get(list::end(low), q.w) { Is::Here(p) => if dim { let p = logos::pale(p); self.cv.picture(q.x, q.y, p.w, p.h, &p.px); } else { self.cv.picture(q.x + (q.w - p.w) / 2, q.y + (q.h - p.h) / 2, p.w, p.h, &p.px); }, Is::None => self.mark(sort, q.x, q.y, q.w, c), Is::Soon => {} }
     }
     pub fn draw(&mut self, w: i32, h: i32) { self.wished.clear(); self.counting.clear(); self.paint(w, h); let v = std::mem::take(&mut self.wished); self.pics.wish(v); let v = std::mem::take(&mut self.counting); self.counts.wish(v); self.heeding(); }
@@ -295,13 +295,27 @@ impl App {
         let a = t.top(px(23.0)); self.cv.text(STRONG, a, ink(), tr(w.title)); self.lines(&mut t, muted(), tr(w.help)); let end = if beside { let mut c = R::new(l.right() - wide, y + px(6.0), wide + 1, l.h); self.chips(&mut c, ways); t.y.max(c.y) } else { t.top(px(6.0)); self.chips(&mut t, ways); t.y };
         l.top(end - y + px(11.0)); self.cv.fill(R::new(l.x, l.y, l.w, 1), line()); l.top(px(11.0));
     }
+    /// The slider. The icons themselves stand beside it, so that whoever pulls sees at once what it does.
+    fn vivid_in(&mut self, l: &mut R, w: &like::Wish) {
+        let sc = self.cv.scale; let px = move |v: f32| (v * sc).round() as i32; let (now, last, d, gap) = (like::get(w.k), w.ways.len() as i32 - 1, px(28.0), px(14.0));
+        let t = l.top(px(23.0)); self.cv.text(STRONG, R::new(t.x, t.y, t.w - px(80.0), t.h), ink(), tr(w.title)); self.cv.text_r(BODY, t, if now == w.first { muted() } else { road() }, &fill!("{n} %||share", n = crate::theme::vivid())); self.lines(l, muted(), tr(w.help)); l.top(px(8.0)); let b = l.top(px(34.0)); let y = b.y + (b.h - d) / 2;
+        let bar = R::new(b.x + d + gap, b.y, px(230.0).min(b.w - 2 * (d + gap)), b.h); self.vivid_at = bar; let base = now_colour();
+        for (x, up, on) in [(b.x, false, now > 0), (bar.right() + gap, true, (now as i32) < last)] { let q = R::new(x, y, d, d); let hot = if on { self.hit(q, Act::Tinge(up)) } else { false }; self.cv.boxed(q, 14.0, if hot { hover() } else { panel() }, if hot { muted() } else { line() }, 1.0); let k = px(12.0); self.cv.round(R::new(x + (d - k) / 2, y + (d - k) / 2, k, k), 6.0, crate::theme::stretched(base, crate::theme::share(if up { last as u8 } else { 0 }))); }
+        let hot = self.hit(bar, Act::Vivid) || self.tinging; let k = px(18.0); let (from, long) = (bar.x + k / 2, (bar.w - k).max(1)); let at = |n: i32| from + long * n / last; let h = px(6.0); let top = bar.y + (bar.h - h) / 2;
+        let mut x = 0; while x < long { let c = crate::theme::stretched(base, 20 + (180 * x / long) as u32); self.cv.fill(R::new(from + x, top, px(3.0).min(long - x), h), c); x += px(3.0); } let m = at(w.first as i32); self.cv.fill(R::new(m, top - px(4.0), px(1.0).max(1), h + px(8.0)), muted());
+        let q = R::new(at(now as i32) - k / 2, bar.y + (bar.h - k) / 2, k, k); self.cv.round(q, 9.0, if hot { road() } else { muted() }); self.cv.round(q.inset(px(2.0)), 7.0, panel()); self.cv.round(q.inset(px(5.0)), 4.0, if hot { road() } else { ink() });
+        let all = [Sort::Folder, Sort::Picture, Sort::Film, Sort::Sound, Sort::Code, Sort::Making, Sort::Packed, Sort::Program]; let (s, step) = (px(24.0), px(33.0)); let need = step * all.len() as i32; let mut x = bar.right() + gap + d + px(24.0); let mut y = b.y + (b.h - s) / 2; if x + need > l.right() { l.top(px(8.0)); x = l.x; y = l.top(px(28.0)).y + px(2.0); } for a in all { self.mark(a, x, y, s, tone(a)); x += step; }
+        l.top(px(11.0)); self.cv.fill(R::new(l.x, l.y, l.w, 1), line()); l.top(px(11.0));
+    }
+    /// The mouse is at `x` on the slider.
+    pub(super) fn vivid_to(&mut self, x: i32) { let (b, k, last) = (self.vivid_at, self.cv.px(18.0), like::wish(K::Vivid).ways.len() as i32 - 1); let long = b.w - k; if long <= 0 { return; } let n = ((x - b.x - k / 2) * last + long / 2).div_euclid(long).clamp(0, last) as u8; if n != like::get(K::Vivid) { like::try_on(K::Vivid, n); crate::theme::tinge(); } }
     fn settings_at(&mut self, mut l: R) -> i32 {
         let sc = self.cv.scale; let px = move |v: f32| (v * sc).round() as i32; let part = self.part;
         if part == Part::Look { self.colours(&mut l); }
         if part == Part::Updates { self.updates_at(&mut l); }
         if part == Part::Language { self.tongues(&mut l); return l.y + px(18.0); }
         if part == Part::Windows { return self.with_windows(l); }
-        for w in like::ALL.iter().filter(|w| w.part == part) { self.wish_in(&mut l, w); }
+        for w in like::ALL.iter().filter(|w| w.part == part) { if w.k == K::Vivid { self.vivid_in(&mut l, w); } else { self.wish_in(&mut l, w); } }
         if part == Part::Menu {
             let t = l.top(px(23.0)); self.cv.text(STRONG, t, ink(), tr("Their lines, one by one")); self.lines(&mut l, muted(), tr("Click one that you never use, and it stays away. Lines appear here once a menu has shown them.")); l.top(px(8.0));
             let v: Vec<_> = like::lines().into_iter().map(|(s, on)| (s.clone(), Act::Line(s), on)).collect(); if !v.is_empty() { self.chips(&mut l, v); l.top(px(12.0)); }
@@ -501,7 +515,9 @@ fn lower(s: &str) -> String { let mut c = s.chars(); c.next().map_or(String::new
 /// Numbers on the right of their column stay a little away from the next one.
 pub const PIN_GAP: f32 = 12.0;
 pub fn tone_dim(s: Sort) -> u32 { blend(tone(s), panel(), 130) }
-pub fn tone(s: Sort) -> u32 { match s { Sort::Other => muted(), s => more(which(s)) } }
+pub fn tone(s: Sort) -> u32 { match s { Sort::Other => muted(), s => sign(which(s)) } }
+/// What the slider itself is painted with.
+fn now_colour() -> u32 { more(Hue::Folder) }
 fn which(s: Sort) -> Hue { match s { Sort::Folder => Hue::Folder, Sort::Picture => Hue::Picture, Sort::Film => Hue::Film, Sort::Sound => Hue::Sound, Sort::Code => Hue::Code, Sort::Making => Hue::Making, Sort::Packed => Hue::Packed, Sort::Program => Hue::Program, Sort::Text | Sort::Other => Hue::Text } }
 pub fn sign_of(s: Sort) -> &'static str { match s { Sort::Folder => path::FOLDER, Sort::Picture => path::PICTURE, Sort::Film => path::FILM, Sort::Sound => path::SOUND, Sort::Code => path::SOURCE, Sort::Making => path::CUBE, Sort::Packed => path::BOX, Sort::Program => path::WINDOW, Sort::Text => path::NOTE, Sort::Other => path::SHEET } }
 /// The map's blocks always have dark words on them, so on light themes they are paler than the signs.

@@ -2,7 +2,7 @@
 //! These words are all the problem log ever says (see `problems.rs`). Never a name, a path or how much somebody has.
 pub const APP: &str = "Noren";
 /// Noren's own source files, the only names an entry may give as its place. A test compares them with the folders in `SOURCES`.
-pub const FILES: &[&str] = &["access.rs", "apps.rs", "bar.rs", "button.rs", "cloth.rs", "disk.rs", "door.rs", "ear.rs", "find.rs", "gfx.rs", "home.rs", "hook.rs", "installed.rs", "kin.rs", "launch.rs", "logo.rs", "main.rs", "menu.rs", "motion.rs", "names.rs", "names_test.rs", "pages.rs", "paper.rs", "path.rs", "problem_list.rs", "peek.rs", "problems.rs", "problems_test.rs", "recent.rs", "setup.rs", "shots.rs", "signs.rs", "sign.rs", "speak.rs", "sums.rs", "theirs.rs", "theme.rs", "tongue.rs", "update.rs", "update_tests.rs", "wall.rs", "welcome.rs", "who.rs", "words.rs", "words_list.rs"];
+pub const FILES: &[&str] = &["access.rs", "apps.rs", "bar.rs", "button.rs", "cloth.rs", "disk.rs", "door.rs", "ear.rs", "find.rs", "gfx.rs", "home.rs", "hook.rs", "installed.rs", "jumps.rs", "early.rs", "kin.rs", "launch.rs", "logo.rs", "main.rs", "menu.rs", "motion.rs", "names.rs", "names_test.rs", "pages.rs", "paper.rs", "path.rs", "problem_list.rs", "peek.rs", "problems.rs", "problems_test.rs", "recent.rs", "setup.rs", "shots.rs", "signs.rs", "sign.rs", "speak.rs", "sums.rs", "theirs.rs", "theme.rs", "tongue.rs", "update.rs", "update_tests.rs", "wall.rs", "welcome.rs", "who.rs", "words.rs", "words_list.rs"];
 #[cfg(test)]
 pub const SOURCES: &[&str] = &["src"];
 

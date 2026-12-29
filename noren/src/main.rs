@@ -4,7 +4,7 @@
 //! `--find` knows the names of all files, and is only there while somebody looks for some (`find.rs`).
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 #![allow(dead_code)] // gfx.rs and path.rs come from Zakki whole
-mod access; mod apps; mod bar; mod peek; mod signs; mod tongue; mod who; mod button; mod cloth; mod disk; mod door; mod ear; mod find; mod gfx; mod hook; mod installed; mod kin; mod launch; mod logo; mod motion; mod menu; mod names; mod pages; mod paper; mod path; mod problem_list; mod problems; mod recent; mod setup; mod sign; mod sums; mod theirs; mod theme; mod update; mod wall; mod welcome; mod words;
+mod access; mod apps; mod bar; mod peek; mod signs; mod tongue; mod who; mod button; mod cloth; mod disk; mod door; mod early; mod ear; mod find; mod gfx; mod hook; mod installed; mod jumps; mod kin; mod launch; mod logo; mod motion; mod menu; mod names; mod pages; mod paper; mod path; mod problem_list; mod problems; mod recent; mod setup; mod sign; mod sums; mod theirs; mod theme; mod update; mod wall; mod welcome; mod words;
 #[cfg(test)] mod shots; #[cfg(test)] mod words_list;
 use apps::{App, Pic, Pin};
 use menu::{Job, Key, Menu, Mods};
@@ -59,6 +59,7 @@ fn main() {
     let _ = std::env::set_current_dir(std::env::var_os("SystemRoot").unwrap_or("C:\\".into()));
     if let Some(c) = setup::run() { std::process::exit(c); }
     let a: Vec<String> = std::env::args().skip(1).collect(); let has = |s: &str| a.iter().any(|x| x == s); let id = || a.get(1).and_then(|x| x.parse().ok());
+    if has(early::MAKE) { std::process::exit(early::make_for(a.get(1))); } if has(early::FLAG) && !early::wait() { return; }
     let _ = std::fs::create_dir_all(home());
     match a.first().map(String::as_str) {
         Some("--menu") => run(id(), has(door::QUIET)),
@@ -66,10 +67,10 @@ fn main() {
         Some(bar::FLAG) => bar::watch(), Some(bar::RUN) => std::process::exit(bar::run(id().unwrap_or(0))),
         Some("--door") => door::watch(id(), true),
         // Somebody starts it a second time: the menu that runs opens.
-        _ => unsafe { let h = FindWindowW(wide(&class()).as_ptr(), null()); if !h.is_null() { if has(door::QUIET) { return; } let mut p = 0; GetWindowThreadProcessId(h, &mut p); AllowSetForegroundWindow(p); PostMessageW(h, OPEN, has(SETTINGS) as usize, 0); return; }
+        _ => unsafe { let h = FindWindowW(wide(&class()).as_ptr(), null()); if !h.is_null() { if has(door::QUIET) || has(early::FLAG) { return; } let mut p = 0; GetWindowThreadProcessId(h, &mut p); AllowSetForegroundWindow(p); PostMessageW(h, OPEN, has(SETTINGS) as usize, 0); return; }
             // It opens at its settings once it is there.
             if has(SETTINGS) { std::thread::spawn(|| for _ in 0..100 { std::thread::sleep(Duration::from_millis(100)); let h = FindWindowW(wide(&class()).as_ptr(), null()); if !h.is_null() { std::thread::sleep(Duration::from_millis(300)); PostMessageW(h, OPEN, 1, 0); return; } }); }
-            door::watch(None, has(door::QUIET) || has(SETTINGS)) },
+            door::watch(None, has(door::QUIET) || has(early::FLAG) || has(SETTINGS)) },
     }
 }
 

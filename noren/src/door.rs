@@ -1,7 +1,7 @@
 //! The doorman: a second, tiny run of the same program. It starts the menu, starts it again if it ends by itself or hangs, and gives up after three
 //! times in two minutes. Then nothing of Noren runs, and all is Windows' own until the next sign-in.
 //!
-//! **Noren changes nothing in Windows but one thing:** the entry that starts it after signing in, and only once somebody switches it on. If the program
+//! **Noren changes nothing in Windows but one thing:** that it starts after signing in, with an entry and a task (`early.rs`), and only once somebody switches it on. If the program
 //! is gone, Windows passes over that entry.
 use crate::{home, wide};
 use std::{os::windows::process::CommandExt, path::{Path, PathBuf}, process::Command, ptr::{null, null_mut}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
@@ -81,4 +81,5 @@ pub fn list(exe: &Path, on: bool) -> Result<(), u32> { unsafe {
     let r = if on { let v = wide(&line(exe)); RegSetKeyValueW(HKEY_CURRENT_USER, wide(RUN).as_ptr(), wide(NAME).as_ptr(), REG_SZ, v.as_ptr() as _, v.len() as u32 * 2) } else { RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(RUN).as_ptr(), wide(NAME).as_ptr()) };
     if r == 0 || !on && r == ERROR_FILE_NOT_FOUND { Ok(()) } else { Err(r) }
 } }
-pub fn set_with_windows(on: bool) -> Result<(), u32> { list(&me(), on) }
+/// Together with the task that lets it come sooner. That one may fail: then the entry does it, only later.
+pub fn set_with_windows(on: bool) -> Result<(), u32> { let r = list(&me(), on); if r.is_ok() { crate::early::set(&me(), &home(), on, crate::early::Ask::Yes); } r }

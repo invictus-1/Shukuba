@@ -21,12 +21,14 @@ fn file(home: &Path, c: char) -> PathBuf { names::file(home, c).with_extension("
 /// Which journal a kept list belongs to, and where it ends. Reads only its first line.
 fn head(home: &Path, c: char) -> Option<(u64, i64)> { let mut b = [0u8; 64]; fs::File::open(names::file(home, c)).ok()?.read_exact(&mut b).ok()?; let h: Vec<u64> = names::back(b.strip_prefix(names::MAGIC)?); (h[0] == c as u64 && h[1] != 0 && h[2] != 0).then_some((h[1], h[2] as i64)) }
 
+/// Noren keeps its lists in the same files, so a list may be newer than the one from which on was listened. What changed since an earlier point holds all that changed since a later one, as long as it was heard that far.
+fn fits(base: i64, at: i64, heard: i64) -> bool { base <= at && at <= heard }
 impl Heard {
     fn new(letter: char, id: u64, at: i64) -> Heard { Heard { letter, id, base: at, at, dirs: HashSet::new(), kept: at, room: 32 << 20 } }
     /// What was noted last time, if it goes with the list that is there. Damaged or not: otherwise it begins where the list ends.
     fn load(home: &Path, c: char) -> Option<Heard> {
-        let (id, at) = head(home, c)?; let mut n = Heard::new(c, id, at); let read = || { let b = fs::read(file(home, c)).ok()?; let (b, s) = b.split_at_checked(b.len().checked_sub(8)?)?; let mut sum = Sum::new(); sum.add(b); if sum.0.to_le_bytes() != s { return None; } let v: Vec<u64> = names::back(b.strip_prefix(MAGIC)?); (v.len() >= 4 && v[..3] == [c as u64, id, at as u64] && v[3] as i64 >= at).then_some(v) };
-        if let Some(v) = read() { n.at = v[3] as i64; n.kept = n.at; n.dirs = v[4..].iter().copied().collect(); } Some(n)
+        let (id, at) = head(home, c)?; let mut n = Heard::new(c, id, at); let read = || { let b = fs::read(file(home, c)).ok()?; let (b, s) = b.split_at_checked(b.len().checked_sub(8)?)?; let mut sum = Sum::new(); sum.add(b); if sum.0.to_le_bytes() != s { return None; } let v: Vec<u64> = names::back(b.strip_prefix(MAGIC)?); (v.len() >= 4 && v[..2] == [c as u64, id] && fits(v[2] as i64, at, v[3] as i64)).then_some(v) };
+        if let Some(v) = read() { n.base = v[2] as i64; n.at = v[3] as i64; n.kept = n.at; n.dirs = v[4..].iter().copied().collect(); } Some(n)
     }
     fn save(&mut self, home: &Path) { if self.kept == self.at { return; } self.kept = self.at; let mut b = MAGIC.to_vec(); b.extend_from_slice(names::raw(&[self.letter as u64, self.id, self.base as u64, self.at as u64])); let v: Vec<u64> = self.dirs.iter().copied().collect(); b.extend_from_slice(names::raw(&v)); let mut s = Sum::new(); s.add(&b); b.extend_from_slice(&s.0.to_le_bytes()); let p = file(home, self.letter); let q = p.with_extension("heard new"); if fs::write(&q, b).is_ok() { let _ = fs::rename(q, p); } }
     /// Listens on. How much was new; None if something was missed, then only reading the drive again helps.
@@ -50,8 +52,8 @@ pub fn start(home: &Path) {
 }
 /// Kaidō ends: what was heard is written down.
 pub fn end() { with(|e| { e.over = true; let home = e.home.clone(); if e.on { for h in &mut e.v { h.save(&home); } } }); TURN.notify_all(); }
-/// What changed since the kept list, which ends at `at`: the folders, and how far that goes. None: nobody listened, or something was missed.
-pub fn heard(c: char, id: u64, at: i64) -> Option<(HashSet<u64>, i64)> { with(|e| e.v.iter().find(|h| h.letter == c && h.id == id && h.base == at).map(|h| (h.dirs.clone(), h.at))) }
+/// What changed since the kept list, which ends at `at` (perhaps a little more): the folders, and how far that goes. None: nobody listened, or something was missed.
+pub fn heard(c: char, id: u64, at: i64) -> Option<(HashSet<u64>, i64)> { with(|e| e.v.iter().find(|h| h.letter == c && h.id == id && fits(h.base, at, h.at)).map(|h| (h.dirs.clone(), h.at))) }
 /// How many folders the kept list is behind. None: nobody listens.
 pub fn behind(c: char) -> Option<usize> { with(|e| if e.on { e.v.iter().find(|h| h.letter == c).map(|h| h.dirs.len()) } else { None }) }
 /// A list was kept that ends at `at`. From there on it is listened anew.

@@ -1,0 +1,11 @@
+﻿# The real menu over a colourful screen: off, half, full. Is it see-through at once, and never grey for a moment? Only in the throwaway Windows.
+. C:\mine\test-tools.ps1
+$per = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'; Set-ItemProperty $per EnableTransparency 1; $f = 'C:\t\Noren.exe'; Get-Process Noren -EA 0 | Stop-Process -Force; $env:NOREN_HOME = 'C:\t\home7'; md $env:NOREN_HOME -Force | Out-Null; Copy-Item C:\t\home\pins.txt $env:NOREN_HOME
+$q = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $wall = New-Object Windows.Forms.Form; $wall.FormBorderStyle = 'None'; $wall.StartPosition = 'Manual'; $wall.ShowInTaskbar = $false; $wall.Bounds = New-Object Drawing.Rectangle 0, 0, $q.Width, ($q.Height - 100); $wall.BackColor = 'OrangeRed'; $wall.Show(); [Windows.Forms.Application]::DoEvents()
+function Tap($v) { [K]::keybd_event($v, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 30; [K]::keybd_event($v, 0, 2, [UIntPtr]::Zero) }
+$one = New-Object Drawing.Bitmap 1, 1; $gr = [Drawing.Graphics]::FromImage($one); function At($x, $y) { $gr.CopyFromScreen($x, $y, 0, 0, $one.Size); $c = $one.GetPixel(0, 0); '{0:x2}{1:x2}{2:x2}' -f $c.R, $c.G, $c.B }
+foreach ($way in 'none', 'a', 'b', 'c', 'ab', 'ac') { $env:NOREN_TRY_GLASS = $way; [IO.File]::WriteAllText("$env:NOREN_HOME\set.txt", "key=1`nbutton=1`nfiles=0`nlook=Curtain`nglass=10`ncolours=Pine`n"); Start-Process $f '--quiet'; Start-Sleep 5; [Windows.Forms.Application]::DoEvents()
+  Tap 0x5b; Start-Sleep -Milliseconds 700; $w = $A::RootElement.FindFirst([Windows.Automation.TreeScope]::Children, (New-Object Windows.Automation.PropertyCondition($A::NameProperty, 'Noren'))); $b = $w.Current.BoundingRectangle; $x = [int]$b.X + 8; $y = [int]($b.Y + $b.Height * 0.62); "--- way ${way}: at rest $(At $x $y)"; Tap 0x1b; Start-Sleep -Milliseconds 500
+  foreach ($i in 1..4) { $t = [Diagnostics.Stopwatch]::StartNew(); $s = ''; $last = ''; Tap 0x5b; while ($t.ElapsedMilliseconds -lt 400) { $c = At $x $y; if ($c -ne $last) { $s += " $($t.ElapsedMilliseconds):$c"; $last = $c } }; $s += ' | closing'; $last = ''; $t.Restart(); Tap 0x1b; while ($t.ElapsedMilliseconds -lt 400) { $c = At $x $y; if ($c -ne $last) { $s += " $($t.ElapsedMilliseconds):$c"; $last = $c } }; "    $s" }
+  Get-Process Noren | Stop-Process -Force; Start-Sleep 1 }
+$wall.Dispose()

@@ -1,0 +1,618 @@
+//! Our own taskbar, in a program of its own beside Explorer. Nothing of it runs inside Explorer and no setting of Windows is changed: Windows' own taskbar is only
+//! hidden, and its room stays free for ours.
+//!
+//! **Nobody may ever sit there without a taskbar.** `--bar` is the watcher: it starts the bar and brings Windows' own back however the bar ends. If the watcher
+//! goes, the bar does it and ends. If both are ended by force, Noren's doorman does it (`rescue`). After a restart Windows' own is there by itself.
+use crate::{access::{self, Node, Role, Tree}, apps::{self, App, How, Pic}, button, cloth, door, gfx::{Canvas, Fam, Font, R}, home, launch, now, paper::{self, Paper}, peek::{self, Card, Peek}, problems::{self, Detail}, problem_list::Problem, signs::{self, Do, Ears, Hand, Net, Sign}, theme as c, tongue::{self, Tongue}, who::{self, Who}, pages::{self, PAGES}, wide, words::{self, tr}};
+use std::{cell::RefCell, collections::{HashMap, HashSet}, path::Path, ptr::{null, null_mut}, sync::{atomic::{AtomicBool, AtomicUsize, AtomicU64, Ordering::*}, Arc, Mutex}, time::{Duration, Instant, SystemTime}};
+use windows_sys::Win32::{Foundation::*, Globalization::*, Graphics::{Dwm::*, Gdi::*}, System::{LibraryLoader::GetModuleHandleW, Threading::*}, UI::{Accessibility::*, Controls::MARGINS, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*}};
+
+pub const FLAG: &str = "--bar"; pub const RUN: &str = "--bar-run";
+/// How high an island is, how far apart its icons stand, and how large they are. In points.
+const HIGH: f32 = 44.0; const STEP: f32 = 46.0; const FACE: f32 = 28.0; const PAD: f32 = 6.0; /** The rod's look: as high as the room Windows keeps free, and the rod itself. */ const ROOM: f32 = 48.0; const WOOD: f32 = 5.0;
+const NEWS: u32 = WM_APP + 1; /** Somebody wants Windows' own back. */ const LEAVE: u32 = WM_APP + 2; /** Signs, sound, network or progress changed. */ const SIGNS: u32 = WM_APP + 3; /** The watcher asks whether it still works. Answering alone isn't enough: one that goes in circles does that too. */ const BEAT: u32 = WM_APP + 4; /** Windows says that icons are others now. */ const FACES: u32 = WM_APP + 9; const REFACE: usize = 21; const RENAMED: usize = 22; /** Some windows may wear another picture now. */ const CLOTHED: usize = 23; static DRESSED: Mutex<Vec<isize>> = Mutex::new(vec![]); /** Whose picture comes from their window, not from their file. */ static WORN: Mutex<Vec<String>> = Mutex::new(vec![]); static NAMED: AtomicBool = AtomicBool::new(false); const TICK: usize = 1; /** The mouse rested; is it still there? */ const REST: usize = 2; const AWAY: usize = 3; const RESTED: u32 = 350; /** A cloth comes down, for so many milliseconds. */ const FALL: usize = 4; /** So long the pictures stay when the mouse left and comes no nearer to them; and so long it may stop on another icon on its way there. */ const STAYS: f64 = 350.0; const PAUSE: u32 = 200; /** Nothing is in front. Still? */ const LOST: usize = 6; const SECOND: usize = 7; /** The desktop's picture changed: a moment later Windows has its copy ready. */ const HUNG: usize = 8; /** The glass is worked out. */ const PAPER: u32 = WM_APP + 5; const FALLS: f64 = 170.0;
+/// The look: over the whole width with cloths on it, the same with the wooden rod they hang from, or two islands.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Style { Cloths, Wood, Islands }
+impl Style {
+    pub const ALL: [Style; 3] = [Style::Cloths, Style::Wood, Style::Islands];
+    pub fn line(self) -> &'static str { match self { Style::Cloths => "cloths", Style::Wood => "wood", Style::Islands => "islands" } }
+    pub fn name(self) -> &'static str { match self { Style::Cloths => tr("Whole width||a look of the taskbar"), Style::Wood => tr("With the rod||a look of the taskbar"), Style::Islands => tr("Islands||a look of the taskbar") } }
+    /// From the settings. Whatever isn't known is the first one.
+    pub fn of(set: &str) -> Style { let s = set.lines().find_map(|l| l.strip_prefix("bar=")).unwrap_or_default().trim(); Style::ALL.into_iter().find(|x| x.line() == s).unwrap_or(Style::Cloths) }
+}
+/// The most see-through a curtain gets, in tenths: it is still there then.
+pub const VEILS: u8 = 9;
+/// It goes over the whole width.
+static ROD: AtomicBool = AtomicBool::new(true);
+/// The box of the signs that don't stand beside the clock: how many beside each other, how large a place is, and the room around them. BOX: whether somebody clicked elsewhere.
+const ROW: usize = 5; const CELL: f32 = 40.0; const RIM: f32 = 8.0; const BOX: usize = 5;
+
+/// Whether somebody switched it on. A small file of its own, because the bar switches itself off too: by its menu, or when it failed three times.
+fn note() -> std::path::PathBuf { home().join("bar on.txt") }
+pub fn wanted() -> bool { note().exists() }
+fn set(on: bool) { if on { let _ = std::fs::write(note(), "1"); } else { let _ = std::fs::remove_file(note()); } }
+/// The problem log belongs to the menu alone. What goes wrong here is written down for it, and it takes it over.
+fn trouble() -> std::path::PathBuf { home().join("bar trouble.txt") }
+fn tell(s: &str) { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(trouble()) { let _ = writeln!(f, "{s}"); } }
+pub fn heard() { let f = trouble(); if let Ok(s) = std::fs::read_to_string(&f) { let _ = std::fs::remove_file(&f); for l in s.lines().take(20) { problems::note(match l { "gave up" => Problem::BarGaveUp, "ended" => Problem::BarEnded, "start" => Problem::Start, _ => continue }, Detail::None); } } }
+/// The switch in the settings.
+pub fn want(on: bool) { set(on); if on { begin(); } else { leave(); } }
+/// Asks a running one to end. Its watcher ends with it, Windows' own comes back.
+pub fn leave() { let h = unsafe { FindWindowW(wide(&class()).as_ptr(), null()) }; if !h.is_null() { unsafe { PostMessageW(h, LEAVE, 0, 0); } } }
+/// Starts it if it is wanted. One that is there already stays the only one.
+pub fn begin() { if wanted() { std::thread::spawn(|| { if let Ok(mut c) = std::process::Command::new(std::env::current_exe().unwrap_or_default()).arg(FLAG).spawn() { let _ = c.wait(); } }); } }
+
+// ---- what stands in it ----
+
+/// One program: pinned, open, or both. `id`: its file or its Store id, in small letters.
+#[derive(Clone)]
+pub struct Item { pub id: String, pub app: App, pub pinned: bool, pub wins: Vec<isize> }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Act { Start, Item(usize), /** The arrow before the signs. */ More, Sign(usize), /** The language of typing. */ Tongue, /** A or あ. */ Way, Quick, Clock }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Isle { Apps, Clock, /** The signs behind the arrow, above it. */ Box }
+pub fn id_of(h: &How, key: &str) -> String { match h { How::Direct { exe, .. } => exe.to_lowercase(), How::Store(s) => s.to_lowercase(), How::Shell(_) => key.to_lowercase() } }
+/// Everything stays where it is, wherever a hand put it. What is new comes last, the pinned ones before the others. `open`: each window with its program.
+pub fn arrange(old: &[Item], pins: &[(String, App)], open: &[(isize, String, App)]) -> Vec<Item> {
+    let mut v: Vec<Item> = old.iter().map(|o| match pins.iter().find(|p| p.0 == o.id) { Some((id, a)) => Item { id: id.clone(), app: a.clone(), pinned: true, wins: vec![] }, None => Item { pinned: false, wins: vec![], ..o.clone() } }).collect();
+    let mut at = v.iter().rposition(|x| x.pinned).map_or(0, |p| p + 1); for (id, a) in pins { if !v.iter().any(|x| x.id == *id) { v.insert(at, Item { id: id.clone(), app: a.clone(), pinned: true, wins: vec![] }); at += 1; } }
+    for (h, id, a) in open { let id = id.clone(); match v.iter_mut().find(|x| x.id == id) { Some(x) => x.wins.push(*h), None => v.push(Item { id, app: a.clone(), pinned: false, wins: vec![*h] }) } }
+    // Windows keep the order they were opened in, whichever is in front.
+    for x in &mut v { if let Some(o) = old.iter().find(|o| o.id == x.id) { x.wins.sort_by_key(|w| o.wins.iter().position(|q| q == w).unwrap_or(usize::MAX)); if x.app.pic.is_none() { x.app.pic = o.app.pic.clone(); } } }
+    v.retain(|x| x.pinned || !x.wins.is_empty()); v
+}
+/// What a click on a program does.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Click { Open, Front(isize), Away(isize) }
+pub fn clicked(wins: &[isize], front: isize) -> Click { match wins { [] => Click::Open, [one] => if *one == front { Click::Away(*one) } else { Click::Front(*one) }, v => Click::Front(v.iter().position(|w| *w == front).map_or(v[0], |i| v[(i + 1) % v.len()])) } }
+
+/// What a hand is carrying to another place.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Carry { Item(String), Sign((isize, u32)) }
+pub struct Bar { /** Its own place stays empty meanwhile. */ pub carry: Option<Carry>, pub items: Vec<Item>, pub front: isize, pub wants: HashSet<isize>, pub hot: Option<Act>, pub down: Option<Act>, pub time: String, pub day: String, step: f32, pub signs: Vec<Sign>, /** The box is there. */ pub open: bool, pub ears: Ears, pub tongue: Tongue, pub ways: Vec<Option<signs::Way>>, /** What programs put on their icons, numbers mostly. */ pub notes: Vec<Option<Arc<Pic>>>, pub rod: bool, pub wood: bool, /** How see-through the curtain is, in tenths. */ pub veil: u8, /** How far each curtain has come down, from 0 to 1. Those that aren't in it are up. */ pub hung: HashMap<String, f32> }
+impl Bar {
+    pub fn new() -> Bar { Bar { carry: None, items: vec![], front: 0, wants: HashSet::new(), hot: None, down: None, time: String::new(), day: String::new(), step: STEP, signs: vec![], open: false, ears: Ears::default(), tongue: Tongue::default(), ways: vec![], notes: vec![], rod: false, wood: false, veil: 0, hung: HashMap::new() } }
+    fn seen(&self, second: bool) -> Vec<usize> { if second { vec![] } else { (0..self.signs.len()).filter(|i| self.signs[*i].shown).collect() } }
+    pub fn boxed(&self) -> Vec<usize> { (0..self.signs.len()).filter(|i| !self.signs[*i].shown).collect() }
+    pub fn box_high(&self) -> f32 { self.boxed().len().div_ceil(ROW).max(1) as f32 * CELL + 2.0 * RIM }
+    fn arrow(&self, second: bool) -> bool { !second && (matches!(self.carry, Some(Carry::Sign(_))) || self.signs.iter().any(|s| !s.shown)) }
+    /// Puts a program at the `to`th place. True if it stood elsewhere.
+    fn put_item(&mut self, id: &str, to: usize) -> bool { let Some(i) = self.items.iter().position(|x| x.id == id) else { return false }; let to = to.min(self.items.len() - 1); if i == to { return false; } let x = self.items.remove(i); self.items.insert(to, x); true }
+    /// Puts a sign at the `to`th place, in the box or beside the clock.
+    fn put_sign(&mut self, key: (isize, u32), shown: bool, to: usize) -> bool { let Some(i) = self.signs.iter().position(|s| s.key() == key) else { return false }; let was = self.signs[i].shown; let mut s = self.signs.remove(i); s.shown = shown; let boxed = self.boxed().len(); let to = if shown { boxed + to.min(self.signs.len() - boxed) } else { to.min(boxed) }; self.signs.insert(to, s); (i, was) != (to, shown) }
+    /// How wide an island wants to be, in points. `most`: there is no more room.
+    pub fn wide(&mut self, i: Isle, second: bool, cv: &mut Canvas, most: f32) -> f32 { match i {
+        Isle::Apps => { let n = self.items.len().max(1) as f32; let rest = 2.0 * PAD + STEP + 11.0; self.step = STEP.min((most - rest) / n).max(12.0); rest + self.items.len() as f32 * self.step }
+        Isle::Clock => self.beside(second, cv), Isle::Box => self.boxed().len().clamp(1, ROW) as f32 * CELL + 2.0 * RIM } }
+    fn beside(&self, second: bool, cv: &mut Canvas) -> f32 { let k = cv.scale; let digits = |s: &str| s.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect::<String>(); /* As wide whatever it says: nothing beside it moves every second. */ let w = cv.width(TIME, &self.time).max(cv.width(TIME, &digits(&self.time))).max(cv.width(DAY, &self.day)) as f32 / k; w + QUICK + 34.0 + self.told() + self.seen(second).len() as f32 * SIGN + if self.arrow(second) { ARROW } else { 0.0 } }
+    fn told(&self) -> f32 { (if self.tongue.word.is_empty() { 0.0 } else { TONGUE }) + if self.tongue.way.is_some() { SIGN } else { 0.0 } }
+    /// How far its cloth hangs down, from 0 to 1.
+    fn down(&self, it: &Item) -> f32 { self.hung.get(&it.id).map_or(0.0, |t| crate::motion::ease(*t as f64) as f32) }
+    /// Every curtain goes on from where it is, down or up, however quickly somebody changes. True while one still moves.
+    fn sway(&mut self, by: f32) -> bool { let Bar { items, front, hung, .. } = self; hung.retain(|k, _| items.iter().any(|i| i.id == *k)); let mut on = false;
+        for i in items.iter() { let to = if i.wins.contains(front) { 1.0 } else { 0.0f32 }; let t = hung.get(&i.id).copied().unwrap_or(0.0); if t == to { continue; } let n = if to > t { (t + by).min(to) } else { (t - by).max(to) }; if n == 0.0 { hung.remove(&i.id); } else { hung.insert(i.id.clone(), n); } on |= n != to; } on }
+    /// Draws an island, and says where everything in it is.
+    pub fn draw(&self, i: Isle, second: bool, cv: &mut Canvas) -> Vec<(R, Act)> {
+        let all = cv.full(); cv.clip = all; cv.fill(all, c::ground()); let mut v = vec![]; if !self.rod || i == Isle::Box { self.part(i, second, cv, all, &mut v); return v; }
+        // One window for all of it: two beside each other would show a seam in the glass. Everything can be clicked from the rod down to the edge of the screen, and into the corners.
+        let wood = if self.wood { cv.px(WOOD) } else { 1 }; let side = (self.beside(second, cv) * cv.scale).round() as i32; if self.wood { cloth::rod(cv, R::new(0, 0, all.w, wood)); } else { cv.fill(R::new(0, 0, all.w, wood), c::edge()); } let r = R::new(0, wood, all.w, all.h - wood);
+        self.part(Isle::Apps, second, cv, R::new(r.x, r.y, r.w - side, r.h), &mut v); self.part(Isle::Clock, second, cv, R::new(r.right() - side, r.y, side, r.h), &mut v);
+        for (q, a) in &mut v { q.y = 0; q.h = all.h; if *a == Act::Start { q.w += q.x; q.x = 0; } if *a == Act::Clock { q.w = all.w - q.x; } } v
+    }
+    fn part(&self, i: Isle, second: bool, cv: &mut Canvas, all: R, v: &mut Vec<(R, Act)>) { let k = cv.scale; let px = move |v: f32| (v * k).round() as i32; let (pad, high) = (px(PAD), all.h);
+        let light = |cv: &mut Canvas, r: R, a: Act, on: bool| { let hot = self.hot == Some(a); if on || hot || self.down == Some(a) { cv.round(r, 10.0, if on || self.down == Some(a) { c::tint() } else { c::sheet() }); } };
+        match i {
+            Isle::Apps => {
+                let r = R::new(all.x + pad, all.y, px(STEP), high); let q = r.mid(px(40.0), px(38.0)); light(cv, q, Act::Start, false); let s = px(30.0); if let Some(p) = crate::logo::pic(s) { let q = r.mid(p.w, p.h); cv.picture(q.x, q.y, p.w, p.h, &p.px); } v.push((r, Act::Start));
+                let x = r.right() + px(5.0); if !self.rod { cv.fill(R::new(x, (high - px(22.0)) / 2, 1, px(22.0)), c::edge()); } let from = x + px(6.0);
+                for (n, it) in self.items.iter().enumerate() {
+                    let (a, b) = ((n as f32 * self.step * k) as i32, ((n + 1) as f32 * self.step * k) as i32); let r = R::new(from + a, all.y, b - a, high); let act = Act::Item(n); let on = it.wins.contains(&self.front); let wants = it.wins.iter().any(|w| self.wants.contains(w));
+                    let q = r.mid((r.w - px(4.0)).max(4), px(38.0)); light(cv, q, act, on && !self.rod);
+                    if self.rod {
+                        let w = px(42.0).min(r.w - px(2.0)); let long = ((high - px(2.0)) as f32 * self.down(it)) as i32; cloth::hang(cv, R::new(r.x + (r.w - w) / 2, r.y, w, long), 2, c::cloth(), 1.0 - self.veil as f32 / 10.0);
+                    }
+                    let up = px(1.0); let s = px(FACE).min(r.w - px(2.0)).max(8); if matches!(&self.carry, Some(Carry::Item(c)) if *c == it.id) { cv.round(r.mid(s, s), 7.0, c::tint()); v.push((r, act)); continue; }
+                    match &it.app.pic { Some(p) if p.w == s => { let q = r.mid(s, s); cv.picture(q.x, q.y - up, s, s, &p.px); } Some(p) => { let p = apps::shrink(p, s); let q = r.mid(s, s); cv.picture(q.x, q.y - up, s, s, &p.px); } None => { let q = r.mid(s, s); cv.round(q, 7.0, c::btn()); let l: String = it.app.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default(); cv.text_c(TIME, q, c::ink(), &l); } }
+                    // At the upper corner: below are the marks for its windows.
+                    if let Some(p) = self.notes.get(n).and_then(|p| p.as_ref()) { let w = px(FINE); let q = R::new((r.x + (r.w + s) / 2 - w + px(5.0)).min(r.right() - w), r.y + (r.h - s) / 2 - up - px(4.0), w, w); if p.w == w { cv.picture(q.x, q.y, w, w, &p.px); } else { cv.picture(q.x, q.y, w, w, &apps::shrink(p, w).px); } }
+                    // One mark for each window, three at most. The one in front has a long one, one that wants something another colour.
+                    let many = it.wins.len().min(3) as i32; if let Some(g) = self.ways.get(n).copied().flatten() { let w = px(28.0).min(r.w - px(4.0)); let t = R::new(r.x + (r.w - w) / 2, r.bottom() - px(5.0), w, px(3.0)); cv.round(t, 1.5, c::edge()); let part = if g.kind & 1 != 0 { 1.0 } else { g.part }; cv.round(R::new(t.x, t.y, ((t.w as f32 * part) as i32).max(t.h), t.h), 1.5, if g.kind & 12 != 0 { c::bad() } else { c::acc() }); }
+                    else if many > 0 && self.rod {
+                        // A thin line, half see-through. More windows are the same line in parts, three at most. On the curtain and for one that wants something it is longer and plain to see.
+                        let long = self.down(it); let whole = px(if wants { 24.0 } else { 16.0 + 8.0 * long }).min(r.w - px(4.0)); let gap = px(3.0); let (w, h) = (((whole - (many - 1) * gap) / many).max(2), px(2.0).max(2)); let mut x = r.x + (r.w - many * w - (many - 1) * gap) / 2;
+                        let col = if wants { c::bad() } else if long > 0.5 && !c::now().dark && self.veil < 5 { c::SIGNS } else { c::acc() }; let thick = if wants { 1.0 } else { (0.6 - self.veil as f32 * 0.035) * (1.0 - long) + 0.9 * long }; for _ in 0..many { cv.tint(R::new(x, r.bottom() - px(5.0), w, h), col, (thick * 255.0) as u32); x += w + gap; }
+                    }
+                    else if many > 0 { let (w, gap, h) = (if on && many == 1 { px(16.0) } else { px(5.0) }, px(3.0), px(3.0)); let mut x = r.x + (r.w - many * w - (many - 1) * gap) / 2; for _ in 0..many { cv.round(R::new(x, high - px(5.0), w, h), 1.5, if wants { c::bad() } else if on { c::acc() } else { c::soft() }); x += w + gap; } }
+                    v.push((r, act));
+                }
+            }
+            Isle::Box => for (n, i) in self.boxed().into_iter().enumerate() {
+                let r = R::new(all.x + px(RIM + (n % ROW) as f32 * CELL), all.y + px(RIM + (n / ROW) as f32 * CELL), px(CELL), px(CELL)); light(cv, r.mid(px(CELL - 4.0), px(CELL - 4.0)), Act::Sign(i), false); if self.carry == Some(Carry::Sign(self.signs[i].key())) { cv.round(r.mid(px(FINE), px(FINE)), 4.0, c::tint()); } else if let Some(p) = &self.signs[i].pic { let s = px(FINE); let q = r.mid(s, s); if p.w == s { cv.picture(q.x, q.y, s, s, &p.px); } else { cv.picture(q.x, q.y, s, s, &apps::shrink(p, s).px); } } v.push((r, Act::Sign(i)));
+            }
+            Isle::Clock => {
+                let mut x = all.x + px(6.0); if self.arrow(second) { let r = R::new(x, all.y, px(ARROW), high); light(cv, r.mid(px(ARROW - 2.0), px(36.0)), Act::More, false); let s = px(15.0); let q = r.mid(s, s); cv.icon(if self.open { "M6 9l6 6l6 -6" } else { "M6 15l6 -6l6 6" }, q.x, q.y, s, c::soft()); v.push((r, Act::More)); x += r.w; }
+                for i in self.seen(second) { let r = R::new(x, all.y, px(SIGN), high); light(cv, r.mid(px(SIGN - 2.0), px(36.0)), Act::Sign(i), false); if self.carry == Some(Carry::Sign(self.signs[i].key())) { cv.round(r.mid(px(FINE), px(FINE)), 4.0, c::tint()); } else if let Some(p) = &self.signs[i].pic { let s = px(FINE); if p.w == s { let q = r.mid(s, s); cv.picture(q.x, q.y, s, s, &p.px); } else { let p = apps::shrink(p, s); let q = r.mid(s, s); cv.picture(q.x, q.y, s, s, &p.px); } } v.push((r, Act::Sign(i))); x += r.w; }
+                if !self.tongue.word.is_empty() { let r = R::new(x, all.y, px(TONGUE), high); light(cv, r.mid(r.w - px(2.0), px(36.0)), Act::Tongue, false); cv.text_c(DAY, r, c::ink(), &self.tongue.word); v.push((r, Act::Tongue)); x += r.w; }
+                if let Some(w) = self.tongue.way { let r = R::new(x, all.y, px(SIGN), high); light(cv, r.mid(px(SIGN - 2.0), px(36.0)), Act::Way, false); cv.text_c(TIME, r, c::ink(), w); v.push((r, Act::Way)); x += r.w; }
+                let r = R::new(x + px(2.0), all.y, px(QUICK), high); light(cv, r.mid(r.w - px(2.0), px(36.0)), Act::Quick, false); let s = px(18.0); let y = all.y + (high - s) / 2; let e = self.ears;
+                cv.icon(match e.net { Net::Air => AIR, Net::Cable => CABLE, Net::None => NONET }, r.x + px(9.0), y, s, if e.net == Net::None { c::soft() } else { c::ink() }); cv.icon(match e.loud { Some(l) if !e.mute && l > 0 => if l < 40 { QUIET } else { LOUD }, _ => MUTE }, r.x + px(35.0), y, s, c::ink()); v.push((r, Act::Quick));
+                let r = R::new(r.right() + px(2.0), all.y, all.right() - r.right() - px(8.0), high); light(cv, r.mid(r.w, px(36.0)), Act::Clock, false); let t = R::new(r.x, r.y, r.w - px(8.0), r.h); let half = high / 2; cv.text_r(TIME, R::new(t.x, t.y + px(4.0), t.w, half - px(3.0)), c::ink(), &self.time); cv.text_r(DAY, R::new(t.x, t.y + half, t.w, half - px(4.0)), c::soft(), &self.day); v.push((r, Act::Clock));
+            }
+        }
+    }
+}
+const TIME: Font = Font { fam: Fam::Sans, px: 14.0, bold: true, italic: false }; const DAY: Font = Font { fam: Fam::Sans, px: 12.0, bold: false, italic: false };
+/// The width of a small sign, of the arrow, and of network and sound together. How large a sign is.
+const SIGN: f32 = 28.0; const TONGUE: f32 = 46.0; const ARROW: f32 = 22.0; const QUICK: f32 = 62.0; const FINE: f32 = 16.0;
+const AIR: &str = "M3 9c5-5 13-5 18 0M6 13c3.500-3.500 8.500-3.500 12 0M9 16.500c1.700-1.700 4.300-1.700 6 0M12 20v.01"; const CABLE: &str = "M4 5h16v11h-16zM9 20h6M12 16v4"; const NONET: &str = "M4 5h16v11h-16zM9 20h6M12 16v4M9 8l6 5M15 8l-6 5";
+const MUTE: &str = "M4 9h4l5-4v14l-5-4h-4zM16 10l5 5M21 10l-5 5"; const QUIET: &str = "M4 9h4l5-4v14l-5-4h-4zM16 9.500c1.500 1.500 1.500 3.500 0 5"; const LOUD: &str = "M4 9h4l5-4v14l-5-4h-4zM16 9.500c1.500 1.500 1.500 3.500 0 5M18.500 7c3 3 3 7 0 10";
+
+// ---- Windows' own taskbar ----
+
+fn class() -> String { crate::class().replacen("Noren-", "NorenBar-", 1) }
+fn owner(h: HWND) -> u32 { let mut p = 0; unsafe { GetWindowThreadProcessId(h, &mut p); } p }
+/// Windows' own: the one of the first screen, then those of the others. Never our window that goes by the same name.
+fn bars() -> Vec<HWND> { let mut v = vec![]; for c in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] { let c = wide(c); let mut h = null_mut(); while v.len() < 16 { h = unsafe { FindWindowExW(null_mut(), h, c.as_ptr(), null()) }; if h.is_null() { break; } if !signs::ours(h) { v.push(h); } } } v }
+fn theirs() -> HWND { bars().first().copied().unwrap_or(null_mut()) }
+/// Ours is ending: from now on nothing here hides Windows' own.
+static OVER: AtomicBool = AtomicBool::new(false); pub fn over() -> bool { OVER.load(SeqCst) }
+fn mark() -> std::path::PathBuf { home().join("bar hidden.txt") }
+/// Whether a taskbar of Windows is there for good. While Explorer still builds it, nothing of ours touches it: a new one is seen beside ours for a few seconds.
+pub fn finished(h: HWND) -> bool { unsafe {
+    let empty = FindWindowExW(h, null_mut(), wide("Windows.UI.Composition.DesktopWindowContentBridge").as_ptr(), null()).is_null();
+    let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, owner(h)); if p.is_null() { return false; } let mut t = [0u64; 4]; let q = t.as_mut_ptr() as *mut FILETIME; let ok = GetProcessTimes(p, q, q.add(1), q.add(2), q.add(3)); CloseHandle(p); let mut n: FILETIME = std::mem::zeroed(); windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime(&mut n);
+    let n = (n.dwHighDateTime as u64) << 32 | n.dwLowDateTime as u64; ok != 0 && old_enough(t[0], n) && (!empty || old_enough(t[0] + 200_000_000, n))
+} }
+/// Six seconds, in the hundreds of nanoseconds Windows counts in. A clock that was set back counts as old.
+fn old_enough(born: u64, now: u64) -> bool { now < born || now - born >= 60_000_000 }
+/// Hides it or brings it back. The note tells the doorman that somebody has to bring it back.
+/// Windows' own bar shows itself now and then, when one of its windows comes to the front, and Explorer takes its time to hide it again: that was a flicker. So it is see-through as well, and nobody sees it. Whether it is ours to undo is told by the window itself (see-through altogether), so that this also works after a crash.
+/// The style asks Explorer, which may be busy: never on a thread that draws. The strength asks nobody.
+fn clear(h: HWND, on: bool) { unsafe {
+    let had = GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_LAYERED != 0; let mut a = 255u8; let mut f = 0; let gone = had && GetLayeredWindowAttributes(h, null_mut(), &mut a, &mut f) != 0 && f & LWA_ALPHA != 0 && a == 0;
+    if on { if gone { return; } if had { SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA); return; } } else if gone { SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA); } else { return; }
+    static BUSY: AtomicUsize = AtomicUsize::new(0); if on && BUSY.load(SeqCst) >= 4 { return; } BUSY.fetch_add(1, SeqCst); let w = h as isize;
+    std::thread::spawn(move || { let h = w as HWND; let s = GetWindowLongW(h, GWL_EXSTYLE);
+        if on { if !OVER.load(SeqCst) { SetWindowLongW(h, GWL_EXSTYLE, s | WS_EX_LAYERED as i32); SetLayeredWindowAttributes(h, 0, if OVER.load(SeqCst) { 255 } else { 0 }, LWA_ALPHA); } } else { SetWindowLongW(h, GWL_EXSTYLE, s & !(WS_EX_LAYERED as i32)); } BUSY.fetch_sub(1, SeqCst); });
+} }
+fn windows_own(on: bool) { if !on { if OVER.load(SeqCst) { return; } if !mark().exists() { let _ = std::fs::write(mark(), "1"); } } for h in bars() { if !on && !finished(h) { continue; } if on { signs::unlead(h); } clear(h, !on); if (unsafe { IsWindowVisible(h) } != 0) != on { unsafe { ShowWindowAsync(h, if on { SW_SHOWNA } else { SW_HIDE }); } } } }
+/// Until it is really there again, five seconds at most.
+fn bring_back() { OVER.store(true, SeqCst); button::back(); let t = Instant::now(); while t.elapsed() < Duration::from_secs(5) { windows_own(true); std::thread::sleep(Duration::from_millis(15)); let v = bars(); if !v.is_empty() && v.iter().all(|h| unsafe { IsWindowVisible(*h) != 0 && GetWindowLongW(*h, GWL_EXSTYLE) as u32 & WS_EX_LAYERED == 0 }) { break; } } for h in bars() { signs::unlead(h); } let _ = std::fs::remove_file(mark()); }
+/// For Noren's doorman, now and then: the bar and its watcher are both gone, and Windows' own is still hidden.
+pub fn rescue() { if !mark().exists() { return; } unsafe { let m = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(&format!("Local\\{}-bar-door", crate::class())).as_ptr()); if !m.is_null() { CloseHandle(m); return; } } bring_back(); }
+unsafe extern "system" fn its(h: HWND, l: LPARAM) -> i32 { unsafe { let f = &mut *(l as *mut (u32, HWND)); let mut c = [0u16; 10]; let n = GetClassNameW(h, c.as_mut_ptr(), 10).max(0) as usize; if owner(h) == f.0 && String::from_utf16_lossy(&c[..n]).starts_with("NorenBar-") { f.1 = h; 0 } else { 1 } } }
+
+/// The watcher's whole life.
+pub fn watch() { unsafe {
+    if !door::first("bar-door") { return; } let me = std::env::current_exe().unwrap_or_default(); let mut ended: Vec<Instant> = vec![];
+    loop {
+        let Ok(mut p) = std::os::windows::process::CommandExt::creation_flags(std::process::Command::new(&me).args([RUN, &std::process::id().to_string()]), ABOVE_NORMAL_PRIORITY_CLASS).spawn() else { bring_back(); return }; let since = Instant::now(); let mut silent = 0; let mut its_own: HWND = null_mut();
+        let good = loop {
+            if let Ok(Some(s)) = p.try_wait() { break s.success(); } use std::os::windows::io::AsRawHandle; WaitForSingleObject(p.as_raw_handle() as _, 1000);
+            let mut f: (u32, HWND) = (p.id(), its_own); /* Looked for once, not every second. */ if f.1.is_null() || IsWindow(f.1) == 0 || owner(f.1) != f.0 { f.1 = null_mut(); EnumWindows(Some(its), &mut f as *mut _ as LPARAM); its_own = f.1; } let mut r = 0; let ok = if f.1.is_null() { since.elapsed() < Duration::from_secs(10) } else { SendMessageTimeoutW(f.1, BEAT, 0, 0, SMTO_BLOCK, 2000, &mut r) != 0 && r == 1 };
+            silent = if ok { 0 } else { silent + 1 }; if silent >= 2 { let _ = p.kill(); let _ = p.wait(); break false; }
+        };
+        bring_back(); if good { return; } ended.push(Instant::now()); ended.retain(|t| t.elapsed().as_secs() < 120); if ended.len() >= 3 { set(false); tell("gave up"); return; } tell("ended"); std::thread::sleep(Duration::from_millis(300));
+    }
+} }
+
+// ---- the bar itself ----
+
+struct Win { h: HWND, isle: Isle, /** Its screen, and whether that isn't the first. */ screen: isize, second: bool, film: bool, shown: bool, cv: Canvas, spots: Vec<(R, Act)>, at: (i32, i32, i32, i32), /** What lies behind it, and for which place that was worked out. */ back: Vec<u32>, for_: (i32, i32, i32, i32, u64) }
+impl Win {
+    /// Its glass. `r`: its screen.
+    fn glaze(&mut self, at: (i32, i32, i32, i32), r: &RECT, p: Option<&(isize, Paper)>, count: u64) {
+        let k = (at.0, at.1, at.2, at.3, count); if !c::glass() { self.back = vec![]; self.for_ = (0, 0, 0, 0, 0); return; } let Some(p) = p else { let b = c::bg(); paper::lay(self.cv.pixels(), |_| b); return };
+        if self.for_ != k || self.back.len() != (at.2 * at.3) as usize { self.back = p.1.behind(at.0 - r.left, r.bottom - at.1 - at.3, at.2, at.3); self.for_ = k; } let b = &self.back; paper::lay(self.cv.pixels(), |i| b[i]);
+    }
+}
+/// The left button went down on something that can be moved. `on`: it is being moved, not just clicked. `was`: how the programs stood before.
+struct Drag { what: Carry, from: (i32, i32), on: bool, was: Vec<String> }
+struct All { drag: Option<Drag>, /** The picture that goes along with the mouse, and its half. */ ghost: (HWND, i32), /** What lies on each screen's desktop, how often that was asked, and when Windows' copy of it was made. */ papers: Vec<(isize, Paper)>, count: u64, copied: Option<SystemTime>, bar: Bar, wins: Vec<Win>, pins: Vec<(String, App)>, known: HashMap<isize, (String, App)>, hook: u32, made: u32, over: isize, peek: Option<Peek>, moves: bool, /** Who was in front when the box opened. */ front: isize, /** When the curtains moved last. */ fell: i64, /** Since when nothing is in front. */ lost: i64, /** Where the mouse was a moment ago, on the taskbar. */ trail: Vec<(i64, i32, i32)>, /** When it left the pictures or came nearer last, and how far it was then. */ left: (i64, i32), /** What it is about, and on which screen. */ about: Option<(isize, Act)>, set: Option<SystemTime>, /** Whose picture was asked for since it stands there. */ asked: HashSet<String>, /** The pictures there were. */ pics: HashMap<String, Arc<Pic>> }
+thread_local! { static ALL: RefCell<Option<All>> = const { RefCell::new(None) }; }
+fn with<T>(f: impl FnOnce(&mut All) -> T) -> Option<T> { ALL.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f))) }
+static POST: Mutex<Vec<(String, Pic)>> = Mutex::new(vec![]); static DREW: AtomicU64 = AtomicU64::new(0); static BEATEN: AtomicU64 = AtomicU64::new(0);
+
+/// The pinned ones of the bar. The first time those of Windows' taskbar are taken over, only read. (`bar pins.txt` of 0.10.0 was wrong and isn't read any more.)
+fn pins() -> Vec<(String, App)> {
+    let w = Who::new(); let named = |w: &Who, a: &App| w.pin(a).unwrap_or_else(|| id_of(&a.how, &a.key));
+    if let Ok(s) = std::fs::read_to_string(home().join("bar pinned.txt")) { return s.lines().filter_map(|l| l.split_once('\t')).filter_map(|(n, k)| { let (k, id) = k.split_once('\t').unwrap_or((k, "")); Some((id.to_string(), who::app(k, n)?)) }).map(|(id, a)| (if id.is_empty() { named(&w, &a) } else { id }, a)).collect(); }
+    let v: Vec<_> = who::pinned().into_iter().map(|a| (named(&w, &a), a)).collect(); if !v.is_empty() { keep(&v); } v
+}
+fn keep(v: &[(String, App)]) { apps::write(&home().join("bar pinned.txt"), v.iter().map(|(id, a)| format!("{}\t{}\t{id}\n", a.name.replace(['\t', '\n', '\r'], " "), a.key)).collect::<String>().as_bytes()); }
+fn bare(exe: &str) -> How { How::Direct { exe: exe.into(), args: String::new(), dir: String::new(), show: 1, link: exe.into() } }
+/// Which program a window belongs to. A Store app's window belongs to a frame of Windows, so its own mark comes first.
+fn program(h: HWND) -> Option<App> { unsafe {
+    use windows::Win32::{Foundation::PROPERTYKEY, UI::Shell::PropertiesSystem::*}; let key = PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3), pid: 5 };
+    let mark = SHGetPropertyStoreForWindow::<IPropertyStore>(windows::Win32::Foundation::HWND(h)).ok().and_then(|s| s.GetValue(&key).ok()).map(|v| v.to_string()).unwrap_or_default();
+    let title = { let mut b = [0u16; 128]; let n = GetWindowTextW(h, b.as_mut_ptr(), 128).max(0) as usize; String::from_utf16_lossy(&b[..n]) };
+    let made = |key: String, name: String, how: How| Some(App { plain: apps::plain(&name), key, name, how, stamp: 0, pic: None, aside: false, loose: false }); if mark.contains('!') { return made(mark.clone(), title, How::Store(mark)); }
+    let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, owner(h)); if p.is_null() { return None; } let mut b = vec![0u16; 32768]; let mut n = b.len() as u32; let ok = QueryFullProcessImageNameW(p, 0, b.as_mut_ptr(), &mut n); CloseHandle(p); if ok == 0 { return None; }
+    let exe = String::from_utf16_lossy(&b[..n as usize]); let name = Path::new(&exe).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(title); let how = bare(&exe); made(exe, name, how)
+} }
+/// The windows a taskbar shows: seen, not a tool, nobody else's.
+unsafe extern "system" fn each(h: HWND, l: LPARAM) -> i32 { unsafe {
+    let v = &mut *(l as *mut Vec<isize>); let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32; if IsWindowVisible(h) == 0 || ex & WS_EX_APPWINDOW == 0 && (!GetWindow(h, GW_OWNER).is_null() || ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0) || GetWindowTextLengthW(h) == 0 { return 1; }
+    let mut c = 0u32; DwmGetWindowAttribute(h, DWMWA_CLOAKED as u32, &mut c as *mut _ as _, 4); if c == 0 { v.push(h as isize); } 1
+} }
+#[cfg(test)]
+pub fn windows() -> Vec<isize> { let mut v: Vec<isize> = vec![]; unsafe { EnumWindows(Some(each), &mut v as *mut _ as LPARAM); } v }
+/// The picture a window itself wears. A window that hangs is not waited for.
+unsafe fn worn(h: HWND, px: i32) -> Option<Pic> { unsafe {
+    if h.is_null() { return None; } let ask = |k: u32| { let mut r = 0usize; if SendMessageTimeoutW(h, WM_GETICON, k as usize, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 300, &mut r) == 0 { 0 } else { r } };
+    let i = [ICON_BIG, ICON_SMALL2].into_iter().map(ask).chain([GCLP_HICON, GCLP_HICONSM].into_iter().map(|k| GetClassLongPtrW(h, k))).find(|i| *i != 0)?; signs::of_icon(i as _, px)
+} }
+/// How far two pictures of one size are apart, 0 to 255 for each point and colour.
+fn apart(a: &Pic, b: &Pic) -> u32 { if (a.w, a.h) != (b.w, b.h) || a.px.is_empty() { return 255; } let d: u64 = a.px.iter().zip(&b.px).map(|(a, b)| (0..4).map(|k| ((a >> (8 * k)) as u8).abs_diff((b >> (8 * k)) as u8) as u64).sum::<u64>()).sum(); (d / (4 * a.px.len() as u64)) as u32 }
+/// The picture of a window that wears another one than its program's file has: Kaidō takes on the colours of its theme. Only for programs without a mark of their own, as
+/// Windows' taskbar does it. For all others the file's is the finer one.
+unsafe fn own_face(id: &str, h: HWND, px: i32) -> Option<Pic> { unsafe {
+    if h.is_null() || !id.contains(":\\") { return None; } let p = worn(h, px)?; if p.px.iter().all(|x| *x == 0) { return None; } let file = program(h)?.key;
+    // Drawn in the same way from the file's own, in the sizes windows usually have.
+    for size in [32, 48, 16, 256, 64, 24] { let mut i = null_mut(); if PrivateExtractIconsW(fixed(&file)?.as_ptr(), 0, size, size, &mut i, null_mut(), 1, 0) != 1 || i.is_null() { return None; } let q = signs::of_icon(i, px); DestroyIcon(i); if q.is_some_and(|q| apart(&p, &q) < 10) { return None; } } Some(p)
+} }
+/// Whether it is noted as one whose window has the say. True if that is new.
+fn wears(id: &str, on: bool) -> bool { let mut w = WORN.lock().unwrap_or_else(|e| e.into_inner()); let i = w.iter().position(|x| x == id); match (i, on) { (None, true) => { if w.len() > 200 { w.clear(); } w.push(id.into()); true } (Some(i), false) => { w.swap_remove(i); true } _ => false } }
+/// Looks at the pictures of the windows that changed something. Nothing here waits for them.
+fn clothed() { let v = std::mem::take(&mut *DRESSED.lock().unwrap_or_else(|e| e.into_inner())); let Some((to, px, v)) = with(|a| (a.wins.first().map_or(0, |w| w.h as isize), a.wins.first().map_or(28, |w| w.cv.px(FACE)), a.bar.items.iter().filter(|i| i.id.contains(":\\")).filter_map(|i| i.wins.first().filter(|h| v.contains(h)).map(|h| (i.id.clone(), *h, i.app.pic.clone()))).collect::<Vec<_>>())) else { return }; if v.is_empty() { return; }
+    std::thread::spawn(move || unsafe { for (id, h, had) in v { match own_face(&id, h as HWND, px) { Some(p) => { wears(&id, true); if had.is_none_or(|o| *o != p) { crate::log("bar picture of a window", &[1]); POST.lock().unwrap_or_else(|e| e.into_inner()).push((id, p)); PostMessageW(to as HWND, NEWS, 0, 0); } } None => if wears(&id, false) { PostMessageW(to as HWND, FACES, 0, 0); } } } });
+}
+/// A program's file is another one than last time, after an update for example: its picture comes from the file itself. Windows goes on giving the old one for a while.
+fn renewed(file: &str, px: i32) -> Option<Pic> {
+    static AGES: Mutex<Option<HashMap<String, (SystemTime, bool)>>> = Mutex::new(None); if !file.to_lowercase().ends_with(".exe") { return None; } let t = std::fs::metadata(file).and_then(|m| m.modified()).ok()?;
+    { let mut a = AGES.lock().unwrap_or_else(|e| e.into_inner()); let a = a.get_or_insert_with(HashMap::new); if a.len() > 500 { a.clear(); } match a.get_mut(file) { None => { a.insert(file.into(), (t, false)); return None; } Some(x) => { if x.0 != t { *x = (t, true); } if !x.1 { return None; } } } }
+    let size = [16, 24, 32, 48, 64, 128, 256].into_iter().find(|s| *s >= px).unwrap_or(256); let mut h = null_mut(); let p = unsafe { if PrivateExtractIconsW(fixed(file)?.as_ptr(), 0, size, size, &mut h, null_mut(), 1, 0) != 1 || h.is_null() { return None; } let p = signs::of_icon(h, size); DestroyIcon(h); p? }; Some(if size == px { p } else { apps::shrink(&p, px) })
+}
+/// As Windows wants it there: 260 letters, no more.
+fn fixed(s: &str) -> Option<[u16; 260]> { let v = wide(s); let mut b = [0u16; 260]; b.get_mut(..v.len())?.copy_from_slice(&v); Some(b) }
+/// A program that comes back wears the picture it had, and is asked for a new one all the same: it may have changed meanwhile.
+fn pictured(v: &mut [Item], pics: &HashMap<String, Arc<Pic>>, asked: &mut HashSet<String>) { asked.retain(|a| v.iter().any(|i| i.id == *a)); for i in v { if i.app.pic.is_none() { i.app.pic = pics.get(&i.id).cloned(); } } }
+/// Looks again which windows there are. True if anything changed.
+fn look() -> bool { if dragged() { return false; } unsafe {
+    let mut v: Vec<isize> = vec![]; EnumWindows(Some(each), &mut v as *mut _ as LPARAM); v.reverse(); let f = GetForegroundWindow() as isize;
+    // Asked outside of `with`: Windows may hand over other messages meanwhile, and they need it too.
+    let new: Vec<isize> = with(|a| { a.known.retain(|h, _| v.contains(h)); v.iter().copied().filter(|h| !a.known.contains_key(h)).collect::<Vec<_>>() }).unwrap_or_default(); let new: Vec<(isize, (String, App))> = if new.is_empty() { vec![] } else { let w = Who::new(); new.into_iter().filter_map(|h| { let p = program(h as HWND)?; Some((h, (w.window(h).unwrap_or_else(|| id_of(&p.how, &p.key)), p))) }).collect() };
+    with(|a| {
+        a.known.extend(new); let mut open = vec![]; for h in &v { if let Some(p) = a.known.get(h) { open.push((*h, p.0.clone(), p.1.clone())); } }
+        let new = arrange(&a.bar.items, &a.pins, &open); let front = if v.contains(&f) { f } else if a.wins.iter().any(|w| w.h as isize == f) { a.bar.front } else { 0 };
+        // While one window makes room for another, Windows has none in front for a moment. Only when that lasts is it meant.
+        let front = if front != 0 || !v.contains(&a.bar.front) || a.lost != 0 && now() - a.lost > (120.0 * crate::per_ms()) as i64 { a.lost = 0; front } else { if a.lost == 0 { a.lost = now(); SetTimer(a.wins[0].h, LOST, 140, None); } a.bar.front }; a.bar.wants.retain(|w| *w != front && v.contains(w));
+        let shape = |i: &[Item]| i.iter().map(|x| (x.id.clone(), x.pinned, x.wins.clone())).collect::<Vec<_>>(); let changed = front != a.bar.front || shape(&new) != shape(&a.bar.items); if changed { crate::log("bar items", &[new.len() as i64, new.iter().filter(|i| i.pinned).count() as i64, new.iter().filter(|i| !i.wins.is_empty()).count() as i64]); } a.bar.items = new; pictured(&mut a.bar.items, &a.pics, &mut a.asked); if front != a.bar.front { a.bar.front = front; if a.bar.rod && a.moves { a.fell = now(); SetTimer(a.wins[0].h, FALL, 10, None); } else { a.bar.sway(1.0); } }
+        // Pictures that are missing are fetched by others: nothing here waits for a drive.
+        let px = a.wins.first().map_or(28, |w| w.cv.px(FACE)); let need: Vec<(String, App, isize)> = a.bar.items.iter().filter(|i| !a.asked.contains(&i.id)).map(|i| (i.id.clone(), App { pic: None, ..i.app.clone() }, i.wins.first().copied().unwrap_or(0))).collect(); if !need.is_empty() { let to = a.wins.first().map_or(0, |w| w.h as isize); for n in &need { a.asked.insert(n.0.clone()); } std::thread::spawn(move || {
+            // Windows sometimes has none at the first try, right after a program was put there for example.
+            let mut need = need; need.retain(|n| { if n.2 == 0 { /* Closed: it keeps what its window wore last. */ return !WORN.lock().unwrap_or_else(|e| e.into_inner()).contains(&n.0); } match own_face(&n.0, n.2 as HWND, px) { Some(p) => { wears(&n.0, true); POST.lock().unwrap_or_else(|e| e.into_inner()).push((n.0.clone(), p)); PostMessageW(to as HWND, NEWS, 0, 0); false } None => { wears(&n.0, false); true } } }); need.retain(|n| match renewed(&n.1.key, px) { Some(p) => { crate::log("bar picture renewed", &[1]); POST.lock().unwrap_or_else(|e| e.into_inner()).push((n.0.clone(), p)); PostMessageW(to as HWND, NEWS, 0, 0); false } None => true }); if need.is_empty() { return; } for wait in [0, 300, 1000, 3000] { std::thread::sleep(Duration::from_millis(wait)); let got = Mutex::new(HashSet::new()); let just: Vec<App> = need.iter().map(|n| n.1.clone()).collect(); apps::icons(&just, px, &HashSet::new(), |i, p| { got.lock().unwrap_or_else(|e| e.into_inner()).insert(i); POST.lock().unwrap_or_else(|e| e.into_inner()).push((need[i].0.clone(), p)); PostMessageW(to as HWND, NEWS, 0, 0); }); let got = got.into_inner().unwrap_or_default(); crate::log("bar pictures", &[need.len() as i64, got.len() as i64]); let mut i = 0; need.retain(|_| { i += 1; !got.contains(&(i - 1)) }); if need.is_empty() { break; } }
+            // None even now: its window has one.
+            for (id, _, h) in need { if let Some(p) = worn(h as HWND, px) { crate::log("bar picture worn", &[1]); POST.lock().unwrap_or_else(|e| e.into_inner()).push((id, p)); PostMessageW(to as HWND, NEWS, 0, 0); } }
+        }); }
+        changed
+    }).unwrap_or(false)
+} }
+/// The clock counts seconds too, if somebody wants that. Then it is woken just after each new one: every half second alone would let it stumble.
+static SECONDS: AtomicBool = AtomicBool::new(false);
+unsafe fn next_second(h: HWND) { unsafe { if SECONDS.load(SeqCst) { let mut n: SYSTEMTIME = std::mem::zeroed(); windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut n); SetTimer(h, SECOND, 1005 - (n.wMilliseconds as u32).min(999), None); } else { KillTimer(h, SECOND); } } }
+/// New time: true if it reads differently now.
+fn tells() -> bool { let t = clock(); with(|a| { let n = (a.bar.time.as_str(), a.bar.day.as_str()) != (&t.0, &t.1); (a.bar.time, a.bar.day) = t; n }).unwrap_or(false) }
+/// The clock, in the way this PC writes it.
+fn clock() -> (String, String) { unsafe { let short = if SECONDS.load(SeqCst) { 0 } else { TIME_NOSECONDS };
+    let mut b = [0u16; 80]; let n = GetTimeFormatEx(null(), short, null(), null(), b.as_mut_ptr(), 80); let t = String::from_utf16_lossy(&b[..(n - 1).max(0) as usize]); let l = wide(words::lang().locale()); let f = wide(match words::lang() { words::Lang::En => "ddd d MMM", words::Lang::Ja | words::Lang::Zh => "M月d日 ddd", words::Lang::Ko => "M월 d일 ddd", _ => "ddd d. MMM" });
+    let n = GetDateFormatEx(l.as_ptr(), 0, null(), f.as_ptr(), b.as_mut_ptr(), 80, null()); (t, String::from_utf16_lossy(&b[..(n - 1).max(0) as usize]))
+} }
+static PAPERS: Mutex<Vec<(isize, Paper)>> = Mutex::new(vec![]);
+/// Works out the glass again, on a thread of its own.
+fn papers() { let Some((to, v)) = with(|a| { a.copied = paper::changed(); let mut v: Vec<(isize, (i32, i32, i32, i32), i32)> = vec![]; for w in &a.wins { if !v.iter().any(|x| x.0 == w.screen) { let r = area(w.screen); v.push((w.screen, (r.left, r.top, r.right - r.left, r.bottom - r.top), 160)); } } (a.wins.first().map_or(0, |w| w.h as isize), v) }) else { return };
+    std::thread::spawn(move || unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED); let p = paper::all(&v); *PAPERS.lock().unwrap_or_else(|e| e.into_inner()) = p; PostMessageW(to as HWND, PAPER, 0, 0); windows::Win32::System::Com::CoUninitialize(); }); }
+/// Colours, glass and language stand in Noren's settings. True if they changed.
+fn settings() -> bool { let f = home().join("set.txt"); let at = std::fs::metadata(&f).and_then(|m| m.modified()).ok(); if with(|a| a.set == at && at.is_some()).unwrap_or(true) { return false; } with(|a| a.set = at);
+    let s = std::fs::read_to_string(&f).unwrap_or_default(); let said = |k: &str| s.lines().find_map(|l| l.strip_prefix(k)).unwrap_or_default().trim().to_string(); words::load(&s); c::load(&s); c::wear(c::named(&said("colours="))); c::tune(if crate::see_through() { said("glass=").parse().unwrap_or(5).min(c::CLEAR) } else { 0 });
+    let style = Style::of(&s); let rod = style != Style::Islands; ROD.store(rod, SeqCst); with(|a| { a.moves = said("moves=") != "0"; SECONDS.store(said("seconds=") == "1", SeqCst); a.bar.wood = style == Style::Wood; a.bar.veil = said("veil=").parse().unwrap_or(0).min(VEILS); if a.bar.rod != rod { a.bar.rod = rod; for w in &mut a.wins { w.shown = false; } } }); true }
+/// Windows gives a window that isn't active a plain grey in place of its glass. Ours never is, so it is told so, and only a change counts.
+unsafe fn fresh(h: HWND) { unsafe { DefWindowProcW(h, WM_NCACTIVATE, 0, -1); DefWindowProcW(h, WM_NCACTIVATE, 1, -1); } }
+unsafe fn dress(h: HWND) { unsafe {
+    let flat = ROD.load(SeqCst) && with(|a| a.wins.iter().any(|w| w.h == h && w.isle == Isle::Apps)).unwrap_or(false);
+    let e = c::edge(); let e = if flat { 0xffff_fffe } else { (e & 0xff) << 16 | e & 0xff00 | e >> 16 }; /* The taskbar itself has a glass of its own, see `paper.rs`: Windows' own comes and goes there. */ let own = with(|a| a.wins.iter().any(|w| w.h == h && w.isle != Isle::Box)).unwrap_or(false); let g = c::glass() && !own; for (k, v) in [(34u32, e), (33, if flat { 1 } else { 2 }), (20, c::now().dark as u32), (38, if g { 3 } else { 1 })] { DwmSetWindowAttribute(h, k, &v as *const _ as _, 4); }
+    let m = if g { -1 } else { 0 }; DwmExtendFrameIntoClientArea(h, &MARGINS { cxLeftWidth: m, cxRightWidth: m, cyTopHeight: m, cyBottomHeight: m }); fresh(h);
+} }
+/// Puts every island in its place and draws it.
+fn place() { unsafe {
+    let t = now(); let screens: Vec<(isize, bool)> = with(|a| a.wins.iter().filter(|w| w.isle == Isle::Apps).map(|w| (w.screen, w.second)).collect()).unwrap_or_default(); let mut moves = vec![];
+    for (s, second) in screens { let r = area(s); let (mut dx, mut dy) = (96, 96); GetDpiForMonitor(s as HMONITOR, MDT_EFFECTIVE_DPI, &mut dx, &mut dy); let k = dx as f32 / 96.0;
+    moves.extend(with(|a| { let All { bar, wins, over, papers, count, .. } = a; let paper = papers.iter().find(|p| p.0 == s); let hot = if *over == s { bar.hot } else { None }; let was = std::mem::replace(&mut bar.hot, hot); bar.ways = bar.items.iter().map(|i| signs::way(&i.wins)).collect(); bar.notes = bar.items.iter().map(|i| signs::note(&i.wins)).collect(); let whole = (r.right - r.left) as f32 / k; let mut side = 0.0; let mut v = vec![];
+        for i in [Isle::Clock, Isle::Apps] { let Some(w) = wins.iter_mut().find(|w| w.isle == i && w.screen == s) else { continue }; w.cv.set_scale(k); if bar.rod && i == Isle::Clock { side = bar.beside(second, &mut w.cv); w.spots.clear(); continue; }
+            if bar.rod { bar.wide(i, second, &mut w.cv, whole - side - 16.0); let (ww, hh) = (r.right - r.left, w.cv.px(ROOM)); let at = (r.left, r.bottom - hh, ww, hh); w.cv.resize(ww, hh); w.spots = bar.draw(i, second, &mut w.cv); w.glaze(at, &r, paper, *count); if at != w.at { w.at = at; v.push((w.h, at)); } continue; }
+            let wide = bar.wide(i, second, &mut w.cv, whole - 2.0 * side - 32.0); if i == Isle::Clock { side = wide; }
+            let (ww, hh, low) = ((wide * k).round() as i32, w.cv.px(HIGH), w.cv.px(3.0)); let x = match i { Isle::Clock => r.right - w.cv.px(8.0) - ww, _ => (r.left + r.right - ww) / 2 }; let at = (x, r.bottom - low - hh, ww, hh); w.cv.resize(ww, hh); w.spots = bar.draw(i, second, &mut w.cv); w.glaze(at, &r, paper, *count); if at != w.at { w.at = at; v.push((w.h, at)); } } 
+        // The box stands above its arrow, on the first screen.
+        if !second { let arrow = wins.iter().filter(|w| w.screen == s && w.isle != Isle::Box).find_map(|w| w.spots.iter().find(|q| q.1 == Act::More).map(|q| (w.at.0 + q.0.x + q.0.w / 2, w.at.1))); if arrow.is_none() && std::mem::take(&mut bar.open) { for w in wins.iter_mut().filter(|w| w.isle == Isle::Box) { w.shown = false; } } crate::log("arrow", &[arrow.map_or(-1, |a| a.0 as i64)]); let at = |t: Act| wins.iter().filter(|w| w.screen == s).find_map(|w| w.spots.iter().find(|q| q.1 == t).map(|q| (w.at.0 + q.0.x + q.0.w / 2) as i64)).unwrap_or(-1); crate::log("tongue at", &[at(Act::Tongue), at(Act::Way), at(Act::Quick), at(Act::Clock)]);
+            if let Some(w) = wins.iter_mut().find(|w| w.isle == Isle::Box) { w.spots.clear(); if let (true, Some((mid, top))) = (bar.open, arrow) { w.cv.set_scale(k); let wide = bar.wide(Isle::Box, false, &mut w.cv, 0.0); let (ww, hh, g) = (w.cv.px(wide), w.cv.px(bar.box_high()), w.cv.px(8.0)); let at = ((mid - ww / 2).clamp(r.left + g, (r.right - g - ww).max(r.left + g)), (top - g - hh).max(r.top), ww, hh); w.cv.resize(ww, hh); w.spots = bar.draw(Isle::Box, false, &mut w.cv); if at != w.at { w.at = at; v.push((w.h, at)); } } } }
+        bar.hot = was; v }).unwrap_or_default()); }
+    for (h, (x, y, w, hh)) in moves { SetWindowPos(h, HWND_TOPMOST, x, y, w, hh, SWP_NOACTIVATE); } show(); let said: Vec<HWND> = with(|a| a.wins.iter().map(|w| w.h).collect()).unwrap_or_default(); for h in said { access::drawn_in(h, || with(|a| in_words(a, h)).flatten()); } let _ = DREW.fetch_add(1, SeqCst); crate::log("bar", &[t, now()]);
+} }
+fn area(s: isize) -> RECT { unsafe { let mut m: MONITORINFO = std::mem::zeroed(); m.cbSize = size_of::<MONITORINFO>() as u32; GetMonitorInfoW(s as HMONITOR, &mut m); m.rcMonitor } }
+fn show() { with(|a| for w in &mut a.wins { unsafe { let d = GetDC(w.h); let r = w.cv.full(); w.cv.onto(d, r); ReleaseDC(w.h, d); } }); }
+/// A film or a game fills the first screen: then nothing of ours is there. The uppermost window of any size counts, whoever is in front.
+unsafe extern "system" fn film_(h: HWND, l: LPARAM) -> i32 { unsafe {
+    let f = &mut *(l as *mut (RECT, u32, bool)); let mut r: RECT = std::mem::zeroed(); if IsWindowVisible(h) == 0 || IsIconic(h) != 0 || GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT != 0 || GetWindowRect(h, &mut r) == 0 { return 1; } let s = f.0;
+    let (w, hh) = (r.right.min(s.right) - r.left.max(s.left), r.bottom.min(s.bottom) - r.top.max(s.top)); if w < 300 || hh < 300 { return 1; } let mut c = 0u32; DwmGetWindowAttribute(h, DWMWA_CLOAKED as u32, &mut c as *mut _ as _, 4); let p = owner(h); if c != 0 || p == std::process::id() { return 1; }
+    let mut b = [0u16; 32]; let n = GetClassNameW(h, b.as_mut_ptr(), 32).max(0) as usize; let n = String::from_utf16_lossy(&b[..n]); if n.starts_with("Noren-") || p == f.1 && n != "CabinetWClass" { return 1; }
+    f.2 = r.left <= s.left && r.top <= s.top && r.right >= s.right && r.bottom >= s.bottom; 0
+} }
+/// Every screen by itself: a film on one leaves the other alone.
+fn film() { unsafe { let mut screens: Vec<isize> = with(|a| a.wins.iter().map(|w| w.screen).collect()).unwrap_or_default(); screens.dedup(); let o = owner(theirs());
+    for s in screens { let mut f = (area(s), o, false); EnumWindows(Some(film_), &mut f as *mut _ as LPARAM); let v = with(|a| { let (rod, open) = (a.bar.rod, a.bar.open); a.wins.iter_mut().filter(|w| w.screen == s).filter_map(|w| { let new = w.film != f.2 || !w.shown; w.film = f.2; w.shown = true; new.then_some((w.h, f.2 || rod && w.isle == Isle::Clock || !open && w.isle == Isle::Box)) }).collect::<Vec<_>>() }).unwrap_or_default(); if v.is_empty() { continue; }
+        for (h, away) in v { /* Before it is seen: a window that gets its glass afterwards stays grey. */ if !away { dress(h); } SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | if away { SWP_HIDEWINDOW } else { SWP_SHOWWINDOW }); if !away { fresh(h); } } if !f.2 { show(); } } } }
+/// Two islands on every screen where Windows has a taskbar: only there is room for them.
+fn screens() -> bool { unsafe {
+    let first = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) as isize; let mut want = vec![first]; for b in bars() { let s = MonitorFromWindow(b, MONITOR_DEFAULTTONEAREST) as isize; if !want.contains(&s) { want.push(s); } }
+    let have = with(|a| a.wins.iter().filter(|w| w.isle == Isle::Apps).map(|w| w.screen).collect::<Vec<_>>()).unwrap_or_default(); if have == want { return false; }
+    // The windows of the first screen stay the same ones whatever happens: messages come to them.
+    let gone = with(|a| { for w in a.wins.iter_mut().filter(|w| !w.second) { w.screen = first; w.shown = false; } let g: Vec<HWND> = a.wins.iter().filter(|w| w.second && !want[1..].contains(&w.screen)).map(|w| w.h).collect(); a.wins.retain(|w| !g.contains(&w.h)); g }).unwrap_or_default(); for h in gone { DestroyWindow(h); }
+    for s in &want[1..] { if with(|a| a.wins.iter().any(|w| w.screen == *s)).unwrap_or(true) { continue; } let v = pair(*s, true); with(|a| a.wins.extend(v)); } true
+} }
+unsafe fn pair(screen: isize, second: bool) -> Vec<Win> { unsafe { [Isle::Apps, Isle::Clock, Isle::Box].into_iter().filter(|i| !second || *i != Isle::Box).filter_map(|isle| { let h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wide(&class()).as_ptr(), wide("Noren").as_ptr(), WS_POPUP, 0, 0, 10, 10, null_mut(), null_mut(), GetModuleHandleW(null()), null()); (!h.is_null()).then(|| Win { h, isle, screen, second, film: false, shown: false, cv: { let mut c = Canvas::new(1.0); c.most = 12; c }, spots: vec![], at: (0, 0, 0, 0), back: vec![], for_: (0, 0, 0, 0, 0) }) }).collect() } }
+
+/// Shows what the mouse rests on: the windows of a program, or a name. Nothing of it takes the front.
+unsafe fn peep() { unsafe {
+    let Some((a, s)) = with(|a| a.bar.hot.map(|h| (h, a.over))).flatten() else { return }; let first = with(|a| a.wins[0].h).unwrap_or(null_mut()); if with(|x| x.about == Some((s, a))).unwrap_or(true) { return; }
+    let (name, wins, pic) = with(|x| match a { Act::Item(i) => x.bar.items.get(i).map_or((String::new(), vec![], None), |i| (i.app.name.clone(), i.wins.clone(), i.app.pic.clone())), Act::Sign(i) => (x.bar.signs.get(i).map(|s| s.tip.replace(['\r', '\n'], "  ")).unwrap_or_default(), vec![], None), Act::Tongue | Act::Way => (x.bar.tongue.name.clone(), vec![], None), Act::Quick => (x.bar.ears.loud.map(|l| format!("{l} %")).unwrap_or_default(), vec![], None), _ => (String::new(), vec![], None) }).unwrap_or_default();
+    if name.is_empty() { shut(); return; } let cards: Vec<Card> = wins.iter().map(|w| Card { win: *w, title: peek::title(*w), away: IsIconic(*w as HWND) != 0 }).collect();
+    if with(|x| x.peek.is_none()).unwrap_or(true) { let h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wide(&class()).as_ptr(), wide("Noren").as_ptr(), WS_POPUP, 0, 0, 10, 10, null_mut(), null_mut(), GetModuleHandleW(null()), null()); if h.is_null() { return; } dress(h); with(|x| x.peek = Some(Peek::new(h))); }
+    let r = area(s); let done = with(|x| { let w = x.wins.iter().find(|w| w.screen == s && w.spots.iter().any(|q| q.1 == a))?; let q = w.spots.iter().find(|q| q.1 == a)?.0; let (mid, top, k) = (w.at.0 + q.x + q.w / 2, w.at.1 + q.y, w.cv.scale); let p = x.peek.as_mut()?; p.cv.set_scale(k); (p.name, p.cards, p.pic, p.hot) = (name, cards, pic, None);
+        let g = p.cv.px(8.0); let (w, h) = p.size(r.right - r.left - 2 * g); p.cv.resize(w, h); let v = p.draw(); p.at = ((mid - w / 2).clamp(r.left + g, (r.right - g - w).max(r.left + g)), top - g - h, w, h); x.about = Some((s, a)); x.left = (0, 0); p.live(&v); Some((p.h, p.at)) }).flatten();
+    let Some((h, (x, y, w, hh))) = done else { return }; SetWindowPos(h, HWND_TOPMOST, x, y, w, hh, SWP_NOACTIVATE | SWP_SHOWWINDOW); fresh(h); with(|x| if let Some(p) = &mut x.peek { let d = GetDC(p.h); let r = p.cv.full(); p.cv.onto(d, r); ReleaseDC(p.h, d); }); SetTimer(first, AWAY, 120, None); crate::log("peek", &[wins.len() as i64]);
+} }
+/// What it says changed while it is there.
+unsafe fn anew() { unsafe { with(|a| a.about = None); peep(); } }
+unsafe fn shut() { unsafe { let (h, first) = with(|a| { a.about = None; let f = a.wins[0].h; (a.peek.as_mut().map_or(null_mut(), |p| { p.still(); p.h }), f) }).unwrap_or((null_mut(), null_mut())); KillTimer(first, AWAY); KillTimer(first, REST); if !h.is_null() { ShowWindow(h, SW_HIDE); } } }
+/// The pinned ones as they stand on the taskbar, and written down that way.
+fn sorted(a: &mut All) { let All { pins, bar, .. } = a; pins.sort_by_key(|p| bar.items.iter().position(|i| i.id == p.0).unwrap_or(usize::MAX)); keep(pins); }
+
+// ---- moving by hand ----
+
+fn dragged() -> bool { with(|a| a.drag.as_ref().is_some_and(|d| d.on)).unwrap_or(false) }
+/// From here on the mouse is heard wherever it goes, until the button is let go.
+unsafe fn take_up(h: HWND, u: Option<Act>) { unsafe {
+    let mut p = POINT { x: 0, y: 0 }; GetCursorPos(&mut p); /* An older Esc isn't meant. A short one while the hand rests still counts at its next move, or when it lets go. */ GetAsyncKeyState(VK_ESCAPE as i32); if with(|a| { let what = match u { Some(Act::Item(i)) => a.bar.items.get(i).map(|x| Carry::Item(x.id.clone())), Some(Act::Sign(i)) => a.bar.signs.get(i).map(|s| Carry::Sign(s.key())), _ => None }; a.drag = what.map(|what| Drag { what, from: (p.x, p.y), on: false, was: a.bar.items.iter().map(|i| i.id.clone()).collect() }); a.drag.is_some() }).unwrap_or(false) { SetCapture(h); }
+} }
+/// The mouse moved with the button down. False: nothing is carried, or not far enough yet to be meant.
+unsafe fn carry(h: HWND, w: WPARAM) -> bool { unsafe {
+    let Some((on, from, k)) = with(|a| a.drag.as_ref().map(|d| (d.on, d.from, a.wins[0].cv.scale))).flatten() else { return false }; let mut p = POINT { x: 0, y: 0 }; GetCursorPos(&mut p);
+    if w & 1 == 0 || GetAsyncKeyState(VK_ESCAPE as i32) != 0 { let was = drop_it(false); if GetCapture() == h { ReleaseCapture(); } return was; }
+    if !on { if ((p.x - from.0).abs().max((p.y - from.1).abs()) as f32) < 7.0 * k { return false; } with(|a| { if let Some(d) = &mut a.drag { d.on = true; a.bar.carry = Some(d.what.clone()); } a.bar.hot = None; a.bar.down = None; }); shut(); ghost(); place(); crate::log("drag", &[p.x as i64, p.y as i64]); }
+    let (at, half) = with(|a| a.ghost).unwrap_or((null_mut(), 0)); if !at.is_null() { SetWindowPos(at, HWND_TOPMOST, p.x - half, p.y - half, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW); }
+    let (new, open) = aim(p.x, p.y); if open { boxes(true); } else if new { place(); } true
+} }
+/// Whatever is carried stands at once where it would be put down. Says whether it moved, and whether the box should open.
+fn aim(x: i32, y: i32) -> (bool, bool) { with(|a| { let All { bar, wins, drag, .. } = a; let Some(d) = drag else { return (false, false) }; let inside = |w: &Win| x >= w.at.0 && x < w.at.0 + w.at.2 && y >= w.at.1 && y < w.at.1 + w.at.3;
+    match &d.what {
+        Carry::Item(id) => { let Some(w) = wins.iter().filter(|w| w.isle == Isle::Apps).find(|w| { let r = area(w.screen); x >= r.left && x < r.right && y >= r.top && y < r.bottom }) else { return (false, false) }; let to = w.spots.iter().filter(|s| matches!(s.1, Act::Item(_)) && x >= w.at.0 + s.0.right()).count(); (bar.put_item(id, to), false) }
+        Carry::Sign(key) => {
+            if let Some(w) = wins.iter().find(|w| w.isle == Isle::Box && bar.open && inside(w)) { let k = w.cv.scale; let cell = |v: i32| ((v as f32 / k - RIM) / CELL).max(0.0) as usize; return (bar.put_sign(*key, false, cell(y - w.at.1) * ROW + cell(x - w.at.0).min(ROW - 1)), false); }
+            let Some(w) = wins.iter().find(|w| w.isle != Isle::Box && !w.second && inside(w) && w.spots.iter().any(|s| s.1 == Act::More)) else { return (false, false) }; let Some(more) = w.spots.iter().find(|s| s.1 == Act::More).map(|s| s.0) else { return (false, false) }; let x = x - w.at.0;
+            // Over the arrow it goes into the box, and that opens.
+            if x >= more.right() { (bar.put_sign(*key, true, ((x - more.right()) as f32 / (SIGN * w.cv.scale)) as usize), false) } else if x >= more.x { let was = bar.signs.iter().any(|s| s.key() == *key && s.shown); (was && bar.put_sign(*key, false, usize::MAX), !bar.open) } else { (false, false) }
+        }
+    } }).unwrap_or((false, false)) }
+/// Its picture, on a window of its own that no click ever meets.
+unsafe fn ghost() { unsafe {
+    let Some((p, s)) = with(|a| { let (w, bar) = (&a.wins[0], &a.bar); match bar.carry.as_ref()? { Carry::Item(id) => Some((bar.items.iter().find(|i| i.id == *id)?.app.pic.clone()?, w.cv.px(FACE + 4.0))), Carry::Sign(k) => Some((bar.signs.iter().find(|s| s.key() == *k)?.pic.clone()?, w.cv.px(FINE + 4.0))) } }).flatten() else { return }; let p = if p.w == s { Pic { w: p.w, h: p.h, px: p.px.clone() } } else { apps::shrink(&p, s) };
+    let h = with(|a| a.ghost.0).unwrap_or(null_mut()); let h = if h.is_null() { CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT, wide(&class()).as_ptr(), wide("Noren").as_ptr(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), GetModuleHandleW(null()), null()) } else { h }; if h.is_null() { return; } with(|a| a.ghost = (h, s / 2));
+    let mut f: BITMAPINFO = std::mem::zeroed(); f.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: s, biHeight: -s, biPlanes: 1, biBitCount: 32, ..std::mem::zeroed() }; let mut bits = null_mut(); let dc = CreateCompatibleDC(null_mut()); let b = CreateDIBSection(dc, &f, DIB_RGB_COLORS, &mut bits, null_mut(), 0); if b.is_null() { DeleteDC(dc); return; }
+    let n = p.px.len().min((s * s) as usize); std::ptr::copy_nonoverlapping(p.px.as_ptr(), bits as *mut u32, n); let old = SelectObject(dc, b as _); let mut m = POINT { x: 0, y: 0 }; GetCursorPos(&mut m); let bl = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 235, AlphaFormat: AC_SRC_ALPHA as u8 };
+    UpdateLayeredWindow(h, null_mut(), &POINT { x: m.x - s / 2, y: m.y - s / 2 }, &SIZE { cx: s, cy: s }, dc, &POINT { x: 0, y: 0 }, 0, &bl, ULW_ALPHA); SelectObject(dc, old); DeleteObject(b as _); DeleteDC(dc);
+} }
+/// Put down, or let go with nothing changed. False: nothing was carried, so it was a click.
+unsafe fn drop_it(put: bool) -> bool { unsafe {
+    let Some(d) = with(|a| a.drag.take()).flatten() else { return false }; if !d.on { return false; } let put = put && GetAsyncKeyState(VK_ESCAPE as i32) == 0; let g = with(|a| a.ghost.0).unwrap_or(null_mut()); if !g.is_null() { ShowWindow(g, SW_HIDE); }
+    with(|a| { a.bar.carry = None; match (&d.what, put) { (Carry::Item(_), true) => sorted(a), (Carry::Item(_), false) => a.bar.items.sort_by_key(|i| d.was.iter().position(|w| *w == i.id)), (Carry::Sign(_), true) => signs::keep(a.bar.signs.iter().map(|s| (s.name.clone(), s.shown)).collect()), _ => {} } a.bar.signs = signs::all(); a.front = GetForegroundWindow() as isize; });
+    // The button that was held isn't a click elsewhere, and Esc was meant for this alone.
+    for k in [VK_LBUTTON, VK_RBUTTON, VK_ESCAPE] { GetAsyncKeyState(k as i32); } look(); place(); film(); crate::log("dropped", &[put as i64]); true
+} }
+
+/// Its own messages.
+unsafe fn peeked(h: HWND, m: u32, x: i32, y: i32) -> Option<LRESULT> { unsafe {
+    if !with(|a| a.peek.as_ref().is_some_and(|p| p.h == h)).unwrap_or(false) { return None; } let again = || { with(|a| if let Some(p) = &mut a.peek { p.draw(); let d = GetDC(p.h); let r = p.cv.full(); p.cv.onto(d, r); ReleaseDC(p.h, d); }); };
+    match m {
+        WM_PAINT => { let mut s = std::mem::zeroed(); let d = BeginPaint(h, &mut s); with(|a| if let Some(p) = &mut a.peek { let r = p.cv.full(); p.cv.onto(d, r); }); EndPaint(h, &s); Some(0) }
+        // Asked only while the mouse is there: otherwise Windows says at once that it left, again and again, and nothing else is ever done.
+        WM_MOUSEMOVE | 0x02A3 => { if m == WM_MOUSEMOVE { TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 }); } let new = with(|a| a.peek.as_mut().is_some_and(|p| { let o = if m == WM_MOUSEMOVE { p.over(x, y) } else { None }; std::mem::replace(&mut p.hot, o) != o })).unwrap_or(false); if new { again(); } Some(0) }
+        WM_LBUTTONUP | WM_MBUTTONUP => { let o = with(|a| a.peek.as_ref().and_then(|p| p.over(x, y))).flatten(); match o { Some(peek::Act::Front(w)) if m == WM_LBUTTONUP => { shut(); to_front(w as HWND); } Some(peek::Act::Front(w) | peek::Act::Close(w)) => { shut(); PostMessageW(w as HWND, WM_CLOSE, 0, 0); } None => {} } Some(0) }
+        // The button goes down: nothing yet. The taskbar's own answer to that puts the pictures away, and then the click would land on what lies below.
+        WM_LBUTTONDOWN..=WM_MOUSELAST => Some(0),
+        WM_MOUSEACTIVATE => Some(MA_NOACTIVATE as LRESULT), WM_ERASEBKGND => Some(1), WM_NCACTIVATE => Some(DefWindowProcW(h, m, 1, -1)), _ => None
+    }
+} }
+fn chord(k: &[u16]) { unsafe { button::keys(k); } }
+unsafe fn to_front(h: HWND) { unsafe { if IsIconic(h) != 0 { ShowWindowAsync(h, SW_RESTORE); } if SetForegroundWindow(h) == 0 { SwitchToThisWindow(h, 1); } } }
+fn press(i: usize, hand: Hand) { if let Some(k) = with(|a| a.bar.signs.get(i).map(|s| s.key())).flatten() { signs::click(k, hand); } }
+/// Opens or shuts the box of the signs.
+unsafe fn boxes(on: bool) { unsafe { if !on || !with(|a| a.bar.open).unwrap_or(false) { STAYS_OPEN.store(false, SeqCst); } let Some(first) = with(|a| (a.bar.open != on).then(|| { a.bar.open = on; for w in a.wins.iter_mut().filter(|w| w.isle == Isle::Box) { w.shown = false; } a.front = GetForegroundWindow() as isize; a.wins[0].h })).flatten() else { return };
+    for k in [VK_LBUTTON, VK_RBUTTON, VK_ESCAPE] { GetAsyncKeyState(k as i32); } if on { SetTimer(first, BOX, 40, None); } else { KillTimer(first, BOX); } shut(); place(); film(); crate::log("box", &[on as i64]);
+} }
+/// Somebody asked a sign in the box for its menu. That menu is a window in front, with many programs: the box stays for it, until a click elsewhere.
+static STAYS_OPEN: AtomicBool = AtomicBool::new(false);
+/// Whether the box has done its work: a click elsewhere, Esc, or another window came to the front. The menu of a sign belongs to an unseen window, and leaves it there.
+unsafe fn elsewhere() -> bool { unsafe {
+    let ours = with(|a| a.wins.iter().any(|w| peek::under_mouse(w.h))).unwrap_or(true); let hit = [VK_LBUTTON, VK_RBUTTON].iter().fold(false, |b, k| (GetAsyncKeyState(*k as i32) != 0) | b); if hit && !ours || GetAsyncKeyState(VK_ESCAPE as i32) != 0 { return true; }
+    if STAYS_OPEN.load(SeqCst) { return false; } let f = GetForegroundWindow(); let mut r: RECT = std::mem::zeroed(); with(|a| a.front).is_some_and(|x| x != f as isize) && !f.is_null() && IsWindowVisible(f) != 0 && GetWindowRect(f, &mut r) != 0 && r.right - r.left > 40 && r.bottom - r.top > 40
+} }
+unsafe fn does(h: HWND, a: Act, again: bool) { unsafe { if !matches!(a, Act::More | Act::Sign(_)) { boxes(false); } match a {
+    Act::Start => { let m = FindWindowW(wide(&crate::class()).as_ptr(), null()); if m.is_null() { std::thread::spawn(|| { let _ = launch::run(&std::env::current_exe().unwrap_or_default().to_string_lossy(), ""); }); } else { AllowSetForegroundWindow(owner(m)); PostMessageW(m, button::CLICK, MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY) as usize, !ROD.load(SeqCst) as isize); } }
+    Act::Item(i) => { let Some((it, front)) = with(|a| a.bar.items.get(i).cloned().map(|i| (i, a.bar.front))).flatten() else { return }; match if again { Click::Open } else { clicked(&it.wins, front) } { Click::Front(h) => to_front(h as HWND), Click::Away(h) => { ShowWindowAsync(h as HWND, SW_MINIMIZE); } Click::Open => { std::thread::spawn(move || if launch::start(&it.app.how, false).is_err() { tell("start"); }); } } }
+    Act::More => { let on = with(|a| a.bar.open).unwrap_or(true); boxes(!on); } Act::Sign(i) => press(i, Hand::Left), Act::Quick => chord(&[VK_LWIN, b'A' as u16]), Act::Tongue => chord(&[VK_LWIN, VK_SPACE]), Act::Way => tongue::turn(), Act::Clock => chord(&[VK_LWIN, b'N' as u16]),
+} } }
+// ---- in words, for screen readers ----
+
+impl Bar {
+    /// The same number as long as it is the same thing, wherever it stands.
+    fn number(&self, a: Act) -> u64 { match a { Act::Item(i) => access::id(("item", self.items.get(i).map(|i| &i.id))), Act::Sign(i) => access::id(("sign", self.signs.get(i).map(|s| s.key()))), a => access::id(format!("{a:?}")) } }
+    /// Its name, what else there is to say.
+    fn called(&self, a: Act) -> (String, String) { let s = |t: &str| (t.to_string(), String::new()); match a {
+        Act::Start => s(tr("Start")), Act::More => s(tr("Hidden icons")), Act::Clock => s(&format!("{}, {}", self.time, self.day)), Act::Tongue | Act::Way => (self.tongue.name.clone(), tr("Language").into()),
+        Act::Quick => (tr("Sound and network").into(), self.ears.loud.map_or(String::new(), |l| if self.ears.mute { format!("0 % ({l} %)") } else { format!("{l} %") })), Act::Sign(i) => s(&self.signs.get(i).map(|s| s.tip.replace(['\r', '\n'], "  ")).unwrap_or_default()),
+        Act::Item(i) => { let Some(i) = self.items.get(i) else { return s("") }; let mut h = vec![]; if !i.wins.is_empty() { h.push(crate::fill!("Open windows: {n}", n = i.wins.len())); } if i.wins.iter().any(|w| self.wants.contains(w)) { h.push(tr("Wants attention").into()); } (i.app.name.clone(), h.join(", ")) }
+    } }
+    fn words(&self, spots: &[(R, Act)], all: R) -> Tree {
+        let mut t = Tree::new(tr("Taskbar"), all); t.nodes[0].role = Role::Bar; let many = spots.iter().filter(|s| matches!(s.1, Act::Item(_))).count() as i32;
+        for (r, a) in spots { let (name, help) = self.called(*a); if name.is_empty() { continue; } let mut n = Node::new(self.number(*a), Role::Button, name, *r); n.press = true; n.help = help; if let Act::Item(i) = a { n.place = (*i as i32 + 1, many, 0); } t.add(0, n); } t
+    }
+}
+fn in_words(a: &All, h: HWND) -> Option<Tree> { let w = a.wins.iter().find(|w| w.h == h)?; Some(a.bar.words(&w.spots, w.cv.full())) }
+/// Which of Windows' settings the right mouse button offers there, by their names in `pages.rs`. An empty one is a line.
+fn offers(a: Option<Act>) -> &'static [&'static str] { match a { Some(Act::Quick) => &["Volume mixer", "Sound", "Sound devices", "", "Network and internet"], Some(Act::Clock) => &["Date and time", "Notifications", "Do not disturb"], Some(Act::Tongue | Act::Way) => &["Language and region", "Typing"], _ => &[] } }
+/// The menu of the right mouse button: Windows draws it, in our light or dark.
+unsafe fn right(h: HWND, a: Option<Act>) { unsafe {
+    let m = CreatePopupMenu(); let add = |n: usize, s: &str| { AppendMenuW(m, MF_STRING, n, wide(&s.replace('&', "&&")).as_ptr()); }; let line = || { AppendMenuW(m, MF_SEPARATOR, 0, null()); }; let it = match a { Some(Act::Item(i)) => with(|a| a.bar.items.get(i).cloned()).flatten(), _ => None };
+    if let Some(it) = &it {
+        for (n, w) in it.wins.iter().take(20).enumerate() { let mut b = [0u16; 80]; let k = GetWindowTextW(*w as HWND, b.as_mut_ptr(), 80).max(0) as usize; add(100 + n, &String::from_utf16_lossy(&b[..k])); } if !it.wins.is_empty() { line(); }
+        add(1, if it.wins.is_empty() { tr("Open||a program or file") } else { tr("Open another window") }); add(2, if it.pinned { tr("Unpin") } else { tr("Pin") }); add(3, tr("Show its folder")); if !it.wins.is_empty() { line(); add(4, if it.wins.len() > 1 { tr("Close all windows") } else { tr("Close||a window") }); }
+    } else if !offers(a).is_empty() { for (n, o) in offers(a).iter().enumerate() { if o.is_empty() { line(); } else { add(20 + n, tr(o)); } }
+    } else { add(10, tr("Task Manager")); add(11, tr("Noren, Settings")); line(); add(12, tr("Back to Windows' own taskbar")); }
+    let mut p = POINT { x: 0, y: 0 }; GetCursorPos(&mut p); let mut b: RECT = std::mem::zeroed(); if GetWindowRect(h, &mut b) != 0 { p.y = b.top - 6; } crate::theirs::dark(); SetForegroundWindow(h); let n = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, p.x, p.y, 0, h, null()); PostMessageW(h, WM_NULL, 0, 0); DestroyMenu(m);
+    match (n, it) {
+        (100.., Some(it)) => if let Some(w) = it.wins.get(n as usize - 100) { to_front(*w as HWND); }, (1, Some(it)) => { std::thread::spawn(move || { let _ = launch::start(&it.app.how, false); }); } (3, Some(it)) => { std::thread::spawn(move || { let _ = launch::show(&it.app.how); }); }
+        (4, Some(it)) => for w in it.wins { PostMessageW(w as HWND, WM_CLOSE, 0, 0); }, (2, Some(it)) => { let new = who::lasting(&it.id, &it.app); with(|a| { if it.pinned { a.pins.retain(|p| p.0 != it.id); } else { a.pins.push((it.id.clone(), new)); } sorted(a); }); look(); place(); }
+        (10, _) => { std::thread::spawn(|| { let _ = launch::shell("taskmgr.exe", false); }); } (11, _) => { std::thread::spawn(|| { let _ = launch::run(&std::env::current_exe().unwrap_or_default().to_string_lossy(), crate::SETTINGS); }); } (12, _) => { set(false); PostQuitMessage(0); }
+        (20..=99, None) => if let Some(p) = offers(a).get(n as usize - 20).and_then(|o| PAGES.iter().find(|p| p.name == *o)) { std::thread::spawn(|| { if launch::shell(&pages::target(p), false).is_err() { tell("start"); } }); }, _ => {}
+    }
+} }
+/// Hears when Explorer shows a window, and only Explorer: a taskbar of its own is hidden again at once. A new Explorer is a new program.
+unsafe fn beside() { unsafe { thread_local! { static OF: std::cell::Cell<(u32, isize)> = const { std::cell::Cell::new((0, 0)) }; } let b = theirs(); if b.is_null() { return; } let p = owner(b); let old = OF.get(); if p == 0 || p == old.0 { return; }
+    if old.1 != 0 { UnhookWinEvent(old.1 as _); } OF.set((p, SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, null_mut(), Some(shown), p, 0, WINEVENT_OUTOFCONTEXT) as isize)); } }
+unsafe extern "system" fn shown(_: HWINEVENTHOOK, _: u32, h: HWND, o: i32, _: i32, _: u32, _: u32) { if o == 0 && !h.is_null() && bars().contains(&h) { windows_own(false); } }
+unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT { unsafe {
+    let (x, y) = ((l & 0xffff) as i16 as i32, (l >> 16 & 0xffff) as i16 as i32); let under = || with(|a| a.wins.iter().find(|w| w.h == h).and_then(|w| w.spots.iter().find(|s| s.0.has(x, y)).map(|s| s.1))).flatten();
+    if let Some(r) = peeked(h, m, x, y) { return r; }
+    if let Some((hook, made)) = with(|a| (a.hook, a.made)) {
+        if m == hook && m != 0 { if matches!(w & 0x7fff, 4 | 8) { tongue::stir(); }
+            // Only a title is another one. Some programs do that many times a second, and it hardly ever matters here: one look for all of them.
+            if w == 6 { { let mut d = DRESSED.lock().unwrap_or_else(|e| e.into_inner()); if d.is_empty() { SetTimer(with(|a| a.wins[0].h).unwrap_or(h), CLOTHED, 1000, None); } if !d.contains(&l) { d.push(l); } } if !NAMED.swap(true, SeqCst) { SetTimer(with(|a| a.wins[0].h).unwrap_or(h), RENAMED, 400, None); } return 0; }
+            if w & 0xffff == 0x8006 { let new = with(|a| a.bar.front != l && a.bar.wants.insert(l)).unwrap_or(false); if new { place(); } return 0; } if look() { place(); } film(); return 0; }
+        if m == made && m != 0 { beside(); windows_own(false); return 0; }
+    }
+    match m {
+        WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT, WM_ERASEBKGND => return 1, WM_NCACTIVATE => return DefWindowProcW(h, m, 1, -1),
+        WM_PAINT => { let mut p = std::mem::zeroed(); let d = BeginPaint(h, &mut p); with(|a| if let Some(w) = a.wins.iter_mut().find(|w| w.h == h) { let r = w.cv.full(); w.cv.onto(d, r); }); EndPaint(h, &p); return 0; }
+        NEWS => { with(|a| for (id, p) in std::mem::take(&mut *POST.lock().unwrap_or_else(|e| e.into_inner())) { let p = Arc::new(p); a.pics.insert(id.clone(), p.clone()); for i in a.bar.items.iter_mut().filter(|i| i.id == id) { i.app.pic = Some(p.clone()); } }); place(); return 0; }
+        BEAT => return (now() as u64 - BEATEN.load(SeqCst) < (4000.0 * crate::per_ms()) as u64) as LRESULT,
+        WM_TIMER if w == TICK => { BEATEN.store(now() as u64, SeqCst); let mut new = tells(); if settings() { new = true; tells(); next_second(h); place(); for h in with(|a| a.wins.iter().map(|w| w.h).collect::<Vec<_>>()).unwrap_or_default() { dress(h); } } new |= look(); new |= screens(); beside(); windows_own(false); film(); if new { place(); }
+            // Pictures that change by themselves, by day or in turn: nobody says so.
+            static BEATS: AtomicU64 = AtomicU64::new(0); if BEATS.fetch_add(1, SeqCst) % 20 == 19 && c::glass() { let at = paper::changed(); if with(|a| a.copied != at).unwrap_or(false) { papers(); } } return 0; }
+        PAPER => { let p = std::mem::take(&mut *PAPERS.lock().unwrap_or_else(|e| e.into_inner())); if !p.is_empty() { with(|a| { a.papers = p; a.count += 1; }); place(); } return 0; }
+        WM_SETTINGCHANGE => { SetTimer(with(|a| a.wins[0].h).unwrap_or(h), HUNG, 1500, None); }
+        WM_TIMER if w == HUNG => { KillTimer(h, HUNG); papers(); return 0; }
+        WM_DISPLAYCHANGE | WM_DPICHANGED => { screens(); place(); SetTimer(with(|a| a.wins[0].h).unwrap_or(h), HUNG, 700, None); return 0; }
+        WM_TIMER if w == BOX => { if !with(|a| a.bar.open).unwrap_or(true) || !dragged() && elsewhere() { let open = with(|a| a.bar.open).unwrap_or(false); if open { boxes(false); } else { KillTimer(h, BOX); film(); } } return 0; }
+        WM_TIMER if w == SECOND => { if tells() { place(); } next_second(h); return 0; }
+        WM_TIMER if w == CLOTHED => { KillTimer(h, CLOTHED); clothed(); return 0; }
+        WM_TIMER if w == RENAMED => { KillTimer(h, RENAMED); NAMED.store(false, SeqCst); if look() { place(); } return 0; }
+        WM_TIMER if w == LOST => { KillTimer(h, LOST); if look() { place(); } return 0; }
+        WM_TIMER if w == FALL => { let done = with(|a| { let t = now(); let by = (t - a.fell) as f64 / crate::per_ms() / FALLS; a.fell = t; !a.bar.sway(by as f32) }).unwrap_or(false); if done { KillTimer(h, FALL); } place(); return 0; }
+        WM_TIMER if w == REST => { KillTimer(h, REST); peep(); return 0; }
+        // It goes when the mouse is neither on it nor on what it is about.
+        WM_TIMER if w == AWAY => { let (p, about) = with(|a| (a.peek.as_ref().map_or(null_mut(), |p| p.h), a.about)).unwrap_or((null_mut(), None)); let on = with(|a| a.bar.hot.map(|h| (a.over, h)) == about && a.wins.iter().any(|w| peek::under_mouse(w.h))).unwrap_or(false); let stay = on || peek::under_mouse(p); let mut m = POINT { x: 0, y: 0 }; GetCursorPos(&mut m);
+            // On its way to the pictures it crosses the gap below them, or other icons: as long as it comes nearer they stay.
+            let stay = with(|a| { if stay { a.left = (0, 0); return true; } let Some(p) = a.peek.as_ref().filter(|p| !p.cards.is_empty()) else { return false }; let (t, d) = (now(), peek::far((m.x, m.y), p.at)); if a.left.0 == 0 || d < a.left.1 { a.left = (t, d); } (t - a.left.0) as f64 / crate::per_ms() < STAYS }).unwrap_or(false); if !stay { shut(); } return 0; }
+        // Icons are others now: a program was updated or put there. Many such notices come at once, so one look a little later is enough for all.
+        FACES => { SetTimer(with(|a| a.wins[0].h).unwrap_or(h), REFACE, 1500, None); return 0; }
+        WM_TIMER if w == REFACE => { KillTimer(h, REFACE); with(|a| a.asked.clear()); crate::log("faces", &[now()]); if look() { place(); } return 0; }
+        WM_GETOBJECT if with(|a| a.wins.iter().any(|w| w.h == h)).unwrap_or(false) => if let Some(r) = access::ask(h, w, l) { return r; },
+        access::WM_ACCESS => { if w == access::LOOK { access::looked(h, with(|a| in_words(a, h)).flatten()); } else if w == access::PRESS { let u = with(|a| { let w = a.wins.iter().find(|w| w.h == h)?; w.spots.iter().map(|s| s.1).find(|s| a.bar.number(*s) == l as u64) }).flatten(); if let Some(u) = u { crate::log("told to", &[now()]); /* No hand was on it, so Windows wouldn't let the menu come to the front. Its own shortcut may. */ if u == Act::Start { chord(&[VK_LWIN, 0xE8]); } else { does(h, u, false); } } } return 0; }
+        WM_DESTROY => access::close(h),
+        SIGNS => { with(|a| { if !a.drag.as_ref().is_some_and(|d| d.on) { a.bar.signs = signs::all(); } a.bar.ears = signs::ears(); a.bar.tongue = tongue::now(); crate::log("signs", &[a.bar.signs.len() as i64, a.bar.ears.loud.map_or(-1, |l| l as i64), a.bar.ears.net as i64]); }); place(); if with(|a| matches!(a.about, Some((_, Act::Quick | Act::Tongue | Act::Way)))).unwrap_or(false) { anew(); } return 0; }
+        WM_MOUSEWHEEL => { let mut p = POINT { x, y }; ScreenToClient(h, &mut p); if with(|a| a.wins.iter().find(|w| w.h == h).is_some_and(|w| w.spots.iter().any(|s| s.1 == Act::Quick && s.0.has(p.x, p.y)))).unwrap_or(false) { signs::sound(Do::Louder(((w >> 16) as u16 as i16).signum() as i32 * 2)); /* The number stands there at once, and follows. */ if with(|a| { a.over = a.wins.iter().find(|w| w.h == h).map_or(0, |w| w.screen); a.bar.hot = Some(Act::Quick); a.about != Some((a.over, Act::Quick)) }).unwrap_or(false) { anew(); } } return 0; }
+        WM_LBUTTONDBLCLK if matches!(under(), Some(Act::Sign(_))) => { if let Some(Act::Sign(i)) = under() { press(i, Hand::Twice); } return 0; }
+        WM_MOUSEMOVE if carry(h, w) => return 0,
+        WM_CAPTURECHANGED => { drop_it(false); return 0; }
+        WM_MOUSEMOVE => { TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 }); let u = under(); if let Some(Act::Sign(i)) = u { press(i, Hand::Over); }
+            let mut m = POINT { x, y }; ClientToScreen(h, &mut m); let (toward, first) = with(|a| { let t = now(); let old = (t as f64 - 120.0 * crate::per_ms()) as i64; let n = a.trail.iter().filter(|p| p.0 < old).count().min(a.trail.len().saturating_sub(1)); a.trail.drain(..n); a.trail.push((t, m.x, m.y));
+                let (f, room) = (a.trail[0], a.wins[0].cv.px(30.0)); (a.about.is_some() && a.peek.as_ref().is_some_and(|p| !p.cards.is_empty() && peek::heading((f.1, f.2), (m.x, m.y), p.at, room)), a.wins[0].h) }).unwrap_or((false, null_mut())); if toward { SetTimer(first, REST, PAUSE, None); }
+            if with(|a| { a.over = a.wins.iter().find(|w| w.h == h).map_or(0, |w| w.screen); std::mem::replace(&mut a.bar.hot, u) != u }).unwrap_or(false) { place(); let (first, open) = with(|a| (a.wins[0].h, a.about.is_some())).unwrap_or((null_mut(), false)); if open && toward { } else if open && u.is_some() { peep(); } else { SetTimer(first, REST, RESTED, None); } } return 0; }
+        0x02A3 => { if with(|a| a.bar.hot.take().is_some() | a.bar.down.take().is_some()).unwrap_or(false) { place(); } return 0; }
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => { shut(); let u = under(); crate::log("bar down", &[x as i64, y as i64, u.is_some() as i64]); with(|a| a.bar.down = u); place(); take_up(h, u); return 0; }
+        WM_LBUTTONUP if drop_it(true) => { if GetCapture() == h { ReleaseCapture(); } return 0; }
+        WM_LBUTTONUP | WM_MBUTTONUP => { let u = under(); if m == WM_LBUTTONUP && GetCapture() == h { ReleaseCapture(); } let d = with(|a| a.bar.down.take()).flatten(); place(); if let Some(u) = u { if m == WM_MBUTTONUP { match u { Act::Item(_) => does(h, u, true), Act::Sign(i) => press(i, Hand::Middle), Act::Quick => signs::sound(Do::Mute), _ => {} } } else if d == Some(u) { crate::log("bar click", &[now()]); does(h, u, GetKeyState(VK_SHIFT as i32) < 0); } } return 0; }
+        WM_RBUTTONUP => { shut(); let u = under(); if let Some(Act::Sign(i)) = u { STAYS_OPEN.store(true, SeqCst); /* Heard here, so it is no click elsewhere: the menu may lie under the mouse by the next look. */ GetAsyncKeyState(VK_RBUTTON as i32); press(i, Hand::Right); return 0; } right(h, u); with(|a| a.bar.hot = None); place(); return 0; }
+        LEAVE => { PostQuitMessage(0); return 0; }
+        WM_CLOSE => return 0, WM_ENDSESSION if w != 0 => { bring_back(); return 0; }
+        _ => {}
+    } DefWindowProcW(h, m, w, l)
+} }
+/// The bar's whole life. 0 when somebody wanted Windows' own back.
+pub fn run(door: u32) -> i32 { unsafe {
+    if !door::first("bar") { return 0; } launch::around(); let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+    // Awake at once, however busy the PC is.
+    let s = PROCESS_POWER_THROTTLING_STATE { Version: 1, ControlMask: 1 | 4, StateMask: 0 }; SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &s as *const _ as _, size_of_val(&s) as u32); windows_sys::Win32::System::Memory::SetProcessWorkingSetSizeEx(GetCurrentProcess(), 12 << 20, 64 << 20, 1 | 8);
+    // Without its watcher it doesn't stay.
+    let d = OpenProcess(PROCESS_SYNCHRONIZE, 0, door); if d.is_null() { return 0; } let d = d as isize; std::thread::spawn(move || { WaitForSingleObject(d as HANDLE, INFINITE); bring_back(); std::process::exit(3); });
+    let me = GetModuleHandleW(null()); let name = wide(&class()); /* Without this style Windows never says that somebody clicked twice: two single clicks came instead, and many programs show their menu for one. */ let wc = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(proc), hInstance: me, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: name.as_ptr(), ..std::mem::zeroed() }; RegisterClassW(&wc);
+    BEATEN.store(now() as u64, SeqCst); let v = pair(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) as isize, false); if v.len() < 3 { return 4; } let first = v[0].h;
+    let (time, day) = clock(); ALL.with(|a| *a.borrow_mut() = Some(All { drag: None, ghost: (null_mut(), 0), papers: vec![], count: 0, copied: None, bar: Bar { time, day, ..Bar::new() }, wins: v, pins: pins(), known: HashMap::new(), hook: RegisterWindowMessageW(wide("SHELLHOOK").as_ptr()), made: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), over: 0, moves: true, front: 0, fell: 0, lost: 0, trail: vec![], left: (0, 0), peek: None, about: None, set: None, asked: HashSet::new(), pics: HashMap::new() }));
+    settings(); tells(); next_second(first); screens(); papers(); place(); look(); place(); let (r, size) = (area(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) as isize), with(|a| (a.wins[0].cv.px(FINE), a.wins[0].cv.px(48.0))).unwrap_or((16, 48))); signs::begin(first, SIGNS, size.0, (r.left, r.bottom - size.1, r.right - r.left, size.1)); RegisterShellHookWindow(first); { use windows_sys::Win32::UI::Shell::*; let all = SHChangeNotifyEntry { pidl: null_mut(), fRecursive: 1 }; SHChangeNotifyRegister(first, SHCNRF_ShellLevel, (SHCNE_ASSOCCHANGED | SHCNE_UPDATEIMAGE) as i32, FACES, 1, &all); } SetTimer(first, TICK, 500, None); film(); windows_own(false); beside(); crate::log("bar there", &[now()]);
+    let mut m = std::mem::zeroed(); while GetMessageW(&mut m, null_mut(), 0, 0) > 0 { TranslateMessage(&m); DispatchMessageW(&m); } bring_back(); 0
+} }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn app(n: &str) -> App { let k = format!(r"C:\made up\{n}.exe"); App { how: bare(&k), key: k, name: n.into(), plain: n.into(), stamp: 0, pic: None, aside: false, loose: false } }
+    #[test]
+    fn pinned_ones_stay_where_they_are() {
+        let pins = [("a".to_string(), app("a")), ("b".to_string(), app("b"))]; let one = arrange(&[], &pins, &[(1, "x".into(), app("x")), (2, "b".into(), app("other file")), (3, "x".into(), app("x"))]); let say = |v: &[Item]| v.iter().map(|i| format!("{}{}{:?}", i.app.name, if i.pinned { "*" } else { "" }, i.wins)).collect::<Vec<_>>().join(" "); assert_eq!(say(&one), "a*[] b*[2] x[1, 3]");
+        // Another order of the windows changes nothing, a closed one goes, a new one comes last.
+        let two = arrange(&one, &pins, &[(3, "x".into(), app("x")), (1, "x".into(), app("x")), (9, "c".into(), app("c")), (2, "b".into(), app("b"))]); assert_eq!(say(&two), "a*[] b*[2] x[1, 3] c[9]"); let three = arrange(&two, &pins, &[(9, "c".into(), app("c"))]); assert_eq!(say(&three), "a*[] b*[] c[9]");
+        // Unpinned while open it stays, otherwise it goes.
+        assert_eq!(say(&arrange(&two, &pins[..1], &[(2, "b".into(), app("b"))])), "a*[] b[2]"); assert_eq!(say(&arrange(&three, &pins[..1], &[])), "a*[]");
+    }
+    #[test]
+    fn moved_by_hand() {
+        let pins = [("a".to_string(), app("a")), ("b".to_string(), app("b"))]; let mut b = Bar::new(); let open = [(1, "x".to_string(), app("x")), (2, "y".to_string(), app("y"))]; b.items = arrange(&[], &pins, &open); let say = |b: &Bar| b.items.iter().map(|i| i.id.as_str()).collect::<String>(); assert_eq!(say(&b), "abxy");
+        assert!(b.put_item("x", 0) && !b.put_item("x", 0) && !b.put_item("gone", 1)); assert_eq!(say(&b), "xaby"); assert!(b.put_item("a", 99)); assert_eq!(say(&b), "xbya"); b.items = arrange(&b.items, &pins, &open); assert_eq!(say(&b), "xbya", "it stays where the hand put it"); b.items = arrange(&b.items, &pins, &open[1..]); assert_eq!(say(&b), "bya"); let more = [pins[0].clone(), pins[1].clone(), ("n".to_string(), app("n"))]; assert_eq!(arrange(&b.items, &more, &open[1..]).last().unwrap().id, "n");
+        let p = Arc::new(Pic { w: 1, h: 1, px: vec![0] }); b.signs = [1, 3, 0, 2].map(|i| signs::made(i, p.clone())).into(); let say = |b: &Bar| b.signs.iter().map(|s| format!("{}{}", s.name, if s.shown { "*" } else { "" })).collect::<Vec<_>>().join(" "); let k = |i: u32| (i as isize + 1, i);
+        assert!(b.put_sign(k(3), true, 1) && !b.put_sign(k(3), true, 1)); assert_eq!(say(&b), "s1 s0* s3* s2*"); assert!(b.put_sign(k(2), false, 0)); assert_eq!(say(&b), "s2 s1 s0* s3*"); assert!(b.put_sign(k(0), false, 99) && b.put_sign(k(3), true, 99) == false); assert_eq!(say(&b), "s2 s1 s0 s3*"); for i in [2, 1, 0] { b.put_sign(k(i), true, 0); } assert_eq!(say(&b), "s0* s1* s2* s3*");
+        // Nothing is left in the box: its arrow goes, but not while something is carried that may go into it.
+        assert!(!b.arrow(false)); b.carry = Some(Carry::Sign(k(0))); assert!(b.arrow(false) && !b.arrow(true)); assert_eq!(b.box_high(), CELL + 2.0 * RIM); assert!(!b.put_sign((99, 9), true, 0));
+    }
+    #[test]
+    fn a_click_does_what_one_expects() { assert_eq!(clicked(&[], 5), Click::Open); assert_eq!(clicked(&[5], 5), Click::Away(5)); assert_eq!(clicked(&[5], 1), Click::Front(5)); assert_eq!(clicked(&[5, 6, 7], 1), Click::Front(5)); assert_eq!(clicked(&[5, 6, 7], 6), Click::Front(7)); assert_eq!(clicked(&[5, 6, 7], 7), Click::Front(5)); }
+    #[test]
+    fn a_new_explorer_is_left_in_peace() { let s = 10_000_000; assert!(!old_enough(100 * s, 105 * s)); assert!(old_enough(100 * s, 106 * s)); assert!(old_enough(100 * s, 99 * s)); }
+    #[test]
+    fn the_islands() {
+        let d = std::env::var_os("NOREN_HOME").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir); std::fs::create_dir_all(&d).unwrap(); let pic = |i: usize, s: i32| Arc::new(Pic { w: s, h: s, px: vec![0xff000000 | [0x3f7bd9, 0xc2553f, 0x5a5fc7, 0xd9822b][i % 4]; (s * s) as usize] });
+        for (t, k, n) in [(0, 1.5, 8), (4, 1.0, 8), (0, 1.0, 60)] { c::wear(t); let mut cv = Canvas::new(k); let mut b = Bar::new(); (b.time, b.day) = ("18:42".into(), "Sun 27 Dec".into()); b.front = 2; b.wants.insert(4); b.hot = Some(Act::Item(5)); b.open = n == 60; b.ears = Ears { net: if n == 60 { Net::Air } else { Net::Cable }, loud: Some(k as u8 * 60 - 30), mute: false }; b.tongue = Tongue::default(); b.tongue.word = if n == 60 { "日本語" } else { "ENG" }.into(); b.tongue.way = (n == 60).then_some("あ"); b.signs = (0..5).map(|i| signs::made(i, pic(i, cv.px(FINE)))).collect(); b.ways = vec![None; n]; b.notes = vec![None; n]; b.notes[1] = Some(pic(3, cv.px(FINE))); b.ways[5] = Some(signs::Way { part: 0.6, kind: 2 }); b.items = (0..n).map(|i| { let mut a = app(&format!("App {i}")); if i != 3 { a.pic = Some(pic(i, cv.px(FACE))); } Item { id: a.key.clone(), app: a, pinned: i < 5, wins: if i == 1 { vec![2] } else if i == 2 { vec![3, 4] } else if i > 4 { vec![100 + i as isize] } else { vec![] } } }).collect();
+            for i in [Isle::Apps, Isle::Clock] { let w = b.wide(i, false, &mut cv, 1000.0); assert!(w <= 1000.5, "{w}"); let (w, h) = (cv.px(w), cv.px(HIGH)); cv.resize(w, h); let v = b.draw(i, false, &mut cv); assert_eq!(v.len(), if i == Isle::Apps { n + 1 } else if n == 60 { 8 } else { 7 }); for (r, a) in &v { assert!(r.x >= 0 && r.right() <= w + 1 && r.w > 5, "{a:?} {r:?} of {w}"); } cv.png(&d.join(format!("bar {t} {n} {i:?}.png"))); }
+            // The rod: everything in one window, each at its own place, and into the corners.
+            b.rod = true; b.wood = t == 4; b.sway(1.0); let whole = 1600.0; let side = b.beside(false, &mut cv); b.wide(Isle::Apps, false, &mut cv, whole - side - 16.0); let (w, h) = (cv.px(whole), cv.px(ROOM)); cv.resize(w, h); let v = b.draw(Isle::Apps, false, &mut cv); assert_eq!(v.len(), n + 1 + if n == 60 { 8 } else { 7 }); for (i, (r, a)) in v.iter().enumerate() { assert!(r.x >= 0 && r.right() <= w && r.w > 5 && r.y == 0 && r.h == h, "{a:?} {r:?} of {w}"); assert!(v[..i].iter().all(|(q, _)| q.right() <= r.x + 1), "{a:?}"); }
+            assert!(v[0].0.x == 0 && v.last().unwrap().0.right() == w); cv.png(&d.join(format!("rod {t} {n}.png"))); b.hung = [(b.items[1].id.clone(), 0.2), (b.items[6].id.clone(), 0.3)].into(); let _ = b.draw(Isle::Apps, false, &mut cv); cv.png(&d.join(format!("rod {t} {n} on its way.png")));
+            // Colours of one's own, and a curtain that is see-through.
+            b.hung.clear(); assert!(!b.sway(1.0)); let (w, h) = (cv.px(whole), cv.px(ROOM)); cv.resize(w, h); for (n2, veil, own) in [(0, 0, Some(0x74c6ffu32)), (1, 5, Some(0xb794ff)), (2, 9, Some(0xf2c14e)), (3, 0, Some(0xb83a34)), (4, 5, None)] { for t2 in [t, 7] { c::wear(t2); c::choose(own); b.veil = veil; let _ = b.draw(Isle::Apps, false, &mut cv); cv.png(&d.join(format!("own {t2} {n} {n2}.png"))); c::choose(None); } } c::wear(t); b.veil = 0;
+            let short = b.wide(Isle::Clock, false, &mut cv, 0.0); b.time = "18:42:07".into(); let long = b.wide(Isle::Clock, false, &mut cv, 0.0); b.time = "11:11:11".into(); assert!(long >= short); assert_eq!(b.wide(Isle::Clock, false, &mut cv, 0.0), long); b.time = "18:42:07".into(); let _ = b.draw(Isle::Apps, false, &mut cv); cv.png(&d.join(format!("seconds {t} {n}.png"))); b.time = "18:42".into();
+            // The box: only what doesn't stand in the bar, five beside each other.
+            let was = std::mem::take(&mut b.signs); b.signs = (0..43).map(|i| signs::made(i, pic(i, cv.px(FINE)))).collect(); b.open = true; let (w, h) = (b.wide(Isle::Box, false, &mut cv, 0.0), b.box_high()); assert_eq!((w, h), (216.0, 216.0)); let (w, h) = (cv.px(w), cv.px(h)); cv.resize(w, h); let v = b.draw(Isle::Box, false, &mut cv); assert_eq!(v.len(), 21); assert!(v.iter().all(|(r, a)| r.x > 0 && r.y > 0 && r.right() < w && r.bottom() < h && matches!(a, Act::Sign(i) if i % 2 == 1))); assert!(v[5].0.y > v[4].0.y && v[5].0.x == v[0].0.x); cv.png(&d.join(format!("box {t}.png"))); b.signs = was;
+        } c::wear(0); for (s, x) in [("", Style::Cloths), ("bar=rod\n", Style::Cloths), ("key=1\nbar=wood\nglass=5", Style::Wood), ("bar=islands", Style::Islands)] { assert_eq!(Style::of(s), x); }
+        let one = |n: &str, w: isize| Item { id: n.into(), app: app(n), pinned: true, wins: vec![w] }; let mut b = Bar::new(); b.items = vec![one("a", 1), one("b", 2), one("c", 3)]; b.front = 1; assert!(b.sway(0.5) && !b.sway(0.6) && !b.sway(0.1)); assert_eq!((b.down(&b.items[0]), b.down(&b.items[1])), (1.0, 0.0));
+        // Changed twice in the middle of it: nobody jumps.
+        b.front = 2; assert!(b.sway(0.25)); b.front = 3; assert!(b.sway(0.25)); let h = |b: &Bar, n: &str| b.hung.get(n).copied().unwrap_or(0.0); assert_eq!((h(&b, "a"), h(&b, "b"), h(&b, "c")), (0.5, 0.0, 0.25)); b.front = 0; while b.sway(0.25) {} assert!(b.hung.is_empty());
+    }
+    #[test]
+    fn a_program_that_comes_back_has_its_picture() {
+        let p = Arc::new(Pic { w: 1, h: 1, px: vec![7] }); let a = App { key: "x".into(), name: "x".into(), plain: "x".into(), how: How::Shell("x".into()), stamp: 0, pic: None, aside: false, loose: false };
+        let mut asked: HashSet<String> = ["x".into()].into(); let pics: HashMap<String, Arc<Pic>> = [("x".into(), p)].into(); let open = arrange(&[], &[], &[(1, "x".into(), a.clone())]);
+        let mut gone = arrange(&open, &[], &[]); assert!(gone.is_empty()); pictured(&mut gone, &pics, &mut asked); assert!(asked.is_empty(), "it is asked for again"); let mut back = arrange(&gone, &[], &[(2, "x".into(), a)]); pictured(&mut back, &pics, &mut asked); assert!(back[0].app.pic.is_some());
+    }
+    #[test]
+    fn every_offer_is_a_page() { for a in [Act::Quick, Act::Clock, Act::Tongue, Act::Way] { let o = offers(Some(a)); assert!(!o.is_empty()); for n in o.iter().filter(|n| !n.is_empty()) { assert!(PAGES.iter().any(|p| p.name == *n), "{n}"); } } assert!(offers(None).is_empty() && offers(Some(Act::Start)).is_empty() && offers(Some(Act::Item(0))).is_empty()); }
+    #[test]
+    fn in_words_for_who_cannot_see_it() {
+        let mut b = Bar::new(); (b.time, b.day) = ("18:42".into(), "Mon 28 Dec".into()); b.ears.loud = Some(40); let a = app("Paint"); b.items = vec![Item { id: "p".into(), app: a.clone(), pinned: true, wins: vec![5, 6] }, Item { id: "q".into(), app: app("Quiet"), pinned: true, wins: vec![] }]; b.wants.insert(6); let r = R::new(0, 0, 10, 10); let spots = [Act::Start, Act::Item(0), Act::Item(1), Act::Item(9), Act::More, Act::Quick, Act::Clock].map(|a| (r, a));
+        let t = b.words(&spots, r); let v: Vec<String> = t.nodes.iter().map(|n| format!("{}/{}", n.name, n.help)).collect(); assert_eq!(v, ["Taskbar/", "Start/", "Paint/Open windows: 2, Wants attention", "Quiet/", "Hidden icons/", "Sound and network/40 %", "18:42, Mon 28 Dec/"]); let old = b.number(Act::Item(0)); b.items.swap(0, 1); assert_eq!(b.number(Act::Item(1)), old, "it stays the same when it moves");
+    }
+    /// For measuring: `NOREN_SPEED=1`, in the release build. One drawing of a whole 4K taskbar, step by step.
+    #[test]
+    fn how_long_a_drawing_takes() {
+        if std::env::var_os("NOREN_SPEED").is_none() { return; } c::wear(0); c::tune(5); let mut cv = Canvas::new(1.5); let mut b = Bar::new(); b.rod = true; (b.time, b.day) = ("18:42:07".into(), "Mon 28 Dec".into()); b.ears.loud = Some(40); b.items = (0..14).map(|i| { let mut a = app(&format!("App {i}")); a.pic = Some(Arc::new(Pic { w: 42, h: 42, px: vec![0xff3f7bd9; 42 * 42] })); Item { id: a.key.clone(), app: a, pinned: i < 7, wins: if i > 4 { vec![i as isize] } else { vec![] } } }).collect(); b.ways = vec![None; 14]; b.notes = vec![None; 14]; b.front = 6; b.sway(1.0);
+        let at = (0, 0, 3840, 2160); let p = Paper::new(None, paper::Lies::Fill, 0x203040, at, at, 160); let t = Instant::now(); let mut back = vec![]; for _ in 0..20 { back = p.behind(0, 0, 3840, 72); } let behind = t.elapsed() / 20; cv.resize(3840, 72); let (mut d, mut l, mut n) = (Duration::ZERO, Duration::ZERO, 0); let side = b.beside(false, &mut cv); b.wide(Isle::Apps, false, &mut cv, 2560.0 - side - 16.0); for i in 0..220 { b.time = format!("18:42:{:02}", i % 60); let t = Instant::now(); b.draw(Isle::Apps, false, &mut cv); let u = Instant::now(); paper::lay(cv.pixels(), |i| back[i]); if i >= 20 { d += u - t; l += u.elapsed(); n += 1; } } println!("behind {behind:?}, draw {:?}, lay {:?}", d / n, l / n);
+    }
+}

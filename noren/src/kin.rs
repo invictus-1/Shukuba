@@ -26,7 +26,7 @@ fn below(key: &str) -> Vec<String> { unsafe {
 /// The program of a command, and the rest of it.
 fn cut(c: &str) -> Option<(String, String)> { let c = c.trim(); let (a, b) = if let Some(r) = c.strip_prefix('"') { r.split_once('"')? } else { c.split_once(' ').unwrap_or((c, "")) }; (!a.is_empty()).then(|| (a.to_string(), b.trim().to_string())) }
 /// Words without the mark of the key that chooses them.
-fn plain(s: &str) -> String { let s = s.trim(); let s = s.split_once("(&").map_or(s, |x| x.0); s.replace("&&", "\u{1}").replace('&', "").replace('\u{1}', "&") }
+pub fn plain(s: &str) -> String { let s = s.trim(); let s = s.split_once("(&").map_or(s, |x| x.0); s.replace("&&", "\u{1}").replace('&', "").replace('\u{1}', "&") }
 fn way(key: &str) -> Option<Way> {
     let (exe, args) = cut(&text(&format!(r"{key}\command"), "")?)?; if !args.contains("\"%1\"") || !Path::new(&exe).is_file() { return None; }
     Some(Way { words: plain(&text(key, "MUIVerb").or_else(|| text(key, ""))?), exe, args })

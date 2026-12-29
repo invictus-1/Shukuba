@@ -64,6 +64,8 @@ fn may() -> bool { unsafe {
 pub fn power(p: Power) -> Result<(), u32> { unsafe {
     use windows_sys::Win32::System::{Power::SetSuspendState, Shutdown::*};
     if p != Power::Lock && !may() { return Err(ERROR_PRIVILEGE_NOT_HELD); }
-    let ok = match p { Power::Lock => LockWorkStation(), Power::Sleep => SetSuspendState(false, false, false) as i32, Power::SignOut => ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_FLAG_PLANNED), Power::Restart => ExitWindowsEx(EWX_REBOOT, SHTDN_REASON_FLAG_PLANNED), Power::ShutDown => ExitWindowsEx(EWX_POWEROFF | EWX_HYBRID_SHUTDOWN, SHTDN_REASON_FLAG_PLANNED) };
+    // The way Windows' own `shutdown` goes. `ExitWindowsEx` never came back from shutting down in the throwaway Windows, with any numbers (`box-test.py <name> exits-8`), so it is only the second try.
+    let end = |how: u32, old: u32| { let c = InitiateShutdownW(null(), null(), 0, how, SHTDN_REASON_FLAG_PLANNED); if c == 0 { 1 } else { ExitWindowsEx(old, SHTDN_REASON_FLAG_PLANNED) } };
+    let ok = match p { Power::Lock => LockWorkStation(), Power::Sleep => SetSuspendState(false, false, false) as i32, Power::SignOut => ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_FLAG_PLANNED), Power::Restart => end(SHUTDOWN_RESTART, EWX_REBOOT), Power::ShutDown => end(SHUTDOWN_POWEROFF | SHUTDOWN_HYBRID, EWX_POWEROFF | EWX_HYBRID_SHUTDOWN) };
     if ok == 0 { Err(GetLastError()) } else { Ok(()) }
 } }

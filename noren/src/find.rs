@@ -72,15 +72,16 @@ fn client(rx: Receiver<Say>, me: Sender<Say>, heard: Arc<dyn Fn(Reply) + Send + 
 fn kaido() -> PathBuf { let v = |n: &str| std::env::var_os(n).map(PathBuf::from); v("KAIDO_HOME").or_else(|| v("NOREN_HOME").map(|p| p.join("Kaido"))).unwrap_or_else(|| v("LOCALAPPDATA").unwrap_or_default().join("Kaido")) }
 /// Where the lists are kept: with Kaidō as long as it keeps lists itself, otherwise with us. So the folder of a Kaidō that was taken away never comes back. Asked anew each time.
 fn place(kaido: PathBuf, ours: PathBuf) -> PathBuf { if std::fs::read_dir(kaido.join("Names")).is_ok_and(|d| d.flatten().any(|f| f.path().extension().is_some_and(|x| x == "names"))) { kaido } else { ours } }
-fn lists() -> PathBuf { place(kaido(), crate::home()) }
+pub fn lists() -> PathBuf { place(kaido(), crate::home()) }
 /// Our own copy is only in the way once Kaidō has one for that drive.
 fn only_one(c: char) { if lists() != crate::home() && names::file(&kaido(), c).exists() { let _ = std::fs::remove_file(names::file(&crate::home(), c)); } }
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Is { Opening, First, Ready, /** There is a list, and a newer one is being read. */ Older, /** Read once, but nobody says what changed since. */ Still, Failed }
 struct Place { is: Is, names: Option<Arc<RwLock<Names>>>, walk: Arc<Walk> }
 struct Shared { places: Mutex<Vec<Place>>, /** Grows with every change of a list. */ turn: AtomicU64, q: Mutex<Option<(u32, String)>>, bell: Condvar, asked: Mutex<Instant>, busy: AtomicBool }
+impl Shared { /** How long to wait for the bell: nobody has asked for a while, so there is no hurry. */ fn nap(&self) -> Duration { Duration::from_millis(if self.asked.lock().unwrap().elapsed() < LOOK { 100 } else { 1500 }) } }
 /// So long after the last question the lists are still followed, and so long the helper stays: with little memory left only for a moment.
-const LOOK: Duration = Duration::from_secs(20); const STAY: Duration = Duration::from_secs(600); const BRIEF: Duration = Duration::from_secs(30);
+const LOOK: Duration = Duration::from_secs(20); const STAY: Duration = Duration::from_secs(120); const BRIEF: Duration = Duration::from_secs(30);
 /// How old a kept list may get before it is written again. It is large, and what changed since is learned from the journal in a moment.
 const DAY: Duration = Duration::from_secs(24 * 3600);
 /// So long a list is believed for a drive that has no journal.
@@ -98,11 +99,11 @@ pub fn serve() -> ! {
     { let s = s.clone(); thread::spawn(move || { for l in std::io::stdin().lock().lines() { let Ok(l) = l else { break }; let Some((i, w)) = l.split_once('\t') else { continue }; let Ok(i) = i.parse() else { continue }; *s.asked.lock().unwrap() = Instant::now(); *s.q.lock().unwrap() = Some((i, w.to_string())); s.bell.notify_all(); } std::process::exit(0) }); }
     let mut done: Option<(u32, u64)> = None; let mut sent: Vec<u8> = vec![]; let mut out = std::io::stdout().lock();
     loop {
-        let q = { let g = s.q.lock().unwrap(); let turn = s.turn.load(Acquire); let same = g.as_ref().is_none_or(|q| q.1.is_empty() || done == Some((q.0, turn))); let g = if same { s.bell.wait_timeout(g, Duration::from_millis(100)).unwrap().0 } else { g }; g.clone() };
+        let q = { let g = s.q.lock().unwrap(); let turn = s.turn.load(Acquire); let same = g.as_ref().is_none_or(|q| q.1.is_empty() || done == Some((q.0, turn))); let g = if same { { let t = s.nap(); s.bell.wait_timeout(g, t).unwrap().0 } } else { g }; g.clone() };
         let turn = s.turn.load(Acquire); let idle = s.asked.lock().unwrap().elapsed();
         match q { Some((id, w)) if !w.is_empty() && done != Some((id, turn)) && idle < LOOK * 6 => {
                 done = Some((id, turn)); let r = answer(&s, id, w).pack(); if r != sent { if out.write_all(&(r.len() as u32).to_le_bytes()).and_then(|_| out.write_all(&r)).and_then(|_| out.flush()).is_err() { std::process::exit(0); } sent = r; } }
-            _ => if idle > stay() && !s.busy.load(Acquire) && s.places.lock().unwrap().iter().all(|p| !matches!(p.is, Is::Opening | Is::First | Is::Older)) { let l: Vec<_> = s.places.lock().unwrap().iter().filter_map(|p| p.names.clone()).collect(); for n in l { let n = n.read().unwrap(); n.save_again(&lists(), old(n.letter, DAY)); } std::process::exit(0); } }
+            _ => if idle > stay() && !s.busy.load(Acquire) && s.places.lock().unwrap().iter().all(|p| !matches!(p.is, Is::Opening | Is::First | Is::Older)) { let l: Vec<_> = s.places.lock().unwrap().iter().filter_map(|p| p.names.clone()).collect(); for n in l { let n = n.read().unwrap(); n.save_again(&lists(), old(n.letter, DAY) || crate::ear::many(&crate::home(), n.letter)); } std::process::exit(0); } }
     }
 }
 fn old(c: char, most: Duration) -> bool { std::fs::metadata(names::file(&lists(), c)).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|t| t > most) }
@@ -114,13 +115,14 @@ fn answer(s: &Shared, id: u32, words: String) -> Reply {
 /// One drive: its list from last time, what changed since, and then what changes while somebody asks.
 fn keep(s: &Shared, i: usize, c: char) {
     let set = |is: Is, n: Option<Arc<RwLock<Names>>>| { { let mut p = s.places.lock().unwrap(); p[i].is = is; if n.is_some() { p[i].names = n; } } s.turn.fetch_add(1, AcqRel); pace(s); s.bell.notify_all(); };
-    let mut list = Names::load(&lists(), c).or_else(|| Names::load(&crate::home(), c)).map(|n| Arc::new(RwLock::new(n))); let mut walked: Option<Instant> = None; let (mut fresh, mut still) = (false, false);
+    let mut list = Names::load(&lists(), c).or_else(|| Names::load(&crate::home(), c)).map(|mut n| { n.hear(&crate::home()); n }).map(|n| Arc::new(RwLock::new(n))); let mut walked: Option<Instant> = None; let (mut fresh, mut still) = (false, false);
     if let Some(l) = &list { let n = l.read().unwrap(); fresh = n.follows(); if !fresh && !n.has_journal() && !old(c, OLD) { fresh = true; still = true; } drop(n); set(if still { Is::Still } else if fresh { Is::Ready } else { Is::Older }, Some(l.clone())); }
     loop {
         if !fresh {
             set(if list.is_some() { Is::Older } else { Is::First }, None); let w = s.places.lock().unwrap()[i].walk.clone(); w.count.store(0, Relaxed);
             // How far it is: a sign now and then, for whoever waits for it.
-            let over = AtomicBool::new(false); let r = thread::scope(|t| { t.spawn(|| { let mut k = 0; while !over.load(Acquire) { thread::sleep(Duration::from_millis(50)); k += 1; if k % 20 == 0 { s.turn.fetch_add(1, AcqRel); } } }); let r = Names::read(c, &format!("{c}:\\"), &w, 8); over.store(true, Release); r });
+            // With an older list there are answers already, so nobody waits for this.
+            let hands = if list.is_some() { 2 } else { 8 }; let over = AtomicBool::new(false); let r = thread::scope(|t| { t.spawn(|| { let mut k = 0; while !over.load(Acquire) { thread::sleep(Duration::from_millis(50)); k += 1; if k % 20 == 0 { s.turn.fetch_add(1, AcqRel); } } }); let r = Names::read(c, &format!("{c}:\\"), &w, hands); over.store(true, Release); r });
             match r {
                 Ok(n) => { let n = Arc::new(RwLock::new(n)); set(Is::Older, Some(n.clone())); still = names::follow(&n).is_none(); n.read().unwrap().save_new(&lists()); only_one(c); list = Some(n.clone()); fresh = true; walked = Some(Instant::now()); set(if still { Is::Still } else { Is::Ready }, Some(n)); }
                 Err(_) => { set(if list.is_some() { Is::Still } else { Is::Failed }, None); return; }
@@ -135,7 +137,8 @@ fn keep(s: &Shared, i: usize, c: char) {
                 None => if walked.is_some_and(|t| t.elapsed() < AGE) { still = true; set(Is::Still, None); } else { fresh = false; } } }
             s.busy.store(false, Release); if !fresh { continue; } for _ in 0..9 { thread::sleep(Duration::from_millis(100)); }
         }
-        thread::sleep(Duration::from_millis(100));
+        // Under the same lock as the next question: it can't slip in between looking and waiting.
+        let g = s.q.lock().unwrap(); let t = s.nap(); drop(s.bell.wait_timeout(g, t));
     }
 }
 

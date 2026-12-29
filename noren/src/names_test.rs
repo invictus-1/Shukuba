@@ -27,6 +27,20 @@ fn seeking_is_exact() {
     let mut x = 0x2545_f491_4f6c_dd1du64; let mut r = |n: u64| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x % n };
     for _ in 0..30_000 { let t: Vec<u8> = (0..r(90)).map(|_| b"aAbB.@[`{\xc3"[r(10) as usize]).collect(); let w: Vec<u8> = (0..1 + r(5)).map(|_| b"ab.@[`{\xc3"[r(8) as usize]).collect(); let mut v = vec![]; seek(&t, &w, &mut |p| { v.push(p); p + 1 }); let l = t.to_ascii_lowercase(); let real: Vec<usize> = (0..(l.len() + 1).saturating_sub(w.len())).filter(|i| l[*i..].starts_with(&w)).collect(); assert_eq!(v, real, "{t:?} {w:?}"); }
 }
+/// Nobody searches for a long time, and Windows' journal doesn't reach back any more: what was noted meanwhile is enough.
+#[test]
+fn heard_while_nobody_searched() {
+    let d = made("heard"); for i in 0..20 { fs::create_dir_all(d.join(format!("set {i}/Deep"))).unwrap(); fs::write(d.join(format!("set {i}/Deep/item.txt")), "x").unwrap(); }
+    let (lists, home) = (crate::home().join("heard lists"), crate::home().join("heard notes")); let n = read(&d); n.save(&lists).unwrap(); let c = n.letter; let first = n.at;
+    let mut e = crate::ear::Trial::new(); e.round(&lists, &home); assert!(crate::ear::noted(&home, c, n.journal, first).is_some(), "the first round is written down");
+    fs::write(d.join("set 1/later.txt"), "x").unwrap(); fs::remove_dir_all(d.join("set 2")).unwrap(); fs::rename(d.join("set 3"), d.join("called anew")).unwrap(); assert!(e.round(&lists, &home) > 0); e.end(&home);
+    // As if the journal began after that: only the notes know of it.
+    let (dirs, at) = crate::ear::noted(&home, c, n.journal, first).unwrap(); assert!(!dirs.is_empty() && at > first); let mut m = Names::load(&lists, c).unwrap(); m.hear(&home); assert_eq!(m.at, at); let l = RwLock::new(m); follow(&l).unwrap(); let m = l.into_inner().unwrap(); right(&m, &d); assert_eq!(ask(&m, "later"), ["later.txt"]);
+    // Started again it goes on from its notes. A newer list: what is noted begins anew.
+    let mut e = crate::ear::Trial::new(); e.round(&lists, &home); m.save(&lists).unwrap(); e.round(&lists, &home); e.end(&home); assert!(crate::ear::noted(&home, c, m.journal, first).is_none() && crate::ear::noted(&home, c, m.journal, m.at).is_some());
+    // Something was missed: nothing is told rather than something wrong. The next list helps.
+    e.missed(); e.round(&lists, &home); assert!(crate::ear::noted(&home, c, m.journal, m.at).is_none()); let n = read(&d); n.save(&lists).unwrap(); e.round(&lists, &home); assert!(crate::ear::noted(&home, c, n.journal, n.at).is_some());
+}
 /// Everything that can happen to a folder, and the list has to say the same as the drive afterwards, by the journal alone.
 #[test]
 fn names_stay_fresh() {

@@ -4,7 +4,7 @@
 //! `--find` knows the names of all files, and is only there while somebody looks for some (`find.rs`).
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 #![allow(dead_code)] // gfx.rs and path.rs come from Zakki whole
-mod access; mod apps; mod button; mod cloth; mod disk; mod door; mod find; mod gfx; mod hook; mod kin; mod launch; mod logo; mod motion; mod menu; mod names; mod pages; mod path; mod problem_list; mod problems; mod recent; mod setup; mod sign; mod sums; mod theirs; mod theme; #[allow(dead_code)] mod update; mod wall; mod welcome; mod words;
+mod access; mod apps; mod bar; mod peek; mod signs; mod tongue; mod who; mod button; mod cloth; mod disk; mod door; mod ear; mod find; mod gfx; mod hook; mod installed; mod kin; mod launch; mod logo; mod motion; mod menu; mod names; mod pages; mod paper; mod path; mod problem_list; mod problems; mod recent; mod setup; mod sign; mod sums; mod theirs; mod theme; mod update; mod wall; mod welcome; mod words;
 #[cfg(test)] mod shots; #[cfg(test)] mod words_list;
 use apps::{App, Pic, Pin};
 use menu::{Job, Key, Menu, Mods};
@@ -26,11 +26,13 @@ pub fn log(what: &str, n: &[i64]) {
     use std::io::Write; let _ = f.lock().map(|mut f| f.write_all(format!("{what}\t{}\n", n.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("\t")).as_bytes()));
 }
 
+/// For the hub: opens the settings.
+pub const SETTINGS: &str = "--settings";
 /// The timer for a start that Windows never answers. With administrator rights a question may stand there for a while.
 const WAITED: usize = 7;
 const NEWS: u32 = WM_APP + 3; pub const OPEN: u32 = WM_APP + 4; /** The setup asks it to end, all of it. */ pub const LEAVE: u32 = WM_APP + 21;
 /// What the other threads have for the window.
-enum News { Apps(Vec<App>), Icon(String, Pic), Pins(Vec<Pin>), Places(Vec<(&'static str, String, &'static str)>), Started(String, Result<(), u32>), SignIn(bool), Files(find::Reply), Recent(Vec<recent::Recent>), Behind(Option<Pic>), Say(&'static str), /** Our other apps. */ Kin(kin::All) }
+enum News { Apps(Vec<App>), Icon(String, Pic), Pins(Vec<Pin>), Places(Vec<(&'static str, String, &'static str)>), Started(String, Result<(), u32>), SignIn(bool), Files(find::Reply), Recent(Vec<recent::Recent>), Behind(Option<Pic>), Say(&'static str), /** What came of a line of the little menu, and whether it is bad news. */ Said(String, bool), /** Our other apps. */ Kin(kin::All, installed::List), /** What other programs offer for a file. */ Theirs(u32, Vec<theirs::Entry>), Fresh(menu::Fresh, /** By a click. */ bool) }
 static POST: Mutex<Vec<News>> = Mutex::new(vec![]); static WINDOW: AtomicIsize = AtomicIsize::new(0);
 fn tell(n: News) { let first = { let mut p = POST.lock().unwrap_or_else(|e| e.into_inner()); p.push(n); p.len() == 1 }; if first { unsafe { PostMessageW(WINDOW.load(SeqCst) as HWND, NEWS, 0, 0); } } }
 /// Work for the thread that may wait for the drive.
@@ -42,7 +44,7 @@ static CLOCK: OnceLock<mpsc::Sender<(&'static str, i64, i64, i64)>> = OnceLock::
 
 thread_local! { static MENU: RefCell<Option<Menu>> = const { RefCell::new(None) }; }
 /// The switches, as they are kept.
-fn switches() -> String { with(|m| format!("key={}\nbutton={}\nfiles={}\nrecent={}\nmoves={}\nglass={}\nlook={}\ncolours={}\n{}", m.key_on as u8, m.button_on as u8, m.files_on as u8, m.recent_on as u8, m.moves as u8, m.glass, m.look.name(), theme::now().name, words::line())).unwrap_or_default() }
+fn switches() -> String { with(|m| format!("key={}\nbutton={}\nfiles={}\nrecent={}\nmoves={}\ndaily={}\nseconds={}\nbar={}\nveil={}\naccents={}\nglass={}\nlook={}\ncolours={}\n{}", m.key_on as u8, m.button_on as u8, m.files_on as u8, m.recent_on as u8, m.moves as u8, m.daily as u8, m.seconds as u8, m.style.line(), m.veil, theme::accents(), m.glass, m.look.name(), theme::now().name, words::line())).unwrap_or_default() }
 /// The last question about files: its number, and when its letter was typed.
 static ASKED: AtomicI64 = AtomicI64::new(0); static ASKED_AT: AtomicI64 = AtomicI64::new(0);
 /// Whether the files opened last are shown. Otherwise that folder isn't even looked at.
@@ -61,9 +63,13 @@ fn main() {
     match a.first().map(String::as_str) {
         Some("--menu") => run(id(), has(door::QUIET)),
         Some(find::FLAG) => find::serve(), Some(theirs::FLAG) => theirs::serve(&a),
+        Some(bar::FLAG) => bar::watch(), Some(bar::RUN) => std::process::exit(bar::run(id().unwrap_or(0))),
         Some("--door") => door::watch(id(), true),
         // Somebody starts it a second time: the menu that runs opens.
-        _ => unsafe { let h = FindWindowW(wide(&class()).as_ptr(), null()); if !h.is_null() { if has(door::QUIET) { return; } let mut p = 0; GetWindowThreadProcessId(h, &mut p); AllowSetForegroundWindow(p); PostMessageW(h, OPEN, 0, 0); return; } door::watch(None, has(door::QUIET)) },
+        _ => unsafe { let h = FindWindowW(wide(&class()).as_ptr(), null()); if !h.is_null() { if has(door::QUIET) { return; } let mut p = 0; GetWindowThreadProcessId(h, &mut p); AllowSetForegroundWindow(p); PostMessageW(h, OPEN, has(SETTINGS) as usize, 0); return; }
+            // It opens at its settings once it is there.
+            if has(SETTINGS) { std::thread::spawn(|| for _ in 0..100 { std::thread::sleep(Duration::from_millis(100)); let h = FindWindowW(wide(&class()).as_ptr(), null()); if !h.is_null() { std::thread::sleep(Duration::from_millis(300)); PostMessageW(h, OPEN, 1, 0); return; } }); }
+            door::watch(None, has(door::QUIET) || has(SETTINGS)) },
     }
 }
 
@@ -80,14 +86,14 @@ fn run(door: Option<u32>, quiet: bool) { unsafe {
     if h.is_null() { problems::note(Problem::Page, Detail::System(GetLastError() as i32)); problems::finish(); std::process::exit(3); }
     WINDOW.store(h as isize, SeqCst); for (k, v) in [(DWMWA_TRANSITIONS_FORCEDISABLED, 1u32), (DWMWA_WINDOW_CORNER_PREFERENCE, 2), (DWMWA_CLOAK, 1)] { DwmSetWindowAttribute(h, k as u32, &v as *const _ as _, 4); }
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-    let mut m = Menu::new(1.0); let set = std::fs::read_to_string(home().join("set.txt")).unwrap_or_default(); words::load(&set); m.key_on = !set.contains("key=0"); m.button_on = button::wanted(&set); m.files_on = !set.contains("files=0"); m.recent_on = !set.contains("recent=0"); m.moves = !set.contains("moves=0"); if let Some(n) = set.lines().find_map(|l| l.strip_prefix("glass=")).and_then(|n| n.trim().parse::<u8>().ok()).filter(|n| *n <= theme::CLEAR) { m.glass = n; } RECENT.store(m.recent_on, SeqCst); let said = |k: &str| set.lines().find_map(|l| l.strip_prefix(k)).unwrap_or_default(); m.look = menu::Look::named(said("look=")); theme::wear(theme::named(said("colours="))); motion::prepare(); hook::ON.store(m.key_on, SeqCst); MENU.with(|x| *x.borrow_mut() = Some(m)); dress(h); ready(h);
+    let mut m = Menu::new(1.0); let set = std::fs::read_to_string(home().join("set.txt")).unwrap_or_default(); words::load(&set); theme::load(&set); if let Some(n) = set.lines().find_map(|l| l.strip_prefix("veil=")?.trim().parse::<u8>().ok()) { m.veil = n.min(bar::VEILS); } m.key_on = !set.contains("key=0"); m.button_on = button::wanted(&set); m.files_on = !set.contains("files=0"); m.recent_on = !set.contains("recent=0"); m.moves = !set.contains("moves=0"); m.daily = !set.contains("daily=0"); m.seconds = set.lines().any(|l| l.trim() == "seconds=1"); m.style = bar::Style::of(&set); if let Some(n) = set.lines().find_map(|l| l.strip_prefix("glass=")).and_then(|n| n.trim().parse::<u8>().ok()).filter(|n| *n <= theme::CLEAR) { m.glass = n; } RECENT.store(m.recent_on, SeqCst); let said = |k: &str| set.lines().find_map(|l| l.strip_prefix(k)).unwrap_or_default(); m.look = menu::Look::named(said("look=")); theme::wear(theme::named(said("colours="))); motion::prepare(); hook::ON.store(m.key_on, SeqCst); bar::heard(); bar::begin(); MENU.with(|x| *x.borrow_mut() = Some(m)); dress(h); ready(h);
     hook::begin(h);
     let (tx, rx) = mpsc::channel(); let _ = CLOCK.set(tx); std::thread::spawn(move || clock(rx));
-    let px = with(|m| m.cv.px(menu::ICON)).unwrap_or(40); let (tx, rx) = mpsc::channel(); let _ = WORK.set(tx); std::thread::spawn(move || keeper(rx, px)); std::thread::spawn(watch); std::thread::spawn(watch_recent); std::thread::spawn(access::prepare); SetTimer(h, FRESH, 600_000, None); find::begin(|r| { log("answer", &[r.id as i64, r.all as i64, match r.how { find::How::Ready => 0, find::How::Opening => 1, find::How::Reading(_) => 2, find::How::Failed => 3 }, r.hits.len() as i64, now()]); tell(News::Files(r)) });
+    let px = with(|m| m.cv.px(menu::ICON)).unwrap_or(40); let (tx, rx) = mpsc::channel(); let _ = WORK.set(tx); std::thread::spawn(move || keeper(rx, px)); std::thread::spawn(watch); std::thread::spawn(watch_recent); std::thread::spawn(access::prepare); SetTimer(h, FRESH, 600_000, None); find::begin(|r| { log("answer", &[r.id as i64, r.all as i64, match r.how { find::How::Ready => 0, find::How::Opening => 1, find::How::Reading(_) => 2, find::How::Failed => 3 }, r.hits.len() as i64, now()]); tell(News::Files(r)) }); ear::listen(with(|m| m.files_on).unwrap_or(false));
     door::look_after(door.unwrap_or(0)); log("ready", &[now()]);
     if gave_up { with(|m| m.said = Some((tr("Noren ended three times in two minutes, so Windows' own menu took over. Now it is back.").into(), true))); } let _ = crashed;
     if !quiet { PostMessageW(h, OPEN, 0, 0); }
-    let mut g = std::mem::zeroed(); while GetMessageW(&mut g, null_mut(), 0, 0) > 0 { TranslateMessage(&g); DispatchMessageW(&g); }
+    let mut g = std::mem::zeroed(); while GetMessageW(&mut g, null_mut(), 0, 0) > 0 { TranslateMessage(&g); DispatchMessageW(&g); } bar::leave(); ear::end();
     problems::finish(); std::process::exit(0)
 } }
 
@@ -95,7 +101,7 @@ fn run(door: Option<u32>, quiet: bool) { unsafe {
 static SCREEN: AtomicIsize = AtomicIsize::new(0); static THERE: AtomicBool = AtomicBool::new(false); static MIDDLE: AtomicBool = AtomicBool::new(false);
 unsafe fn spot(h: HWND) -> (RECT, f32) { unsafe {
     let ((wide, high), hall) = with(|m| (m.size(), m.look == menu::Look::Hall)).unwrap_or(((menu::W, menu::H), false));
-    let mut m: MONITORINFO = std::mem::zeroed(); m.cbSize = size_of::<MONITORINFO>() as u32; let mut s = SCREEN.load(SeqCst) as HMONITOR; let mut middle = THERE.load(SeqCst); if s.is_null() || GetMonitorInfoW(s, &mut m) == 0 { s = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY); GetMonitorInfoW(s, &mut m); middle = MIDDLE.load(SeqCst); } let r = m.rcWork;
+    let mut m: MONITORINFO = std::mem::zeroed(); m.cbSize = size_of::<MONITORINFO>() as u32; let mut s = SCREEN.load(SeqCst) as HMONITOR; let mut middle = THERE.load(SeqCst); if s.is_null() || GetMonitorInfoW(s, &mut m) == 0 { s = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY); GetMonitorInfoW(s, &mut m); middle = if bar::wanted() { with(|m| m.style == bar::Style::Islands).unwrap_or(false) } else { MIDDLE.load(SeqCst) }; } let r = m.rcWork;
     let (mut dx, mut dy) = (96, 96); windows_sys::Win32::UI::HiDpi::GetDpiForMonitor(s, 0, &mut dx, &mut dy); let _ = h; let k = dx as f32 / 96.0; let g = (12.0 * k) as i32;
     let (w, hh) = (((wide * k) as i32).min(r.right - r.left - 2 * g), ((high * k) as i32).min(r.bottom - r.top - 2 * g)); let left = if middle || hall { (r.left + r.right - w) / 2 } else { r.left + g }; (RECT { left, top: r.bottom - g - hh, right: left + w, bottom: r.bottom - g }, k)
 } }
@@ -109,11 +115,12 @@ unsafe fn wait(h: HWND) { unsafe {
 } }
 /// The thin line around the window, in the theme's colour. Windows wants it the other way round.
 unsafe fn rim(h: HWND) { let c = theme::edge(); let v = (c & 0xff) << 16 | c & 0xff00 | c >> 16; unsafe { DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR as u32, &v as *const _ as _, 4); } }
+/// Windows' own switch for transparency.
+pub fn see_through() -> bool { use windows_sys::Win32::System::Registry::*; let (mut on, mut n) = (0u32, 4u32); unsafe { RegGetValueW(HKEY_CURRENT_USER, wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize").as_ptr(), wide("EnableTransparency").as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut on as *mut _ as _, &mut n) == 0 && on != 0 } }
 /// The line, and Windows' blurred background behind the menu, if somebody wants that, Windows' own switch for transparency is on, and there is no picture of one's own.
 /// True if the menu has to be drawn again for it.
 unsafe fn dress(h: HWND) -> bool { unsafe {
-    rim(h); let (mut on, mut n) = (0u32, 4u32); let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"); let ok = { use windows_sys::Win32::System::Registry::*; RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), wide("EnableTransparency").as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut on as *mut _ as _, &mut n) == 0 };
-    let may = ok && on != 0; let step = with(|m| { m.clear = may; if may && m.behind.is_none() { m.glass } else { 0 } }).unwrap_or(0); let was = theme::ground(); theme::tune(step); let g = theme::glass();
+    rim(h); let may = see_through(); let step = with(|m| { m.clear = may; if may && m.behind.is_none() { m.glass } else { 0 } }).unwrap_or(0); let was = theme::ground(); theme::tune(step); let g = theme::glass();
     let look = 1 + g as i64 * 2 + theme::now().dark as i64; if DRESSED.swap(look, SeqCst) != look {
         for (k, v) in [(20u32, theme::now().dark as u32), (38, if g { 3 } else { 1 })] { DwmSetWindowAttribute(h, k, &v as *const _ as _, 4); } let m = if g { -1 } else { 0 }; DwmExtendFrameIntoClientArea(h, &windows_sys::Win32::UI::Controls::MARGINS { cxLeftWidth: m, cxRightWidth: m, cyTopHeight: m, cyBottomHeight: m });
         // Windows blurs only behind a window it takes for the one in front.
@@ -169,8 +176,35 @@ unsafe fn open(h: HWND, asked: i64) { unsafe {
     if (now() - LOOKED.load(SeqCst)) as f64 / per_ms() > 300_000.0 { LOOKED.store(now(), SeqCst); work(Work::Look); }
 } }
 /// Closes it. The menu is gone at once, its picture fades.
-unsafe fn hide(h: HWND) { unsafe { if SHOWN.load(SeqCst) && moves() { let mut r = std::mem::zeroed(); GetWindowRect(h, &mut r); if with(|m| motion::ghost(&mut m.cv, &r)).unwrap_or(false) { motion::beat(h, moving); } } shut(h); } }
+unsafe fn hide(h: HWND) { unsafe { daily(); *THEIR.lock().unwrap_or_else(|e| e.into_inner()) = (0, None); if SHOWN.load(SeqCst) && moves() { let mut r = std::mem::zeroed(); GetWindowRect(h, &mut r); if with(|m| motion::ghost(&mut m.cv, &r)).unwrap_or(false) { motion::beat(h, moving); } } shut(h); } }
 unsafe fn shut(h: HWND) { unsafe { if !SHOWN.swap(false, SeqCst) { return; } still(h); ROSE.store(0, SeqCst); KillTimer(h, BLINK); cloak(h, 1); ShowWindow(h, SW_HIDE); if ASKED.swap(0, SeqCst) != 0 { find::ask(0, ""); } if GetCapture() == h { ReleaseCapture(); } with(|m| { m.forget_old(); m.fresh(); }); SCREEN.store(0, SeqCst); ready(h); log("hidden", &[now()]); } }
+/// The helper that offers other programs' lines, by the number of the question. Letting go of it ends it.
+static THEIR: Mutex<(u32, Option<std::process::ChildStdin>)> = Mutex::new((0, None));
+// ---- updates ----
+
+const ME: update::Who = update::Who { app: "Noren", setup: "Noren-Setup-", version: env!("CARGO_PKG_VERSION") };
+static TAKEN: Mutex<Option<update::Receipt>> = Mutex::new(None);
+fn asks() -> menu::Fresh { use menu::Fresh::*; match update::latest(&ME) { Ok(None) => Nothing, Ok(Some(r)) if r.newer(&ME) => There(r), Ok(Some(_)) => Newest, Err(e) => Bad(e) } }
+fn step(s: menu::Step) { use menu::{Fresh::*, Step}; if matches!(s, Step::Launch) { unsafe { AllowSetForegroundWindow(u32::MAX); } } std::thread::spawn(move || { let f = match s {
+    Step::Ask => { mark(); asks() }
+    Step::Fetch(r) => match update::fetch(&ME, &r, &std::env::temp_dir()) { Ok(p) => { *TAKEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(p); Ready(r.version) } Err(e) => Bad(e) },
+    Step::Launch => { let p = TAKEN.lock().unwrap_or_else(|e| e.into_inner()).clone(); match p.map(|p| p.launch()) { Some(Ok(())) => return, Some(Err(e)) => Bad(e), None => Quiet } }
+}; tell(News::Fresh(f, true)); }); }
+fn seconds() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
+fn mark() { apps::write(&home().join("asked.txt"), seconds().to_string().as_bytes()); }
+/// Once a day, right after the menu was closed: somebody uses it, and nobody waits for it. What went wrong then isn't said.
+fn daily() {
+    static NEXT: AtomicI64 = AtomicI64::new(0); let t = seconds() as i64; if t < NEXT.swap(t + 3600, SeqCst) || !with(|m| m.daily).unwrap_or(false) { return; }
+    std::thread::spawn(|| unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); let at = std::fs::read_to_string(home().join("asked.txt")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0); update::sweep(&ME, &std::env::temp_dir(), Duration::from_secs(86_400)); if !update::due(true, at, seconds()) { return; } mark(); let f = asks(); if matches!(f, menu::Fresh::There(_)) { tell(News::Fresh(f, false)); } });
+}
+/// Windows' own window for any colour is there: the menu stays below it.
+static CHOOSING: AtomicBool = AtomicBool::new(false);
+/// It begins with the colour that is worn, and offers some of ours beside it.
+unsafe fn own_colour(h: HWND) -> Option<u32> { unsafe {
+    use windows_sys::Win32::UI::Controls::Dialogs::*; let turned = |c: u32| (c & 0xff) << 16 | c & 0xff00 | c >> 16 & 0xff; let mut beside = [0xffffffu32; 16]; for (a, b) in beside.iter_mut().zip(&theme::ACCENTS) { *a = turned(b.1[1]); }
+    let mut c: CHOOSECOLORW = std::mem::zeroed(); c.lStructSize = size_of::<CHOOSECOLORW>() as u32; c.hwndOwner = h; c.rgbResult = turned(theme::accent(theme::index()).unwrap_or(theme::acc())); c.lpCustColors = beside.as_mut_ptr(); c.Flags = CC_FULLOPEN | CC_RGBINIT;
+    if CHOOSING.swap(true, SeqCst) { return None; } let ok = ChooseColorW(&mut c) != 0; CHOOSING.store(false, SeqCst); if SHOWN.load(SeqCst) { SetForegroundWindow(h); } ok.then(|| turned(c.rgbResult))
+} }
 /// After every click and key: does what is to be done, and shows how it looks now.
 unsafe fn after(h: HWND, what: &'static str, t: i64) { unsafe {
     still(h); let Some(jobs) = with(|m| std::mem::take(&mut m.jobs)) else { return };
@@ -180,17 +214,23 @@ unsafe fn after(h: HWND, what: &'static str, t: i64) { unsafe {
         Job::Show(how) => { std::thread::spawn(move || { let _ = launch::show(&how); }); }
         Job::Place(p) => { std::thread::spawn(move || { if let Err(c) = launch::shell(&p, false) { problems::note(Problem::Start, Detail::System(c as i32)); } }); }
         Job::Run(exe, args) => { AllowSetForegroundWindow(u32::MAX); std::thread::spawn(move || { if let Err(c) = launch::run(&exe, &args) { problems::note(Problem::Start, Detail::System(c as i32)); } }); }
-        Job::Theirs(what, path, x, y) => { AllowSetForegroundWindow(u32::MAX); let mut p = POINT { x, y }; ClientToScreen(h, &mut p); std::thread::spawn(move || { if let Err(c) = theirs::ask(what, &path, p.x, p.y) { problems::note(Problem::Start, Detail::System(c as i32)); } }); }
-        Job::Power(p) => { std::thread::spawn(move || if let Err(c) = launch::power(p) { problems::note(Problem::Power, Detail::System(c as i32)); }); }
+        Job::Others(n, path) => { *THEIR.lock().unwrap_or_else(|e| e.into_inner()) = (n, None); std::thread::spawn(move || { let (v, to) = theirs::list(&path).map_or((vec![], None), |x| (x.0, Some(x.1))); { let mut g = THEIR.lock().unwrap_or_else(|e| e.into_inner()); if g.0 != n { return; } g.1 = to; } tell(News::Theirs(n, v)); }); }
+        Job::Chosen(id) => { AllowSetForegroundWindow(u32::MAX); if let Some(mut to) = std::mem::take(&mut *THEIR.lock().unwrap_or_else(|e| e.into_inner())).1 { use std::io::Write; let _ = writeln!(to, "{id}"); } }
+        Job::Theirs(what, path, name, x, y) => { AllowSetForegroundWindow(u32::MAX); let mut p = POINT { x, y }; ClientToScreen(h, &mut p); std::thread::spawn(move || { { use theirs::What; let r = theirs::ask(what, &path, &name, p.x, p.y); if let Err(c) = r { problems::note(Problem::Start, Detail::System(c as i32)); }
+            match (r, what) { (Ok(true), What::Copy) => tell(News::Said(fill!("Copied: {s}", s = name), false)), (Ok(true), What::Cut) => tell(News::Said(fill!("Cut: {s}", s = name), false)), (Ok(true), What::Desktop) => tell(News::Said(fill!("{s} is on the desktop.", s = name), false)), (Ok(true), _) => {} _ => tell(News::Said(tr("Windows didn't do that.").into(), true)) } } }); }
+        Job::Power(p) => { std::thread::spawn(move || { log("power asks", &[p as i64]); let r = launch::power(p); log("power", &[p as i64, r.err().unwrap_or(0) as i64]); if let Err(c) = r { problems::note(Problem::Power, Detail::System(c as i32)); } }); }
         Job::Pins(v) => work(Work::Pins(v)), Job::Key(on) => { hook::ON.store(on, SeqCst); work(Work::Set(switches())); }
         Job::Button(on) => { PostMessageW(FindWindowW(wide(&button::keeper_class()).as_ptr(), null()), button::SWITCH, on as usize, 0); work(Work::Set(switches())); } Job::SignIn(on) => work(Work::SignIn(on)),
         Job::Report => { let ok = copy(h, &problems::report()); if !ok { problems::note(Problem::Clipboard, Detail::None); } with(|m| m.said = Some(if ok { (tr("The report is copied.").into(), false) } else { (tr("Windows' clipboard didn't work. Try again.").into(), true) })); }
         Job::Find(id, w) => { ASKED.store(if w.is_empty() { 0 } else { id as i64 }, SeqCst); ASKED_AT.store(t, SeqCst); find::ask(id, &w); }
         Job::Look => { dress(h); PostMessageW(FindWindowW(wide(&button::keeper_class()).as_ptr(), null()), button::WEAR, theme::index(), 0); work(Work::Set(switches())); let (r, _) = spot(h); with(|m| m.draw(r.right - r.left, r.bottom - r.top)); SetWindowPos(h, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE); }
+        Job::Colour => { if let Some(c) = own_colour(h) { with(|m| m.act(menu::Act::Accent(Some(c)))); after(h, what, t); return; } }
+        Job::Update(s) => step(s), Job::Daily => work(Work::Set(switches())), Job::Bar(on) => bar::want(on),
         Job::Moves => work(Work::Set(switches())), Job::Behind(p) => work(Work::Behind(p)), Job::Recent(on) => { RECENT.store(on, SeqCst); work(Work::Set(switches())); if on { work(Work::Recent); } }
-        Job::Files(on) => { if !on { find::stop(); } work(Work::Set(switches())); }
+        Job::Files(on) => { if !on { find::stop(); } ear::listen(on); work(Work::Set(switches())); }
         Job::Copy(s) => { let ok = copy(h, &s); if !ok { problems::note(Problem::Clipboard, Detail::None); } with(|m| m.said = Some(if ok { (fill!("Copied: {s}", s = s), false) } else { (tr("Windows' clipboard didn't work. Try again.").into(), true) })); }
-        Job::Hide => { hide(h); return; } Job::End => { shut(h); PostQuitMessage(0); return; }
+        // What stands after it is still to be done: sleeping, locking and shutting down come after the menu is gone.
+        Job::Hide => hide(h), Job::End => { shut(h); PostQuitMessage(0); return; }
     } }
     if !SHOWN.load(SeqCst) { return; }
     // What a hand did comes softly: a new page, a light, a little menu. The very first picture is half the new one already.
@@ -215,12 +255,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         button::CLICK => { if SHOWN.load(SeqCst) { hide(h); } else { SCREEN.store(w as isize, SeqCst); THERE.store(l != 0, SeqCst); open(h, t); } return 0; }
         button::SIDE => { MIDDLE.store(w != 0, SeqCst); if !SHOWN.load(SeqCst) { ready(h); } return 0; }
         LEAVE => { shut(h); PostQuitMessage(0); return 0; }
-        OPEN => { if !SHOWN.load(SeqCst) { open(h, t); } return 0; }
+        OPEN => { if !SHOWN.load(SeqCst) { open(h, t); } if w == 1 && SHOWN.load(SeqCst) { with(|m| m.go(menu::View::Set)); after(h, "news", 0); } return 0; }
         NEWS => {
             let v = std::mem::take(&mut *POST.lock().unwrap_or_else(|e| e.into_inner()));
             // Answers about files that nobody waits for any more change nothing.
             let mut late = 0; let mut only = true;
-            with(|m| for n in v { if !matches!(n, News::Files(_)) { only = false; } match n { News::Files(r) => { let id = r.id as i64; if SHOWN.load(SeqCst) && m.set_files(r) { only = false; if ASKED.load(SeqCst) == id { late = ASKED_AT.swap(0, SeqCst); } } } News::Apps(v) => m.set_apps(v), News::Icon(k, p) => m.set_icon(&k, p), News::Pins(v) => m.pins = v, News::Places(v) => m.places = v, News::Behind(p) => m.behind = p.map(std::sync::Arc::new), News::Recent(v) => if m.recent_on { m.set_recent(v, SHOWN.load(SeqCst)); }, News::Started(k, r) => { m.started(&k, r); } News::SignIn(on) => m.sign_in = on, News::Kin(k) => m.kin = k, News::Say(s) => m.said = Some((tr(s).into(), true)) } });
+            with(|m| for n in v { if !matches!(n, News::Files(_)) { only = false; } match n { News::Files(r) => { let id = r.id as i64; if SHOWN.load(SeqCst) && m.set_files(r) { only = false; if ASKED.load(SeqCst) == id { late = ASKED_AT.swap(0, SeqCst); } } } News::Apps(v) => m.set_apps(v), News::Icon(k, p) => m.set_icon(&k, p), News::Pins(v) => m.pins = v, News::Places(v) => m.places = v, News::Behind(p) => m.behind = p.map(std::sync::Arc::new), News::Recent(v) => if m.recent_on { m.set_recent(v, SHOWN.load(SeqCst)); }, News::Started(k, r) => { m.started(&k, r); } News::SignIn(on) => m.sign_in = on, News::Said(s, bad) => if SHOWN.load(SeqCst) { m.said = Some((s, bad)); }, News::Kin(k, l) => { m.kin = k; m.installed = l; } News::Theirs(n, v) => { m.set_theirs(n, v); } News::Fresh(f, asked) => if asked || matches!(m.fresh_, menu::Fresh::Quiet | menu::Fresh::Newest | menu::Fresh::Nothing) { m.fresh_ = f; }, News::Say(s) => m.said = Some((tr(s).into(), true)) } });
             if only { return 0; } dress(h); if SHOWN.load(SeqCst) { after(h, if late != 0 { "files" } else { "news" }, late); } else { with(|m| m.jobs.clear()); ready(h); } return 0;
         }
         WM_TIMER if w == WAITED => { KillTimer(h, WAITED); if with(|m| { let b = m.busy.is_some(); m.no_answer(); b }).unwrap_or(false) { problems::note(Problem::Start, Detail::None); after(h, "", 0); } return 0; }
@@ -234,10 +274,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         // Never as if it lay behind: there the blurred background turns into a plain grey, seen for a moment while it opens.
         WM_NCACTIVATE => return DefWindowProcW(h, m, 1, -1),
         WM_GETOBJECT => if let Some(r) = access::ask(h, w, l) { return r; },
-        access::WM_ACCESS => { if w != access::LOOK { if SHOWN.load(SeqCst) && with(|m| m.told_to(w, l as u64)).unwrap_or(false) { after(h, "", 0); } } else { access::looked(with(in_words)); } return 0; }
+        access::WM_ACCESS => { if w != access::LOOK { if SHOWN.load(SeqCst) && with(|m| m.told_to(w, l as u64)).unwrap_or(false) { after(h, "", 0); } } else { access::looked(h, with(in_words)); } return 0; }
         WM_SETFOCUS => { access::front(); return 0; }
         // Somebody clicked elsewhere, or another program came to the front.
-        WM_ACTIVATE => { if w & 0xffff == 0 { hide(h); } return 0; }
+        WM_ACTIVATE => { if w & 0xffff == 0 && !CHOOSING.load(SeqCst) { hide(h); } return 0; }
         WM_LBUTTONDOWN => { SetCapture(h); with(|m| m.press(x, y)); after(h, "lit", t); return 0; }
         WM_LBUTTONUP => { with(|m| m.release(x, y)); if GetCapture() == h { ReleaseCapture(); } after(h, "click", t); return 0; }
         WM_CAPTURECHANGED => { with(|m| m.lost()); return 0; }
@@ -273,12 +313,12 @@ fn keeper(rx: mpsc::Receiver<Work>, px: i32) { unsafe {
     let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED); let home = home();
     let mut apps = apps::kept(&home); let pins = apps::pins(&home); let first = pins.is_none(); let mut pins = pins.unwrap_or_default(); let had = !apps.is_empty();
     if had { tell(News::Apps(apps.clone())); } tell(News::Pins(pins.clone())); tell(News::Places(apps::places())); tell(News::SignIn(door::with_windows())); log("kept", &[now(), apps.len() as i64]); launch::around(); if let Some(p) = wall::kept(&home) { tell(News::Behind(Some(p))); }
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); let mut todo = Some(Work::Look); let mut near: Option<kin::All> = None; let mut first = first; let mut known = recent::Known::default(); let mut lately = || { if let Some(d) = recent::folder().filter(|_| RECENT.load(SeqCst)) { let v = recent::read(&d, &mut known); log("recent", &[now(), v.len() as i64]); tell(News::Recent(v)); } }; lately();
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); let mut todo = Some(Work::Look); let mut near: Option<(kin::All, installed::List)> = None; let mut first = first; let mut known = recent::Known::default(); let mut lately = || { if let Some(d) = recent::folder().filter(|_| RECENT.load(SeqCst)) { let v = recent::read(&d, &mut known); log("recent", &[now(), v.len() as i64]); tell(News::Recent(v)); } }; lately();
     loop {
         let w = match todo.take() { Some(w) => w, None => match rx.recv() { Ok(w) => w, Err(_) => return } };
         match w {
             Work::Look => {
-                { let k = kin::read(); if near.as_ref() != Some(&k) { near = Some(k.clone()); tell(News::Kin(k)); } }
+                { let k = (kin::read(), installed::read()); if near.as_ref() != Some(&k) { near = Some(k.clone()); tell(News::Kin(k.0, k.1)); } }
                 LOOKED.store(now(), SeqCst); let mut v = apps::scan(&apps, &pins); if first { first = false; pins = apps::first_pins(&home, &v); apps::keep_pins(&home, &pins); v = apps::scan(&v, &pins); tell(News::Pins(pins.clone())); }
                 let same = v.len() == apps.len() && v.iter().zip(&apps).all(|(a, b)| a.key == b.key && a.stamp == b.stamp && a.how == b.how); if !same { tell(News::Apps(v.clone())); } log("looked", &[now(), v.len() as i64]);
                 let top: HashSet<String> = pins.iter().map(|p| p.key.clone()).collect(); let got = Mutex::new(vec![]); apps::icons(&v, px, &top, |i, p| { tell(News::Icon(v[i].key.clone(), Pic { w: p.w, h: p.h, px: p.px.clone() })); got.lock().unwrap().push((i, p)); });

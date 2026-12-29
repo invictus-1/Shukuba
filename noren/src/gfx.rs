@@ -60,7 +60,7 @@ pub struct Canvas { /** Every text that was drawn, with its place. Nothing while
     icons: HashMap<(*const u8, i32), Rc<Vec<u8>>>,
     dw: IDWriteFactory5, own: IDWriteFontCollection, sub: bool,
     faces: Vec<(IDWriteFontFace, bool)>, shapes: HashMap<(u32, u16, u32, u8), Rc<Shape>>, weight: usize,
-    said: HashMap<u64, Rc<Text>>, curves: HashMap<u32, Rc<[[u8; 256]; 3]>>,
+    said: HashMap<u64, Rc<Text>>, /** Those that were drawn a while ago, and how many are kept as new ones. */ before: HashMap<u64, Rc<Text>>, pub most: usize, curves: HashMap<u32, Rc<[[u8; 256]; 3]>>,
     _keep: IDWriteInMemoryFontFileLoader,
     /** Texts that had no room: what, how wide, and how much there was. */ #[cfg(test)] pub cut: Vec<(String, i32, i32)>,
 }
@@ -137,26 +137,34 @@ fn curve(c: u32) -> [[u8; 256]; 3] {
     out
 }
 
-impl Canvas {
-    pub fn new(scale: f32) -> Canvas {
-        unsafe {
-            let dc = gdi::CreateCompatibleDC(null_mut());
+/// Our letters, read once for each thread that draws: the taskbar alone has seven windows.
+fn letters() -> (IDWriteFactory5, IDWriteFontCollection, IDWriteInMemoryFontFileLoader) {
+    thread_local! { static L: std::cell::OnceCell<(IDWriteFactory5, IDWriteFontCollection, IDWriteInMemoryFontFileLoader)> = const { std::cell::OnceCell::new() }; }
+    L.with(|l| l.get_or_init(|| unsafe {
             let dw: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).expect("DirectWrite");
             let load = dw.CreateInMemoryFontFileLoader().expect("font loader");
             let _ = dw.RegisterFontFileLoader(&load);
             let set = dw.CreateFontSetBuilder().expect("font set");
             for b in FONTS { if let Ok(f) = load.CreateInMemoryFontFileReference(&dw, b.as_ptr() as *const _, b.len() as u32, None) { let _ = set.AddFontFile(&f); } }
             let own = set.CreateFontSet().and_then(|s| dw.CreateFontCollectionFromFontSet(&s)).and_then(|c| c.cast()).expect("fonts");
+            (dw, own, load)
+    }).clone())
+}
+impl Canvas {
+    pub fn new(scale: f32) -> Canvas {
+        unsafe {
+            let dc = gdi::CreateCompatibleDC(null_mut());
+            let (dw, own, load) = letters();
             let mut kind = 0u32;
             let mut on = 0u32;
             use windows_sys::Win32::UI::WindowsAndMessaging::*;
             SystemParametersInfoW(SPI_GETFONTSMOOTHING, 0, &mut on as *mut _ as *mut _, 0);
             SystemParametersInfoW(SPI_GETFONTSMOOTHINGTYPE, 0, &mut kind as *mut _ as *mut _, 0);
-            Canvas { told: None, w: 0, h: 0, dc, bmp: null_mut(), bits: null_mut(), scale, clip: R::default(), gaps: vec![], icons: HashMap::new(), dw, own, sub: on != 0 && kind == 2, faces: vec![], shapes: HashMap::new(), weight: 0, said: HashMap::new(), curves: HashMap::new(), _keep: load, #[cfg(test)] cut: vec![] }
+            Canvas { told: None, w: 0, h: 0, dc, bmp: null_mut(), bits: null_mut(), scale, clip: R::default(), gaps: vec![], icons: HashMap::new(), dw, own, sub: on != 0 && kind == 2, faces: vec![], shapes: HashMap::new(), weight: 0, said: HashMap::new(), before: HashMap::new(), most: 150, curves: HashMap::new(), _keep: load, #[cfg(test)] cut: vec![] }
         }
     }
     pub fn set_scale(&mut self, s: f32) { if s != self.scale { self.scale = s; self.forget(); } }
-    fn forget(&mut self) { self.icons.clear(); self.said.clear(); self.shapes.clear(); self.curves.clear(); self.weight = 0; }
+    fn forget(&mut self) { self.icons.clear(); self.said.clear(); self.before.clear(); self.shapes.clear(); self.curves.clear(); self.weight = 0; }
     pub fn ch(&self) -> &'static Char { &CHAR }
     pub fn resize(&mut self, w: i32, h: i32) {
         if (w, h) == (self.w, self.h) || w <= 0 || h <= 0 { return; }
@@ -395,7 +403,9 @@ impl Canvas {
         let tongue = crate::words::lang().locale(); (tongue, font.fam, font.px.to_bits(), font.bold, font.italic, width.map(|w| w.to_bits()), line.to_bits(), s).hash(&mut h);
         let key = h.finish();
         if let Some(t) = self.said.get(&key) { return t.clone(); }
-        if self.said.len() > 600 { self.said.clear(); }
+        // Each one weighs about 25 KB. What wasn't drawn for a while goes: a clock with seconds brings a new one every second.
+        if self.said.len() >= self.most { self.before = std::mem::take(&mut self.said); }
+        if let Some(t) = self.before.remove(&key) { self.said.insert(key, t.clone()); return t; }
         let u: Vec<u16> = s.encode_utf16().take(4000).collect();
         let t = Rc::new(self.place_in(tongue, &u, font, &[], width, line, 0.0));
         self.said.insert(key, t.clone());

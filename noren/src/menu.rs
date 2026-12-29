@@ -1,5 +1,5 @@
 //! What the menu shows, and what happens on a click or a key. Knows nothing about Windows' messages, so tests can use it without a window.
-use crate::{apps::{self, App, How, Pic, Pin}, disk::{self, Sort}, find::{self, Hit}, gfx::{blend, Canvas, Fam, Font, R}, kin::Kin, launch::Power, pages::{self, PAGES}, path, problems, recent::Recent, sign::*, sums, theirs::What, theme as c, words::{self, key, keys, tr, Lang}, count, fill};
+use crate::{apps::{self, App, How, Pic, Pin}, disk::{self, Sort}, find::{self, Hit}, gfx::{blend, Canvas, Fam, Font, R}, installed::{Kind, List}, kin::Kin, launch::Power, pages::{self, PAGES}, path, problems, recent::Recent, sign::*, sums, theirs::{Entry, What}, theme as c, update::{Fail, Release}, words::{self, key, keys, tr, Lang}, count, fill};
 use std::{collections::{HashMap, HashSet}, sync::Arc};
 
 #[path = "home.rs"] mod home; #[path = "speak.rs"] mod speak;
@@ -13,16 +13,22 @@ const fn jp(px: f32) -> Font { Font { fam: Fam::Sign, px, bold: false, italic: f
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum View { Home, All, Find, Set }
 #[derive(Clone, PartialEq, Debug)]
-pub enum Act { Pin(usize), /** A row in the list of all, or in what was found. */ Row(usize), Go(View), Place(usize), Power(Power), Yes, No, Item(usize), Key, SignIn, End, Report, Button, Files, Look(Look), Theme(usize), /** How much shines through. */ Glass(u8), Speak(Option<Lang>), Moves, Behind, RecentOn, /** A file opened last. */ Recent(usize), /** The files of a pinned one. */ Arrow(usize), /** The name of a group. */ Group(usize), Name(bool), /** The other ways to go. */ Power2, Nothing }
+pub enum Act { Pin(usize), /** A row in the list of all, or in what was found. */ Row(usize), Go(View), Place(usize), Power(Power), Yes, No, Item(usize), Key, SignIn, End, Report, Button, Files, Look(Look), Theme(usize), /** How much shines through. */ Glass(u8), Speak(Option<Lang>), Moves, Daily, /** Our own taskbar. */ Bar, /** Its look. */ Bars(crate::bar::Style), /** How see-through its curtain is. */ Veil(u8), /** A colour of one's own, or the theme's. */ Accent(Option<u32>), /** Any colour at all, in Windows' own window for that. */ OwnAccent, /** The clock counts seconds. */ Seconds, /** Looking, taking, opening: whatever is next. */ Update, /** What is new, on its page. */ Notes, Behind, RecentOn, /** A file opened last. */ Recent(usize), /** The files of a pinned one. */ Arrow(usize), /** The name of a group. */ Group(usize), Name(bool), /** The other ways to go. */ Power2, Nothing }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Key { Up, Down, Left, Right, PageUp, PageDown, Home, End, Enter, Escape, Back, Tab, Menu, Digit(usize), Letter(char) }
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Mods { pub ctrl: bool, pub shift: bool }
+/// Where the look for an update stands.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Fresh { Quiet, Asking, Newest, /** Nothing was ever released. */ Nothing, There(Release), Loading(String), Ready(String), Bad(Fail) }
+/// What is to be done about an update. `Ask`: by a click, not once a day.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Step { Ask, Fetch(Release), Launch }
 /// What the window has to have done, never by the menu itself.
 #[derive(Clone, PartialEq, Debug)]
-pub enum Job { Start { key: String, how: How, admin: bool }, Show(How), Place(String), Power(Power), Pins(Vec<Pin>), Key(bool), Button(bool), SignIn(bool), Hide, End, Report, /** Files are looked for: the number of the question, and what was typed. */ Find(u32, String), Files(bool), Copy(String), /** Another look, other colours, another height. */ Look, Moves, Recent(bool), /** Another picture behind the menu, or none. */ Behind(Option<String>), /** A program of ours, with its words. */ Run(String, String), /** Windows' own menu and the like, at a place in the window. */ Theirs(What, String, i32, i32) }
+pub enum Job { Start { key: String, how: How, admin: bool }, Show(How), Place(String), Power(Power), Pins(Vec<Pin>), Key(bool), Button(bool), SignIn(bool), Hide, End, Report, /** Files are looked for: the number of the question, and what was typed. */ Find(u32, String), Files(bool), Copy(String), /** Another look, other colours, another height. */ Look, Moves, Recent(bool), /** Another picture behind the menu, or none. */ Behind(Option<String>), /** Asks for any colour. */ Colour, /** A program of ours, with its words. */ Run(String, String), /** Windows' own menu and the like, at a place in the window. */ Theirs(What, String, String, i32, i32), /** What other programs offer for a path: asked for, and one of it chosen. */ Others(u32, String), Chosen(u32), Update(Step), Daily, Bar(bool) }
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Item { Open, Admin, Pin, Unpin, Show, Path, Behind, /** One of the files opened last. */ Doc(usize), /** Into another group. */ To(usize), /** Into a new one. */ Group, Rename, Apart, Power(Power), /** One of our other apps, and one of the things it does. */ Kin(usize), Way(usize, usize), Remove, With, Props, More }
+enum Item { Open, Admin, Pin, Unpin, Show, Path, Behind, /** One of the files opened last. */ Doc(usize), /** Into another group. */ To(usize), /** Into a new one. */ Group, Rename, Apart, Power(Power), /** One of our other apps, and one of the things it does. */ Kin(usize), Way(usize, usize), Remove, With, Props, More, Copy, Cut, Delete, Desk, /** What other programs offer, one line of it, and that it isn't there yet. */ Others, Their(usize), Waits }
 /// What stands in one line of what was found.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Row { Head(&'static str), /** The heading of the files, which says how far it is. */ Files, Sum, App(usize), /** So many apps more. */ More(usize), Page(usize), File(usize), Recent(usize), Group(usize), Place(usize) }
@@ -35,13 +41,13 @@ enum Line { Head(char), App(usize) }
 pub struct Menu {
     pub cv: Canvas, pub view: View, pub apps: Vec<App>, at: HashMap<String, usize>, pub pins: Vec<Pin>, pub places: Vec<(&'static str, String, &'static str)>,
     pub ask: String, found: Vec<Row>, /** The apps that fit, all of them. */ fits: Vec<usize>, wide: bool, sum: Option<(String, String)>, files: Vec<Hit>, all: u64, how: find::How, /** The last question for files, and whether its answer is still to come. */ id: u32, waits: bool, pub files_on: bool, lines: Vec<Line>, pub sel: Option<usize>, scroll: i32, /** How far it can be scrolled. Set while drawing. */ most: i32, fit: usize, pub look: Look, /** How much shines through, 0 to `CLEAR`, and whether Windows lets it. */ pub glass: u8, pub clear: bool, plan: Plan, pub naming: Option<(Naming, String)>, pub recent: Vec<Recent>, later: Option<Vec<Recent>>, pub behind: Option<Arc<Pic>>, ground: Option<((i32, i32, usize, usize), Vec<u32>)>, pub recent_on: bool, pub moves: bool,
-    spots: Vec<(R, Act)>, hot: Option<Act>, down: Option<Act>, drag: Option<(usize, i32, i32, bool)>, mouse: (i32, i32), small: Option<Small>, /** What the little menu is about: its path, and our apps for it. */ about: String, kins: Vec<Kin>, /** Our other apps on this PC. */ pub kin: crate::kin::All, sure: Option<Power>,
+    spots: Vec<(R, Act)>, hot: Option<Act>, down: Option<Act>, drag: Option<(usize, i32, i32, bool)>, mouse: (i32, i32), small: Option<Small>, /** What the little menu is about: its path, and our apps for it. */ about: String, pub fresh_: Fresh, /** Looks for an update once a day. */ pub daily: bool, /** Our own taskbar is wanted. */ pub bar_on: bool, pub style: crate::bar::Style, pub veil: u8, pub seconds: bool, kins: Vec<Kin>, /** Its name, what our apps get, and the shortcut Shimatsu gets. */ called: String, target: String, link: Option<String>, /** What was in the little menu before, and what other programs offer. */ had: Vec<Item>, theirs: Vec<Entry>, asked: u32, pub installed: List, /** Our other apps on this PC. */ pub kin: crate::kin::All, sure: Option<Power>,
     /** What is being started just now. */ pub busy: Option<String>, busy_name: String, pub said: Option<(String, bool)>, pub jobs: Vec<Job>, pub key_on: bool, pub button_on: bool, pub sign_in: bool, tiny: HashMap<(usize, i32), Arc<Pic>>, /** Where the next letter comes, for typing Japanese. */ pub caret: (i32, i32),
     /** The button that Tab went to. */ pub ring: Option<Act>, /** The last thing somebody did was typing. */ typed: bool, /** The field one types into. */ field: R, /** It was clicked: the hint makes room for the line. */ field_on: bool, /** That line, what is under it, and whether it is there just now. */ type_at: Option<(R, Vec<u32>, bool)>, /** What was on the screen before, and how it turns into the new picture. */ was: Vec<u32>, soft: Option<crate::motion::Soft>, /** The page that was drawn last, how far down, and how much was typed. */ stood: (View, i32, usize), /** What stands in the settings, further down too: from where, how high. */ laid: Vec<(i32, i32, Act)>, laying: Option<i32>, /** One step of the wheel there, and how much is seen. */ steps: (i32, i32),
 }
 
 impl Menu {
-    pub fn new(scale: f32) -> Menu { Menu { about: String::new(), kins: vec![], kin: Default::default(), glass: 5, clear: true, cv: Canvas::new(scale), view: View::Home, apps: vec![], at: HashMap::new(), pins: vec![], places: vec![], ask: String::new(), found: vec![], fits: vec![], wide: false, sum: None, files: vec![], all: 0, how: find::How::Ready, id: 0, waits: false, files_on: true, lines: vec![], sel: None, scroll: 0, most: 0, fit: 1, look: Look::Curtain, plan: Plan::default(), naming: None, recent: vec![], later: None, behind: None, ground: None, recent_on: true, moves: true, spots: vec![], hot: None, down: None, drag: None, mouse: (-1, -1), small: None, sure: None, busy: None, busy_name: String::new(), said: None, jobs: vec![], key_on: true, button_on: true, sign_in: false, tiny: HashMap::new(), caret: (0, 0), ring: None, typed: false, field: R::default(), field_on: false, type_at: None, was: vec![], soft: None, stood: (View::Home, 0, 0), laid: vec![], laying: None, steps: (1, 0) } }
+    pub fn new(scale: f32) -> Menu { Menu { fresh_: Fresh::Quiet, daily: true, bar_on: false, style: crate::bar::Style::Cloths, veil: 0, seconds: false, about: String::new(), called: String::new(), target: String::new(), link: None, had: vec![], theirs: vec![], asked: 0, installed: List::default(), kins: vec![], kin: Default::default(), glass: 5, clear: true, cv: Canvas::new(scale), view: View::Home, apps: vec![], at: HashMap::new(), pins: vec![], places: vec![], ask: String::new(), found: vec![], fits: vec![], wide: false, sum: None, files: vec![], all: 0, how: find::How::Ready, id: 0, waits: false, files_on: true, lines: vec![], sel: None, scroll: 0, most: 0, fit: 1, look: Look::Curtain, plan: Plan::default(), naming: None, recent: vec![], later: None, behind: None, ground: None, recent_on: true, moves: true, spots: vec![], hot: None, down: None, drag: None, mouse: (-1, -1), small: None, sure: None, busy: None, busy_name: String::new(), said: None, jobs: vec![], key_on: true, button_on: true, sign_in: false, tiny: HashMap::new(), caret: (0, 0), ring: None, typed: false, field: R::default(), field_on: false, type_at: None, was: vec![], soft: None, stood: (View::Home, 0, 0), laid: vec![], laying: None, steps: (1, 0) } }
     /// As it looks when it opens.
     pub fn fresh(&mut self) { self.view = View::Home; self.emptied(); self.sel = None; self.scroll = 0; self.hot = None; self.down = None; self.drag = None; self.small = None; self.sure = None; self.busy = None; self.said = None; self.naming = None; self.ring = None; self.typed = false; self.field_on = false; self.mouse = (-1, -1); if let Some(v) = self.later.take() { self.recent = v; } }
     pub fn set_apps(&mut self, v: Vec<App>) {
@@ -108,7 +114,7 @@ impl Menu {
     }
     /// Windows hasn't answered for a long time. The menu can be used again, whatever becomes of it.
     pub fn no_answer(&mut self) { if self.busy.take().is_some() { let n = self.busy_name.clone(); self.said = Some((fill!("Windows hasn't answered about {n} yet. It may still open.", n = n), true)); } }
-    pub fn go(&mut self, v: View) { self.view = v; self.scroll = 0; self.sel = None; self.small = None; self.sure = None; self.naming = None; self.ring = None; self.field_on = false; if v != View::Find { self.typed = false; self.emptied(); } }
+    pub fn go(&mut self, v: View) { if v == View::Set { self.bar_on = crate::bar::wanted(); crate::bar::heard(); } self.view = v; self.scroll = 0; self.sel = None; self.small = None; self.sure = None; self.naming = None; self.ring = None; self.field_on = false; if v != View::Find { self.typed = false; self.emptied(); } }
     pub fn act(&mut self, a: Act) { match a {
         Act::Pin(i) => { let app = self.pins.get(i).and_then(|p| self.at.get(&p.key).copied()); self.open(app, false); }
         Act::Row(i) if self.view == View::Find => { self.sel = Some(i); self.open_row(i, false); }
@@ -126,21 +132,39 @@ impl Menu {
         Act::Power2 => { let r = self.spot_of(&Act::Power2).unwrap_or_default(); self.small = Some(Small { x: r.x, y: r.y - self.cv.px(170.0), on: Row::Files, items: [Power::Restart, Power::SignOut, Power::Sleep, Power::Lock].map(Item::Power).into(), pick: None }); }
         Act::Look(l) => if l != self.look { self.look = l; self.scroll = 0; self.jobs.push(Job::Look); }
         Act::Theme(i) => { c::wear(i); self.jobs.push(Job::Look); }
+        Act::Accent(x) => { c::choose(x); self.jobs.push(Job::Look); }
+        Act::OwnAccent => self.jobs.push(Job::Colour),
+        Act::Seconds => { self.seconds = !self.seconds; self.jobs.push(Job::Daily); }
+        Act::Veil(n) => if n != self.veil { self.veil = n; self.jobs.push(Job::Daily); }
         Act::Glass(n) => if n != self.glass { self.glass = n; self.jobs.push(Job::Look); }
         Act::Speak(l) => { words::choose(l); self.look(); self.jobs.push(Job::Look); }
         Act::Behind => if self.behind.is_some() { self.jobs.push(Job::Behind(None)); }
+        Act::Bars(x) => if x != self.style { self.style = x; self.jobs.push(Job::Daily); }
+        Act::Bar => { self.bar_on = !self.bar_on; self.jobs.push(Job::Bar(self.bar_on)); }
+        Act::Daily => { self.daily = !self.daily; self.jobs.push(Job::Daily); }
+        Act::Notes => if let Fresh::There(r) = &self.fresh_ { self.jobs.push(Job::Place(r.page.clone())); self.jobs.push(Job::Hide); }
+        Act::Update => match self.fresh_.clone() {
+            Fresh::Asking | Fresh::Loading(_) => {}
+            Fresh::There(r) => { self.fresh_ = Fresh::Loading(r.version.clone()); self.jobs.push(Job::Update(Step::Fetch(r))); }
+            Fresh::Ready(_) => { self.jobs.push(Job::Update(Step::Launch)); self.jobs.push(Job::Hide); }
+            _ => { self.fresh_ = Fresh::Asking; self.jobs.push(Job::Update(Step::Ask)); } },
         Act::Moves => { self.moves = !self.moves; self.jobs.push(Job::Moves); }
         Act::RecentOn => { self.recent_on = !self.recent_on; if !self.recent_on { self.recent.clear(); self.later = None; } self.jobs.push(Job::Recent(self.recent_on)); }
         Act::Item(i) => if let Some(s) = self.small.take() { let it = s.items.get(i).copied(); match it {
             Some(Item::Doc(d)) => { self.act(Act::Recent(d)); return; } Some(Item::Power(p)) => { self.act(Act::Power(p)); return; }
             Some(Item::Kin(k)) => { let Some(n) = self.kins.get(k).map(|k| k.ways.len()) else { return }; if n == 1 { self.kindred(k, 0); } else { self.small = Some(Small { items: (0..n).map(|w| Item::Way(k, w)).collect(), pick: s.pick.map(|_| 0), ..s }); } return; } Some(Item::Way(k, w)) => { self.kindred(k, w); return; }
-            Some(Item::Remove) => { match self.kin.remove.as_ref().filter(|_| is_link(&self.about)).and_then(|w| Some((w.exe.clone(), crate::kin::words(w, &self.about)?))) { Some((e, a)) => self.jobs.push(Job::Run(e, a)), None => self.jobs.push(Job::Place("ms-settings:appsfeatures".into())) } self.jobs.push(Job::Hide); return; }
-            Some(x @ (Item::With | Item::Props | Item::More)) => { self.jobs.push(Job::Theirs(match x { Item::With => What::With, Item::Props => What::Properties, _ => What::Menu }, self.about.clone(), s.x, s.y)); self.jobs.push(Job::Hide); return; }
+            Some(Item::Remove) => { match self.kin.remove.as_ref().zip(self.link.as_ref()).and_then(|(w, l)| Some((w.exe.clone(), crate::kin::words(w, l)?))) { Some((e, a)) => self.jobs.push(Job::Run(e, a)), None => self.jobs.push(Job::Place("ms-settings:appsfeatures".into())) } self.jobs.push(Job::Hide); return; }
+            Some(x @ (Item::With | Item::Props | Item::More | Item::Delete)) => { self.jobs.push(Job::Theirs(match x { Item::With => What::With, Item::Props => What::Properties, Item::Delete => What::Delete, _ => What::Menu }, self.about.clone(), self.called.clone(), s.x, s.y)); self.jobs.push(Job::Hide); return; }
+            Some(x @ (Item::Copy | Item::Cut | Item::Desk)) => { self.jobs.push(Job::Theirs(match x { Item::Copy => What::Copy, Item::Cut => What::Cut, _ => What::Desktop }, self.about.clone(), self.called.clone(), s.x, s.y)); return; }
+            Some(Item::Path) => { self.jobs.push(Job::Copy(self.about.clone())); return; }
+            Some(Item::Others) => { self.had = s.items.clone(); self.theirs.clear(); self.asked += 1; self.jobs.push(Job::Others(self.asked, self.about.clone())); self.small = Some(Small { items: vec![Item::Waits, Item::More], pick: s.pick.map(|_| 1), ..s }); return; }
+            Some(Item::Waits) => { self.small = Some(s); return; }
+            Some(Item::Their(n)) => { let Some(e) = self.theirs.get(n) else { return }; if e.off { self.small = Some(s); return; } if e.id > 0 { self.jobs.push(Job::Chosen(e.id)); self.jobs.push(Job::Hide); return; } let items: Vec<Item> = (0..self.theirs.len()).filter(|i| self.theirs[*i].of == Some(n)).map(Item::Their).collect(); if !items.is_empty() { self.small = Some(Small { items, pick: s.pick.map(|_| 0), ..s }); } return; }
             Some(Item::Rename) => { if let Row::Group(g) = s.on { self.act(Act::Group(g)); } return; } Some(Item::Apart) => { if let Row::Group(g) = s.on { if let Some(g) = self.groups().get(g).cloned() { self.apart(&g); } } return; }
             Some(x @ (Item::To(_) | Item::Group)) => { if let Row::App(a) = s.on { let k = self.apps[a].key.clone(); if let Item::To(g) = x { if let Some(g) = self.groups().get(g).cloned() { self.into_group(&k, &g); } } else { self.naming = Some((Naming::New(k), String::new())); } } return; } _ => {} }
           match s.on {
-            Row::Recent(r) => { let Some(x) = self.recent.get(r).cloned() else { return }; match it { Some(Item::Open) => self.act(Act::Recent(r)), Some(Item::Show) => { self.jobs.push(Job::Show(How::Shell(x.path))); self.jobs.push(Job::Hide); } Some(Item::Path) => self.jobs.push(Job::Copy(x.path)), Some(Item::Behind) => self.jobs.push(Job::Behind(Some(x.path))), _ => {} } }
-            Row::Place(p) => match it { Some(Item::Open) => self.act(Act::Place(p)), Some(Item::Path) => self.jobs.push(Job::Copy(self.about.clone())), _ => {} },
+            Row::Recent(r) => { let Some(x) = self.recent.get(r).cloned() else { return }; match it { Some(Item::Open) => self.act(Act::Recent(r)), Some(Item::Show) => { self.jobs.push(Job::Show(How::Shell(x.path))); self.jobs.push(Job::Hide); } Some(Item::Behind) => self.jobs.push(Job::Behind(Some(x.path))), _ => {} } }
+            Row::Place(p) => match it { Some(Item::Open) => self.act(Act::Place(p)), _ => {} },
             Row::App(app) => match it {
                 Some(Item::Open) => self.open(Some(app), false), Some(Item::Admin) => self.open(Some(app), true),
                 Some(Item::Pin) => { let a = &self.apps[app]; self.pins.push(Pin { key: a.key.clone(), name: a.name.clone(), group: String::new() }); self.regroup(); self.jobs.push(Job::Pins(self.pins.clone())); self.said = Some((fill!("{n} is pinned.", n = self.apps[app].name), false)); }
@@ -206,7 +230,7 @@ impl Menu {
         if let Some((_, sx, sy, on)) = &mut self.drag { if *on || (x - *sx).abs().max((y - *sy).abs()) > self.cv.px(8.0) { *on = true; return true; } }
         let h = self.under(x, y); let new = h != self.hot; self.hot = h;
         // The steps for transparency follow the mouse while it is held.
-        if new { if let (Some(Act::Glass(_)), Some(a @ Act::Glass(_))) = (&self.down, &self.hot) { let a = a.clone(); self.down = Some(a.clone()); self.act(a); } } new
+        if new { if let (Some(Act::Glass(_)), Some(a @ Act::Glass(_))) | (Some(Act::Veil(_)), Some(a @ Act::Veil(_))) = (&self.down, &self.hot) { let a = a.clone(); self.down = Some(a.clone()); self.act(a); } } new
     }
     pub fn press(&mut self, x: i32, y: i32) { self.ring = None; self.mouse = (x, y); self.hot = self.under(x, y); if self.small.is_some() && !matches!(self.hot, Some(Act::Item(_))) { self.small = None; self.down = None; return; } self.field_on = self.hot.is_none() && self.sure.is_none() && self.naming.is_none() && self.field.has(x, y); if self.field_on && self.view != View::Find { self.sel = None; } self.down = self.hot.clone(); if let Some(Act::Pin(i)) = self.down { self.drag = Some((i, x, y, false)); } }
     pub fn release(&mut self, x: i32, y: i32) {
@@ -217,7 +241,7 @@ impl Menu {
     pub fn lost(&mut self) { self.down = None; self.drag = None; }
     pub fn right(&mut self, x: i32, y: i32) {
         self.small = None; let a = self.under(x, y); if self.sure.is_some() || self.naming.is_some() { return; }
-        match a { Some(Act::Recent(i)) => { self.small = Some(Small { x, y, on: Row::Recent(i), items: { let Some(r) = self.recent.get(i).cloned() else { return }; self.of_file(&r.name, r.path, r.dir) }, pick: None }); return; } Some(Act::Place(i)) => { let Some(p) = self.places.get(i).map(|p| p.1.clone()) else { return }; let mut v = vec![Item::Open]; if p.contains(":\\") { v.extend([Item::Path, Item::Props, Item::More]); } else if p.starts_with("shell:") { v.push(Item::More); } self.about = p; self.small = Some(Small { x, y, on: Row::Place(i), items: v, pick: None }); return; } Some(Act::Group(i)) => { self.small = Some(Small { x, y, on: Row::Group(i), items: vec![Item::Rename, Item::Apart], pick: None }); return; } Some(Act::Pin(i) | Act::Arrow(i)) if self.app_of(i).is_some() => { self.of_pin(i, x, y, false); return; } _ => {} }
+        match a { Some(Act::Recent(i)) => { self.small = Some(Small { x, y, on: Row::Recent(i), items: { let Some(r) = self.recent.get(i).cloned() else { return }; self.of_file(&r.name, r.path, r.dir) }, pick: None }); return; } Some(Act::Place(i)) => { let Some(p) = self.places.get(i).map(|p| p.1.clone()) else { return }; let mut v = vec![Item::Open]; if p.contains(":\\") { v.extend([Item::Path, Item::Desk, Item::Props, Item::Others]); } else if p.starts_with("shell:") { v.extend([Item::Desk, Item::Others]); } self.called = tr(self.places[i].0).into(); self.about = p; self.kins.clear(); self.small = Some(Small { x, y, on: Row::Place(i), items: v, pick: None }); return; } Some(Act::Group(i)) => { self.small = Some(Small { x, y, on: Row::Group(i), items: vec![Item::Rename, Item::Apart], pick: None }); return; } Some(Act::Pin(i) | Act::Arrow(i)) if self.app_of(i).is_some() => { self.of_pin(i, x, y, false); return; } _ => {} }
         let Some((i, pin)) = (match a { Some(Act::Pin(i)) => Some((i, true)), Some(Act::Row(i)) => Some((i, false)), _ => None }) else { return };
         if self.view == View::Find && self.heading(i) { return; } self.sel = Some(i);
         if self.view == View::Find && !matches!(self.found.get(i), Some(Row::App(_))) { let Some(on) = self.found.get(i).cloned() else { return }; let mut v = vec![]; match &on { Row::File(f) => { let h = self.files[*f].clone(); v = self.of_file(&h.name, h.path(), h.dir); } Row::Page(_) => v.push(Item::Open), _ => return } self.small = Some(Small { x, y, on, items: v, pick: None }); return; }
@@ -228,15 +252,27 @@ impl Menu {
     /// The lines for a file or a folder, and what they are about.
     fn of_file(&mut self, name: &str, path: String, dir: bool) -> Vec<Item> {
         let mut v = vec![Item::Open]; let runs = !dir && program(name); if runs { v.push(Item::Admin); } if !dir && !runs { v.push(Item::With); } v.extend([Item::Show, Item::Path]); if !dir && crate::wall::is_one(name) { v.push(Item::Behind); }
-        self.kins = self.kin.of(name, dir); v.extend((0..self.kins.len()).map(Item::Kin)); v.extend([Item::Props, Item::More]); self.about = path; v
+        // A program that is installed is taken off properly. One that isn't may be deleted, or installed under Shimatsu's eyes.
+        let app = self.apps.iter().find(|a| matches!(&a.how, How::Direct { exe, .. } if exe.eq_ignore_ascii_case(&path))).map(|a| a.key.clone()); let kind = if runs { self.installed.of(&path, name.rsplit_once('.').map_or(name, |x| x.0)) } else { Kind::Loose };
+        self.kins = self.kin.of(name, dir); if kind != Kind::Loose { self.kins.retain(|k| k.name != "Shimatsu"); } v.extend((0..self.kins.len()).map(Item::Kin)); v.extend([Item::Copy, Item::Cut, Item::Desk]);
+        self.link = app.filter(|k| is_link(k)); match kind { Kind::Installed => v.push(Item::Remove), Kind::Loose => v.push(Item::Delete), _ => {} } v.extend([Item::Props, Item::Others]); self.called = name.into(); self.target = path.clone(); self.about = path; v
     }
-    /// The last lines for a program: uninstalling, and Windows' own.
+    /// The last lines for a program: our other apps, uninstalling, and Windows' own.
     fn of_app(&mut self, app: usize) -> Vec<Item> {
-        let a = &self.apps[app]; let store = matches!(a.how, How::Store(_)); let disk = |s: &str| s.contains(":\\");
-        self.about = match &a.how { _ if disk(&a.key) => a.key.clone(), How::Direct { exe, .. } => exe.clone(), How::Shell(s) => s.clone(), How::Store(i) => format!("shell:AppsFolder\\{i}") }; self.kins.clear();
-        let mut v = vec![]; if !a.aside { v.push(Item::Remove); } if !store && disk(&self.about) { v.push(Item::Props); } v.push(Item::More); v
+        let a = &self.apps[app]; let store = matches!(a.how, How::Store(_)); let disk = |s: &str| s.contains(":\\"); let exe = if let How::Direct { exe, .. } = &a.how { exe.clone() } else { String::new() };
+        self.about = match &a.how { _ if disk(&a.key) => a.key.clone(), How::Direct { exe, .. } => exe.clone(), How::Shell(s) => s.clone(), How::Store(i) => format!("shell:AppsFolder\\{i}") }; self.called = a.name.clone(); self.link = Some(a.key.clone()).filter(|k| is_link(k));
+        let kind = if store { Kind::Installed } else { self.installed.of(&exe, &a.name) }; let mut v = vec![]; self.kins = if exe.is_empty() { vec![] } else { self.kin.of(&exe, false).into_iter().filter(|k| k.name == "Saihai").collect() }; v.extend((0..self.kins.len()).map(Item::Kin)); self.target = exe;
+        if !store { v.push(Item::Path); } v.push(Item::Desk);
+        match kind { Kind::Installed | Kind::Unknown if !a.aside => v.push(Item::Remove), Kind::Loose if is_link(&self.about) || disk(&self.about) && !a.loose => v.push(Item::Delete), _ => {} } if !store && disk(&self.about) { v.push(Item::Props); } v.push(Item::Others); v
     }
-    fn kindred(&mut self, k: usize, w: usize) { if let Some((e, a)) = self.kins.get(k).and_then(|k| k.ways.get(w)).and_then(|w| Some((w.exe.clone(), crate::kin::words(w, &self.about)?))) { self.jobs.push(Job::Run(e, a)); self.jobs.push(Job::Hide); } }
+    /// What other programs offer has come. Nothing that stands in our own menu already.
+    pub fn set_theirs(&mut self, asked: u32, v: Vec<Entry>) -> bool {
+        if asked != self.asked { return false; } let Some(s) = self.small.as_mut().filter(|s| s.items.contains(&Item::Waits)) else { return false };
+        let has = |i: Item| self.had.contains(&i); let known = |e: &Entry| match e.verb.to_ascii_lowercase().as_str() { "open" | "opennew" | "explore" | "opencontaining" | "openfilelocation" | "refresh" => true, "properties" => has(Item::Props), "runas" => has(Item::Admin), "copyaspath" => has(Item::Path), "copy" => has(Item::Copy), "cut" => has(Item::Cut), "delete" => has(Item::Delete), "link" => has(Item::Desk), "openas" => has(Item::With), "pintostartscreen" | "unpinfromstart" => true, _ => false };
+        let near = |e: &Entry| self.kins.iter().any(|k| k.words == e.words || k.name == e.words) || e.verb.eq_ignore_ascii_case("shimatsu") || self.kin.remove.as_ref().is_some_and(|w| w.words == e.words); let mut items: Vec<Item> = v.iter().enumerate().filter(|(_, e)| e.of.is_none() && !known(e) && !near(e)).map(|(i, _)| Item::Their(i)).take(18).collect(); items.push(Item::More);
+        s.pick = s.pick.map(|_| 0); s.items = items; self.theirs = v; true
+    }
+    fn kindred(&mut self, k: usize, w: usize) { if let Some((e, a)) = self.kins.get(k).and_then(|k| k.ways.get(w)).and_then(|w| Some((w.exe.clone(), crate::kin::words(w, &self.target)?))) { self.jobs.push(Job::Run(e, a)); self.jobs.push(Job::Hide); } }
     pub fn wheel(&mut self, n: i32) { self.small = None; self.scroll = (self.scroll - n).clamp(0, self.most); }
 
     // ---- drawing ----
@@ -269,6 +305,8 @@ impl Menu {
         self.cv.resize(w, h); self.cv.clip = R::new(0, 0, w, h); let all = R::new(0, 0, w, h); if let Some(t) = &mut self.cv.told { t.clear(); } self.back(all); self.spots.clear();
         match self.view { View::Home => self.home(all), _ => self.board(all) }
         if let Some((i, sx, sy, true)) = self.drag { if let Some(p) = self.pins.get(i) { let (x, y) = self.mouse; let _ = (sx, sy); if let Some(pic) = self.at.get(&p.key).and_then(|a| self.apps[*a].pic.clone()) { self.cv.picture(x - pic.w / 2, y - pic.h / 2, pic.w, pic.h, &pic.px); } } }
+        // A newer Noren: a small light at every way to the settings.
+        if self.view != View::Set && matches!(self.fresh_, Fresh::There(_) | Fresh::Ready(_)) { let d = self.cv.px(9.0); let v: Vec<R> = self.spots.iter().filter(|s| s.1 == Act::Go(View::Set)).map(|s| s.0).collect(); for r in v { self.cv.round(R::new(r.x + (r.w + self.cv.px(16.0)).min(r.w * 2 - d * 2) / 2, r.y + (r.h - self.cv.px(16.0)) / 2 - d / 3, d, d), d as f32 / 2.0 / self.cv.scale, c::acc()); } }
         self.ringed(); self.little(); // the frame is Windows' own (DWMWA_BORDER_COLOR): round it by ourselves cost most of the time
         // What lies under the mouse now is found out by its next move, which then lights it. Said here already, that move would change nothing.
         self.stood = (self.view, self.scroll, self.ask.len());
@@ -278,7 +316,7 @@ impl Menu {
         let (w, h) = (self.cv.w, self.cv.h); let Some(p) = self.behind.clone().filter(|_| self.view == View::Home) else { self.cv.fill(r, c::ground()); return }; let key = (w, h, c::index(), Arc::as_ptr(&p) as usize);
         if self.ground.as_ref().is_none_or(|g| g.0 != key) { self.ground = Some((key, crate::wall::ground(&p, w, h))); } let r = r.and(self.cv.clip); let from = &self.ground.as_ref().unwrap().1; let to = self.cv.pixels(); for y in r.y..r.bottom() { let l = (y * w + r.x) as usize..(y * w + r.right()) as usize; to[l.clone()].copy_from_slice(&from[l]); }
     }
-    fn spot(&mut self, r: R, a: Act) { if let Some(y) = self.laying { self.laid.push((r.y - y, r.h, a.clone())); } let v = r.and(self.cv.clip); if v.w > 0 && v.h > 0 { self.spots.push((v, a)); } }
+    fn spot(&mut self, r: R, a: Act) { if let Some(y) = self.laying { self.laid.push((r.y - y, r.h, a.clone())); } let v = r.and(self.cv.clip); /* Of one that only peeks in at the edge nobody can read what it is. */ if v.w > 0 && v.h > 0 && v.h >= r.h.min(self.cv.px(14.0)) { self.spots.push((v, a)); } }
     fn lit(&self, a: &Act) -> bool { self.hot.as_ref() == Some(a) && self.small.is_none() && !matches!(self.drag, Some((_, _, _, true))) }
     /// An app's icon, or its first letter until that is there.
     fn face(&mut self, app: Option<usize>, name: &str, r: R) {
@@ -361,13 +399,14 @@ impl Menu {
         let v: Vec<(&'static str, String)> = items.iter().map(|it| match it { Item::Open => (path::RIGHT, tr("Open||a program or file").into()), Item::Admin => (path::LOCK, tr("Open as administrator").into()), Item::Pin => (path::PIN, tr("Pin").into()), Item::Unpin => (path::PIN, tr("Unpin").into()), Item::Show => (path::FOLDER, tr("Show its folder").into()), Item::Path => (path::PASTE, tr("Copy its path").into()), Item::Behind => (path::PALETTE, tr("Put it behind the menu").into()),
             Item::Doc(d) => self.recent.get(*d).map_or((path::NOTE, String::new()), |r| (picture_of(&r.name, r.dir), r.name.clone())), Item::To(g) => (GRID, match groups.get(*g) { Some(g) if !g.is_empty() => fill!("Into {g}||a group", g = g), _ => tr("Out of the group").into() }), Item::Group => (path::PLUS, tr("Into a new group…").into()), Item::Rename => (path::NOTE, tr("Another name…").into()), Item::Apart => (path::CLOSE, tr("Take the group apart").into()),
             Item::Kin(n) => self.kins.get(*n).map_or((GRID, String::new()), |x| (kin_sign(x.name), x.words.clone())), Item::Way(n, w) => self.kins.get(*n).map_or((GRID, String::new()), |x| (kin_sign(x.name), x.ways[*w].words.clone())),
-            Item::Remove => (path::CLOSE, if self.kin.remove.is_some() && is_link(&self.about) { tr("Uninstall with Shimatsu") } else { tr("Uninstall in Windows' settings") }.into()), Item::With => (GRID, tr("Open with…").into()), Item::Props => (path::INFO, tr("Properties").into()), Item::More => (path::MORE, tr("All of Windows' choices…").into()),
+            Item::Remove => (path::CLOSE, if self.kin.remove.is_some() && self.link.is_some() { tr("Uninstall with Shimatsu") } else { tr("Uninstall in Windows' settings") }.into()), Item::With => (GRID, tr("Open with…").into()), Item::Props => (path::INFO, tr("Properties").into()), Item::More => (path::MORE, tr("Windows' own menu…").into()), Item::Copy => (path::PASTE, tr("Copy||a file, to put it elsewhere").into()), Item::Cut => (path::NOTE, tr("Cut||a file, to put it elsewhere").into()), Item::Delete => (path::CLOSE, if is_link(&self.about) { tr("Delete the shortcut") } else { tr("Delete||a file, into the bin") }.into()), Item::Desk => (SCREEN, tr("Shortcut on the desktop").into()),
+            Item::Others => (path::MORE, tr("More…||what other programs offer").into()), Item::Waits => (path::MORE, tr("Looking…||for what other programs offer").into()), Item::Their(n) => self.theirs.get(*n).map_or((GRID, String::new()), |e| (GRID, e.words.clone())),
             Item::Power(p) => match p { Power::Restart => (AGAIN, tr("Restart").into()), Power::SignOut => (OUT, tr("Sign out").into()), Power::Sleep => (MOON, tr("Sleep").into()), Power::Lock => (path::LOCK, tr("Lock").into()), Power::ShutDown => (POWER, tr("Shut down").into()) } }).collect();
         let most = v.iter().map(|x| self.cv.width(TEXT, &x.1)).max().unwrap_or(0) + px(64.0); let (w, step) = (most.clamp(px(200.0), px(360.0)), px(40.0).min((self.cv.h - px(36.0)) / v.len().max(1) as i32)); let h = step * v.len() as i32 + px(12.0);
         let b = R::new(x.min(self.cv.w - w - px(12.0)).max(px(8.0)), y.min(self.cv.h - h - px(12.0)).max(px(8.0)), w, h); self.cv.shadow(b); self.cv.boxed(b, 11.0, c::btn(), c::edge(), 1.0); self.spot(b, Act::Nothing);
         // What lies below it isn't read out with its lines.
         if let Some(t) = &mut self.cv.told { t.clear(); }
-        for (i, (s, t)) in v.into_iter().enumerate() { let r = R::new(b.x + px(6.0), b.y + px(6.0) + i as i32 * step, w - px(12.0), step); let a = Act::Item(i); if i > 0 && part(&items[i]) != part(&items[i - 1]) { self.cv.fill(R::new(r.x + px(10.0), r.y, r.w - px(20.0), 1), c::edge()); } if matches!(items[i], Item::Kin(n) if self.kins.get(n).is_some_and(|k| k.ways.len() > 1)) { let d = px(12.0); self.cv.icon(path::RIGHT, r.right() - d - px(8.0), r.y + (step - d) / 2, d, c::soft()); } if self.hot.as_ref() == Some(&a) || pick == Some(i) { self.cv.round(r, 8.0, c::tint()); } self.cv.icon(s, r.x + px(10.0), r.y + (step - px(18.0)) / 2, px(18.0), c::soft()); self.cv.fit(TEXT, R::new(r.x + px(40.0), r.y, r.w - px(46.0), r.h), c::ink(), &t); self.spot(r, a); }
+        for (i, (s, t)) in v.into_iter().enumerate() { let r = R::new(b.x + px(6.0), b.y + px(6.0) + i as i32 * step, w - px(12.0), step); let a = Act::Item(i); if i > 0 && part(&items[i]) != part(&items[i - 1]) { self.cv.fill(R::new(r.x + px(10.0), r.y, r.w - px(20.0), 1), c::edge()); } if matches!(items[i], Item::Others) || matches!(items[i], Item::Their(n) if self.theirs.get(n).is_some_and(|e| e.id == 0)) || matches!(items[i], Item::Kin(n) if self.kins.get(n).is_some_and(|k| k.ways.len() > 1)) { let d = px(12.0); self.cv.icon(path::RIGHT, r.right() - d - px(8.0), r.y + (step - d) / 2, d, c::soft()); } if self.hot.as_ref() == Some(&a) || pick == Some(i) { self.cv.round(r, 8.0, c::tint()); } self.cv.icon(s, r.x + px(10.0), r.y + (step - px(18.0)) / 2, px(18.0), c::soft()); self.cv.fit(TEXT, R::new(r.x + px(40.0), r.y, r.w - px(46.0), r.h), c::ink(), &t); self.spot(r, a); }
     }
     /// For tests: where something is on the screen.
     #[cfg(test)]
@@ -385,5 +424,5 @@ fn program(name: &str) -> bool { let n = name.to_ascii_lowercase(); [".exe", ".m
 fn is_link(p: &str) -> bool { p.to_ascii_lowercase().ends_with(".lnk") }
 fn kin_sign(n: &str) -> &'static str { match n { "Zakki" => path::NOTE, "Shoko" => BOX, "Saihai" => path::LOCK, "kaido" => path::FOLDER, _ => GRID } }
 /// Lines that belong together. Between two parts there is a thin line.
-fn part(i: &Item) -> u8 { match i { Item::To(_) | Item::Group => 1, Item::Kin(_) => 2, Item::Remove => 3, Item::Props | Item::More => 4, Item::Doc(_) => 5, _ => 0 } }
+fn part(i: &Item) -> u8 { match i { Item::To(_) | Item::Group => 1, Item::Kin(_) => 2, Item::Their(_) => 7, Item::Path | Item::Copy | Item::Cut | Item::Desk => 6, Item::Remove | Item::Delete => 3, Item::Props | Item::Others | Item::More => 4, Item::Doc(_) => 5, _ => 0 } }
 fn picture_of(name: &str, dir: bool) -> &'static str { if dir { return path::FOLDER; } match disk::kind_of(name) { Sort::Picture => PICTURE, Sort::Film => FILM, Sort::Sound => MUSIC, Sort::Code => path::CODE, Sort::Packed => BOX, Sort::Program => GRID, Sort::Making => STAR, _ => path::NOTE } }

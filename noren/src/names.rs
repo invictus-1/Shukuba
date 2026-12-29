@@ -71,12 +71,12 @@ impl Things {
 
 // ---- the journal ----
 
-fn top_of(letter: char) -> Result<Handle, u32> { unsafe { let h = CreateFileW(safe::wide(&format!(r"\\?\{letter}:\")).as_ptr(), FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, null_mut()); if h == INVALID_HANDLE_VALUE { Err(GetLastError()) } else { Ok(Handle::new(h)) } } }
-fn journal(h: &Handle) -> Option<USN_JOURNAL_DATA_V0> { unsafe { let mut j: USN_JOURNAL_DATA_V0 = std::mem::zeroed(); let mut n = 0; (DeviceIoControl(h.get(), FSCTL_QUERY_USN_JOURNAL, null(), 0, &mut j as *mut _ as _, size_of::<USN_JOURNAL_DATA_V0>() as u32, &mut n, null_mut()) != 0).then_some(j) } }
+pub(crate) fn top_of(letter: char) -> Result<Handle, u32> { unsafe { let h = CreateFileW(safe::wide(&format!(r"\\?\{letter}:\")).as_ptr(), FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, null_mut()); if h == INVALID_HANDLE_VALUE { Err(GetLastError()) } else { Ok(Handle::new(h)) } } }
+pub(crate) fn journal(h: &Handle) -> Option<USN_JOURNAL_DATA_V0> { unsafe { let mut j: USN_JOURNAL_DATA_V0 = std::mem::zeroed(); let mut n = 0; (DeviceIoControl(h.get(), FSCTL_QUERY_USN_JOURNAL, null(), 0, &mut j as *mut _ as _, size_of::<USN_JOURNAL_DATA_V0>() as u32, &mut n, null_mut()) != 0).then_some(j) } }
 const NAMES: u32 = USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE | USN_REASON_RENAME_OLD_NAME | USN_REASON_RENAME_NEW_NAME | USN_REASON_HARD_LINK_CHANGE;
 const SIZES: u32 = USN_REASON_DATA_EXTEND | USN_REASON_DATA_TRUNCATION | USN_REASON_DATA_OVERWRITE;
 /// The folders in which something changed since `at`. None: the journal doesn't reach back that far any more.
-fn since(h: &Handle, id: u64, at: &mut i64) -> Option<HashSet<u64>> { unsafe {
+pub(crate) fn since(h: &Handle, id: u64, at: &mut i64) -> Option<HashSet<u64>> { unsafe {
     let mut v = HashSet::new(); let mut b = vec![0u64; 32768];
     loop {
         let r = READ_USN_JOURNAL_DATA_V0 { StartUsn: *at, ReasonMask: NAMES | SIZES, ReturnOnlyOnClose: 0, Timeout: 0, BytesToWaitFor: 0, UsnJournalID: id }; let mut n = 0;
@@ -161,6 +161,8 @@ impl Names {
     /// What belonged to a folder that isn't listed there any more is gone, unless it turned up elsewhere.
     fn lost(&mut self) { if !std::mem::take(&mut self.shaken) { return; } for k in 1..self.id.len() { let o = self.own[k]; if !self.gone[k] && (o == NONE || self.is_void(o as usize)) { self.gone[k] = true; } } self.sense(); }
     pub fn has_journal(&self) -> bool { self.journal != 0 }
+    /// Takes over what was heard while nobody searched, so it goes on from there.
+    pub fn hear(&mut self, home: &std::path::Path) { if !self.due.is_empty() { return; } if let Some((v, at)) = crate::ear::noted(home, self.letter, self.journal, self.at) { self.due.extend(v); self.at = at; } }
     /// Whether what happened since can still be learned.
     pub fn follows(&self) -> bool { self.journal != 0 && top_of(self.letter).ok().as_ref().and_then(journal).is_some_and(|j| j.UsnJournalID == self.journal && self.at >= j.FirstUsn && self.at <= j.NextUsn) }
     // ---- kept on the drive ----
@@ -224,13 +226,13 @@ pub fn follow(l: &RwLock<Names>) -> Option<bool> {
 fn number(h: &Handle) -> u64 { unsafe { let mut i: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed(); if GetFileInformationByHandle(h.get(), &mut i) == 0 { 0 } else { (i.nFileIndexHigh as u64) << 32 | i.nFileIndexLow as u64 } } }
 /// Folders whose contents people rarely look for.
 fn still(n: &[u8], top: bool) -> bool { let is = |s: &str| n.eq_ignore_ascii_case(s.as_bytes()); if top && ["Windows", "Program Files", "Program Files (x86)", "ProgramData", "Windows.old", "$WinREAgent", "Recovery"].iter().any(|s| is(s)) { return true; } n.first() == Some(&b'.') || ["AppData", "node_modules", "__pycache__", "target"].iter().any(|s| is(s)) }
-const MAGIC: &[u8] = b"Kaido names 1\n\0\0";
+pub(crate) const MAGIC: &[u8] = b"Kaido names 1\n\0\0";
 pub fn file(home: &std::path::Path, c: char) -> PathBuf { home.join("Names").join(format!("{c}.names")) }
-fn raw<T: Copy>(v: &[T]) -> &[u8] { unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) } }
-fn back<T: Copy + Default>(b: &[u8]) -> Vec<T> { let n = b.len() / size_of::<T>(); let mut v = vec![T::default(); n]; unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), v.as_mut_ptr() as *mut u8, n * size_of::<T>()); } v }
+pub(crate) fn raw<T: Copy>(v: &[T]) -> &[u8] { unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) } }
+pub(crate) fn back<T: Copy + Default>(b: &[u8]) -> Vec<T> { let n = b.len() / size_of::<T>(); let mut v = vec![T::default(); n]; unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), v.as_mut_ptr() as *mut u8, n * size_of::<T>()); } v }
 /// Tells a damaged file. Not a lock against anybody.
-struct Sum(u64);
-impl Sum { fn new() -> Sum { Sum(0x9e37_79b9_7f4a_7c15) } fn add(&mut self, b: &[u8]) { let mut s = self.0 ^ b.len() as u64; let (w, r) = b.as_chunks::<8>(); for x in w { s = (s ^ u64::from_le_bytes(*x)).wrapping_mul(0x9fb2_1c65_1e98_df25).rotate_left(29); } for x in r { s = (s ^ *x as u64).wrapping_mul(0x9fb2_1c65_1e98_df25).rotate_left(29); } self.0 = s; } }
+pub(crate) struct Sum(pub u64);
+impl Sum { pub fn new() -> Sum { Sum(0x9e37_79b9_7f4a_7c15) } pub fn add(&mut self, b: &[u8]) { let mut s = self.0 ^ b.len() as u64; let (w, r) = b.as_chunks::<8>(); for x in w { s = (s ^ u64::from_le_bytes(*x)).wrapping_mul(0x9fb2_1c65_1e98_df25).rotate_left(29); } for x in r { s = (s ^ *x as u64).wrapping_mul(0x9fb2_1c65_1e98_df25).rotate_left(29); } self.0 = s; } }
 
 // ---- finding ----
 

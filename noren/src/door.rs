@@ -51,7 +51,7 @@ pub fn watch(menu: Option<u32>, quiet: bool) { unsafe {
     let Some(mut m) = (match menu { Some(i) => open(i), None => start(&args) }) else { return };
     loop {
         match WaitForSingleObject(m.h, 2000) {
-            WAIT_TIMEOUT => { if !answers(&m) && !answers(&m) { TerminateProcess(m.h, 9); WaitForSingleObject(m.h, 3000); } }
+            WAIT_TIMEOUT => { crate::bar::rescue(); if !answers(&m) && !answers(&m) { TerminateProcess(m.h, 9); WaitForSingleObject(m.h, 3000); } }
             WAIT_OBJECT_0 => {
                 let mut c = 1; GetExitCodeProcess(m.h, &mut c); if c == 0 { return; }
                 if failed() { give_up(); return; }

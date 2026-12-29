@@ -20,7 +20,7 @@ pub const CLICK: u32 = WM_APP + 5; pub const SIDE: u32 = WM_APP + 6;
 pub const SWITCH: u32 = WM_APP + 7;
 /// Menu to doorman: other colours, by the number of the theme. The sign takes them on at once.
 pub const WEAR: u32 = WM_APP + 10;
-const FOUND: u32 = WM_APP + 8; /** Spare to keeper: a click on this taskbar's button. */ const CLICKED: u32 = WM_APP + 9; const SOON: usize = 1; const NOW_AND_THEN: usize = 2; const HURRY: u32 = WM_APP + 12; const CALM: u32 = WM_APP + 13;
+const FOUND: u32 = WM_APP + 8; /** Spare to keeper: a click on this taskbar's button. */ const CLICKED: u32 = WM_APP + 9; const SOON: usize = 1; const NOW_AND_THEN: usize = 2; const HURRY: u32 = WM_APP + 12; const CALM: u32 = WM_APP + 13; /** Bar to keeper. */ const BACK: u32 = WM_APP + 14;
 pub fn keeper_class() -> String { crate::class().replacen("Noren-", "NorenKeeper-", 1) }
 fn cover_class() -> String { crate::class().replacen("Noren-", "NorenButton-", 1) }
 fn spare_keeper_class() -> String { crate::class().replacen("Noren-", "NorenSpareKeeper-", 1) }
@@ -35,7 +35,7 @@ unsafe impl Send for Spot {}
 impl PartialEq for Spot { fn eq(&self, o: &Spot) -> bool { (self.bar, self.x, self.y, self.w, self.h, self.mid) == (o.bar, o.x, o.y, o.w, o.h, o.mid) } }
 static SPOTS: Mutex<Vec<Spot>> = Mutex::new(vec![]);
 /// Every taskbar there is: the main one first, then those of the other screens.
-fn bars() -> Vec<HWND> { let mut v = vec![]; for c in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] { let c = wide(c); let mut h = null_mut(); while v.len() < 16 { h = unsafe { FindWindowExW(null_mut(), h, c.as_ptr(), null()) }; if h.is_null() { break; } v.push(h); } } v }
+fn bars() -> Vec<HWND> { let mut v = vec![]; for c in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] { let c = wide(c); let mut h = null_mut(); while v.len() < 16 { h = unsafe { FindWindowExW(null_mut(), h, c.as_ptr(), null()) }; if h.is_null() { break; } if !crate::signs::ours(h) { v.push(h); } } } v }
 /// A taskbar whose button isn't at its beginning has its icons in the middle.
 pub fn in_the_middle(x: i32, scale: f32) -> bool { x as f32 > 60.0 * scale }
 /// Whatever Explorer answers: only something that can be a Start button of this taskbar.
@@ -83,9 +83,9 @@ fn look(rx: mpsc::Receiver<()>, keeper: isize) { unsafe {
 // ---- the windows. Never waits for Explorer. ----
 
 struct Cover { h: HWND, /** The taskbar it belongs to, if it is a spare. */ of: HWND, at: Option<Spot>, seen: bool, lit: bool, down: bool, /** It waited under a film. */ under: bool, /** A spare that lies under ours shows nothing. */ blank: bool, drawn: (i32, i32, bool, bool, bool, u16, i32) }
-struct Keeper { me: HWND, spare: bool, on: bool, covers: Vec<Cover>, ticks: u32, hurry: u32, /** What the menu was told, and which one. */ side: (Option<bool>, isize), ask: Option<mpsc::Sender<()>>, /** The window in front, the listener for its program, and whether that window fills a screen. */ front: (isize, u32, isize, bool) }
+struct Keeper { me: HWND, spare: bool, on: bool, covers: Vec<Cover>, ticks: u32, hurry: u32, /** What the menu was told, and which one. */ side: (Option<bool>, isize), ask: Option<mpsc::Sender<()>>, /** The window in front, the listener for its program, and whether that window fills a screen. */ front: (isize, u32, isize, bool), /** Our own taskbar stands there and Windows' own is hidden: then there is nothing to cover, and nobody is asked anything. */ rest: bool }
 /// Switched off, it asks Explorer nothing at all.
-impl Keeper { fn ask(&self) { if let (true, Some(a)) = (self.on, &self.ask) { let _ = a.send(()); } } }
+impl Keeper { fn ask(&self) { if let (true, Some(a)) = (self.on && !self.rest, &self.ask) { let _ = a.send(()); } } }
 thread_local! { static K: std::cell::RefCell<Option<Keeper>> = const { std::cell::RefCell::new(None) }; }
 fn with<T>(f: impl FnOnce(&mut Keeper) -> T) -> Option<T> { K.with(|k| k.try_borrow_mut().ok().and_then(|mut k| k.as_mut().map(f))) }
 fn window(class: &str) -> HWND { unsafe { FindWindowW(wide(class).as_ptr(), null()) } }
@@ -99,24 +99,31 @@ fn hold(spare: bool) { unsafe {
     // Not a window only for messages: those aren't told when Explorer has started anew.
     let k = CreateWindowExW(WS_EX_TOOLWINDOW, wide(&mine).as_ptr(), null(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), me, null()); if k.is_null() { return; }
     let ask = (!spare).then(|| { let (tx, rx) = mpsc::channel(); let i = k as isize; std::thread::spawn(move || look(rx, i)); tx });
-    let set = std::fs::read_to_string(home().join("set.txt")).unwrap_or_default(); let on = wanted(&set); theme::wear(theme::named(set.lines().find_map(|l| l.strip_prefix("colours=")).unwrap_or_default())); K.with(|x| *x.borrow_mut() = Some(Keeper { me: k, spare, on, covers: vec![], ticks: 0, hurry: 0, side: (None, 0), ask, front: (0, 0, 0, false) }));
+    let set = std::fs::read_to_string(home().join("set.txt")).unwrap_or_default(); let on = wanted(&set); theme::wear(theme::named(set.lines().find_map(|l| l.strip_prefix("colours=")).unwrap_or_default())); K.with(|x| *x.borrow_mut() = Some(Keeper { me: k, spare, on, covers: vec![], ticks: 0, hurry: 0, side: (None, 0), ask, front: (0, 0, 0, false), rest: false }));
     // Another program came to the front: icons may have moved, the taskbar may lie on top of us, or a film fills the screen.
     SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, null_mut(), Some(event), 0, 0, WINEVENT_OUTOFCONTEXT);
     SetTimer(k, NOW_AND_THEN, 1000, None); heed(GetForegroundWindow()); stir(); let mut g = std::mem::zeroed(); while GetMessageW(&mut g, null_mut(), 0, 0) > 0 { DispatchMessageW(&g); }
 } }
+/// Our own taskbar goes: Windows' own is there again in a moment.
+pub fn back() { for c in [keeper_class(), spare_keeper_class()] { let h = window(&c); if !h.is_null() { unsafe { PostMessageW(h, BACK, 0, 0); } } } }
+/// Whether there is nothing to do: every taskbar of Windows' own is hidden, and its button was found once, so that the menu knows its side.
+fn rests() -> bool {
+    let known = !SPOTS.lock().unwrap_or_else(|e| e.into_inner()).is_empty(); let new = known && { let b = bars(); !b.is_empty() && b.iter().all(|b| unsafe { IsWindowVisible(*b) == 0 }) };
+    with(|k| { if new && k.front.2 != 0 { unsafe { UnhookWinEvent(k.front.2 as _); } k.front = (0, 0, 0, false); } if new != k.rest { log("rests", &[new as i64]); } k.rest = new; new }).unwrap_or(false)
+}
 /// Something happened: right now, and a few times more in the next second, because taskbars move with movement.
-fn stir() { with(|k| { k.ticks = 12; k.ask(); unsafe { SetTimer(k.me, SOON, 60, None); } }); place(); }
+fn stir() { if rests() { place(); return; } with(|k| { k.ticks = 12; k.ask(); unsafe { SetTimer(k.me, SOON, 60, None); } }); place(); }
 /// A film fills the screen, or doesn't any more: Explorer moves its taskbar down or up a moment later. Looked at with every picture for a third of a second.
 fn hurry() { let go = with(|k| { let new = k.hurry == 0; k.hurry = 40; new.then_some(k.me as isize) }).flatten(); stir();
     // One step for each picture of the screen, and it ends by itself.
     if let Some(h) = go { std::thread::spawn(move || for _ in 0..400 { let t = std::time::Instant::now(); unsafe { if DwmFlush() < 0 || t.elapsed().as_millis() < 1 { Sleep(8); } let mut r = 0; if SendMessageTimeoutW(h as HWND, HURRY, 0, 0, SMTO_ABORTIFHUNG, 500, &mut r) == 0 || r == 0 { PostMessageW(h as HWND, CALM, 0, 0); return; } } }); } }
 /// The program in front tells when its windows change their place. That is how one learns at once that a film fills the screen: nothing comes to the front for it.
-fn heed(h: HWND) { unsafe {
+fn heed(h: HWND) { unsafe { if with(|k| k.rest).unwrap_or(false) { return; }
     let mut p = 0; GetWindowThreadProcessId(h, &mut p); let full = fills(h); let turned = with(|k| { let mut f = k.front; if p != f.1 { if f.2 != 0 { UnhookWinEvent(f.2 as _); } f.2 = 0; if p != 0 && p != GetCurrentProcessId() { f.2 = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, null_mut(), Some(event), p, 0, WINEVENT_OUTOFCONTEXT) as isize; } } let turned = f.3 != full; k.front = (h as isize, p, f.2, full); turned }).unwrap_or(false); if turned { hurry(); }
 } }
 /// Whether it is as large as its screen.
 unsafe fn fills(h: HWND) -> bool { unsafe { let mut r: RECT = std::mem::zeroed(); let mut m: MONITORINFO = std::mem::zeroed(); m.cbSize = size_of::<MONITORINFO>() as u32; GetWindowRect(h, &mut r) != 0 && GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut m) != 0 && { let s = m.rcMonitor; r.left <= s.left && r.top <= s.top && r.right >= s.right && r.bottom >= s.bottom } } }
-unsafe extern "system" fn event(_: HWINEVENTHOOK, what: u32, h: HWND, object: i32, _: i32, _: u32, _: u32) { if what == EVENT_SYSTEM_FOREGROUND { heed(h); stir(); } else if object == 0 && with(|k| k.front.0 == h as isize).unwrap_or(false) { heed(h); } else if object == 0 && SPOTS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|s| s.bar == h) { place(); } }
+unsafe extern "system" fn event(_: HWINEVENTHOOK, what: u32, h: HWND, object: i32, _: i32, _: u32, _: u32) { if what == EVENT_SYSTEM_FOREGROUND { if with(|k| k.rest).unwrap_or(false) { return; } heed(h); stir(); } else if object == 0 && with(|k| k.front.0 == h as isize).unwrap_or(false) { heed(h); } else if object == 0 && SPOTS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|s| s.bar == h) { place(); } }
 unsafe extern "system" fn keeper(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT { unsafe {
     match m {
         FOUND | SWITCH | WEAR if with(|k| !k.spare).unwrap_or(false) => { PostMessageW(window(&spare_keeper_class()), m, w, l); }
@@ -130,7 +137,8 @@ unsafe extern "system" fn keeper(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
         WM_TIMER if w == SOON => { let end = with(|k| { k.ticks = k.ticks.saturating_sub(1); if k.ticks % 3 == 0 { k.ask(); } k.ticks == 0 }).unwrap_or(true); if end { KillTimer(h, SOON); } place(); return 0; }
         HURRY => { let more = with(|k| { k.hurry = k.hurry.saturating_sub(1); k.hurry > 0 }).unwrap_or(false); place(); return more as LRESULT; }
         CALM => { with(|k| k.hurry = 0); return 0; }
-        WM_TIMER => { with(|k| k.ask()); heed(GetForegroundWindow()); follow(); place(); return 0; }
+        BACK => { stir(); SetTimer(h, SOON, 60, None); with(|k| k.ticks = 20); return 0; }
+        WM_TIMER => { if rests() { follow(); place(); return 0; } with(|k| k.ask()); heed(GetForegroundWindow()); follow(); place(); return 0; }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => { stir(); return 0; }
         _ => { if m == again() { stir(); return 0; } }
     }
@@ -139,7 +147,7 @@ unsafe extern "system" fn keeper(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
 /// What Explorer calls out once it has a new taskbar.
 fn again() -> u32 { static M: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); *M.get_or_init(|| unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) }) }
 /// Hears when a taskbar moves, to go with it at once: one listener for each program that has one, and that is Explorer.
-fn follow() { thread_local! { static OF: std::cell::Cell<(u32, isize)> = const { std::cell::Cell::new((0, 0)) }; }
+fn follow() { thread_local! { static OF: std::cell::Cell<(u32, isize)> = const { std::cell::Cell::new((0, 0)) }; } if with(|k| k.rest).unwrap_or(false) { if OF.get().1 != 0 { unsafe { UnhookWinEvent(OF.get().1 as _); } OF.set((0, 0)); } return; }
     let Some(bar) = SPOTS.lock().unwrap_or_else(|e| e.into_inner()).first().map(|s| s.bar) else { return }; let mut p = 0; unsafe { GetWindowThreadProcessId(bar, &mut p); if p == 0 || OF.get().0 == p { return; } if OF.get().1 != 0 { UnhookWinEvent(OF.get().1 as _); } OF.set((p, SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, null_mut(), Some(event), p, 0, WINEVENT_OUTOFCONTEXT) as isize)); } }
 
 /// What of somebody else's lies over this place of the taskbar: a film or a game that fills this screen, whoever is in front. With two screens one uses

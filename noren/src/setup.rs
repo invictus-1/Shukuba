@@ -119,7 +119,7 @@ pub fn remove(p: &Place, everything: bool) -> Result<(), Stop> {
     // Kaidō's lists stay. Only a file of ours that was half written goes from there.
     if let Ok(v) = fs::read_dir(p.other.join("Names")) { for f in v.flatten() { if f.path().extension().is_some_and(|e| e == "noren") && f.file_type().is_ok_and(|t| t.is_file()) { let _ = gone(&f.path()); } } }
     for d in ["Names"].iter().chain(everything.then_some(&"Problems")) { clear(&p.home.join(d)); } for f in ["apps.bin", "apps.new", "ended.txt", "gave up.txt", "speed.txt"] { let _ = gone(&p.home.join(f)); }
-    if everything { for f in ["set.txt", "set.new", "pins.txt", "pins.new", "behind.bin", "behind.new"] { let _ = gone(&p.home.join(f)); } } let _ = fs::remove_dir(&p.home); Ok(())
+    if everything { for f in ["set.txt", "set.new", "asked.txt", "asked.new", "pins.txt", "pins.new", "behind.bin", "behind.new", "bar on.txt", "bar pinned.txt", "bar pinned.new", "bar pins.txt", "bar signs.txt", "bar signs.new", "bar trouble.txt"] { let _ = gone(&p.home.join(f)); } } let _ = fs::remove_dir(&p.home); Ok(())
 }
 /// One of our own folders with only files in it. Never through a link.
 fn clear(d: &Path) { if fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()) { if let Ok(v) = fs::read_dir(d) { for f in v.flatten() { if f.file_type().is_ok_and(|t| t.is_file()) { let _ = gone(&f.path()); } } } let _ = fs::remove_dir(d); } }
@@ -130,7 +130,7 @@ fn aside(p: &Place) -> io::Result<()> { let exe = p.exe(); if fs::remove_file(&e
 fn raised() -> bool { unsafe { let mut t = null_mut(); if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t) == 0 { return false; } let (mut k, mut n) = (0i32, 0); let ok = GetTokenInformation(t, TokenElevationType, &mut k as *mut _ as _, 4, &mut n) != 0; CloseHandle(t); ok && k == TokenElevationTypeFull } }
 fn tell(s: &str) { unsafe { MessageBoxW(null_mut(), wide(s).as_ptr(), wide("Noren").as_ptr(), MB_OK | MB_ICONWARNING); } }
 /// The colours as they are kept, and the language.
-fn kept() { let s = fs::read_to_string(crate::home().join("set.txt")).unwrap_or_default(); crate::words::load(&s); crate::theme::wear(crate::theme::named(s.lines().find_map(|l| l.strip_prefix("colours=")).unwrap_or_default())); }
+fn kept() { let s = fs::read_to_string(crate::home().join("set.txt")).unwrap_or_default(); crate::words::load(&s); crate::theme::load(&s); crate::theme::wear(crate::theme::named(s.lines().find_map(|l| l.strip_prefix("colours=")).unwrap_or_default())); }
 /// Writes down the chosen colours and leaves everything else in that file as it is.
 pub fn colours(home: &Path) { let f = home.join("set.txt"); let s = fs::read_to_string(&f).unwrap_or_default(); let mut v: Vec<&str> = s.lines().filter(|l| !l.starts_with("colours=")).collect(); let c = format!("colours={}", crate::theme::now().name); v.push(&c); let _ = fs::create_dir_all(home); crate::apps::write(&f, (v.join("\n") + "\n").as_bytes()); }
 
@@ -158,7 +158,7 @@ mod tests {
         fs::write(&me, b"made up, two").unwrap(); install(&p, &me, None).unwrap(); assert_eq!(fs::read(p.exe()).unwrap(), b"made up, two");
         // What isn't ours stays: a file somebody put there, a shortcut to something else, Kaidō's lists.
         fs::write(p.program.join("mine.txt"), "x").unwrap(); for (h, d, f) in [(&p.home, "Names", "C.names"), (&p.home, "Names", "C.noren"), (&p.home, "Problems", "a"), (&p.other, "Names", "C.names"), (&p.other, "Names", "D.noren")] { fs::create_dir_all(h.join(d)).unwrap(); fs::write(h.join(d).join(f), "x").unwrap(); }
-        fs::write(p.home.join("set.txt"), "key=0\ncolours=Pine\nlanguage=de\n").unwrap(); crate::theme::wear(crate::theme::named("Umi")); colours(&p.home); assert_eq!(fs::read_to_string(p.home.join("set.txt")).unwrap(), "key=0\nlanguage=de\ncolours=Umi\n"); for f in ["pins.txt", "behind.bin", "apps.bin", "speed.txt"] { fs::write(p.home.join(f), "x").unwrap(); }
+        for f in ["bar pinned.txt", "bar signs.txt", "bar on.txt"] { fs::write(p.home.join(f), "1").unwrap(); } fs::write(p.home.join("set.txt"), "key=0\ncolours=Pine\nlanguage=de\n").unwrap(); crate::theme::wear(crate::theme::named("Umi")); colours(&p.home); assert_eq!(fs::read_to_string(p.home.join("set.txt")).unwrap(), "key=0\nlanguage=de\ncolours=Umi\n"); for f in ["pins.txt", "behind.bin", "apps.bin", "speed.txt"] { fs::write(p.home.join(f), "x").unwrap(); }
         remove(&p, false).unwrap(); let is = |s: &str| p.home.join(s).exists(); assert!(!p.exe().exists() && !p.menu.exists() && p.program.join("mine.txt").exists() && !p.program.join(BACK).exists()); assert!(!is("Names") && !is("apps.bin") && !is("speed.txt") && is("Problems") && is("set.txt") && is("pins.txt") && is("behind.bin")); assert!(p.other.join(r"Names\C.names").exists() && !p.other.join(r"Names\D.noren").exists());
         let other = b.join("elsewhere.exe"); fs::write(&other, "x").unwrap(); let (t, a) = (wide(&other.to_string_lossy()), wide(&p.menu.to_string_lossy())); com(move || unsafe { let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?; l.SetPath(PCWSTR(t.as_ptr()))?; l.cast::<IPersistFile>()?.Save(PCWSTR(a.as_ptr()), true) }).unwrap();
         install(&p, &me, None).unwrap(); assert_eq!(leads(&p.menu), Some(other.to_string_lossy().to_lowercase())); remove(&p, true).unwrap(); assert!(p.menu.exists() && !p.home.exists());

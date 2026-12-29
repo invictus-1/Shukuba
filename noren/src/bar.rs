@@ -348,10 +348,15 @@ fn near(s: isize) -> bool { let r = area(s); let mut p = POINT { x: 0, y: 0 }; u
 fn at_edge(p: (i32, i32), r: (i32, i32, i32, i32), high: i32) -> bool { p.0 >= r.0 && p.0 < r.2 && p.1 >= r.3 - high && p.1 < r.3 }
 fn area(s: isize) -> RECT { unsafe { let mut m: MONITORINFO = std::mem::zeroed(); m.cbSize = size_of::<MONITORINFO>() as u32; GetMonitorInfoW(s as HMONITOR, &mut m); m.rcMonitor } }
 fn show() { with(|a| for w in &mut a.wins { unsafe { let d = GetDC(w.h); let r = w.cv.full(); w.cv.onto(d, r); ReleaseDC(w.h, d); } }); }
+/// Overlays of graphics drivers, wallpapers and the like lay a window as large as the screen over or under everything, and nobody sees it. On an empty desktop it is the uppermost one, and would pass for a film.
+/// A film or a game belongs on a taskbar, or somebody is using it just now.
+unsafe fn unseen(h: HWND) -> bool { unsafe { let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32; let mut a = 255u8; let mut how = 0u32; let drawn = ex & WS_EX_LAYERED == 0 || GetLayeredWindowAttributes(h, null_mut(), &mut a, &mut how) != 0; helper(ex, !GetWindow(h, GW_OWNER).is_null(), drawn, how & LWA_ALPHA != 0 && a == 0, GetForegroundWindow() == h) } }
+/// `ex`: its kind. `drawn`: not a see-through picture of its own. `clear`: made invisible as a whole.
+fn helper(ex: u32, owned: bool, drawn: bool, clear: bool, front: bool) -> bool { clear || !front && (!drawn || ex & WS_EX_APPWINDOW == 0 && (owned || ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0)) }
 /// A film or a game fills the first screen: then nothing of ours is there. The uppermost window of any size counts, whoever is in front.
 unsafe extern "system" fn film_(h: HWND, l: LPARAM) -> i32 { unsafe {
     let f = &mut *(l as *mut (RECT, u32, u8)); let mut r: RECT = std::mem::zeroed(); if IsWindowVisible(h) == 0 || IsIconic(h) != 0 || GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT != 0 || GetWindowRect(h, &mut r) == 0 { return 1; } let s = f.0;
-    let (w, hh) = (r.right.min(s.right) - r.left.max(s.left), r.bottom.min(s.bottom) - r.top.max(s.top)); if w < 300 || hh < 300 { return 1; } let mut c = 0u32; DwmGetWindowAttribute(h, DWMWA_CLOAKED as u32, &mut c as *mut _ as _, 4); let p = owner(h); if c != 0 || p == std::process::id() { return 1; }
+    let (w, hh) = (r.right.min(s.right) - r.left.max(s.left), r.bottom.min(s.bottom) - r.top.max(s.top)); if w < 300 || hh < 300 { return 1; } let mut c = 0u32; DwmGetWindowAttribute(h, DWMWA_CLOAKED as u32, &mut c as *mut _ as _, 4); let p = owner(h); if c != 0 || p == std::process::id() || unseen(h) { return 1; }
     let mut b = [0u16; 32]; let n = GetClassNameW(h, b.as_mut_ptr(), 32).max(0) as usize; let n = String::from_utf16_lossy(&b[..n]); if n.starts_with("Noren-") || p == f.1 && n != "CabinetWClass" { return 1; }
     // A maximised window with its title fills the screen too if Windows' taskbar hides by itself. That is no film.
     if r.left <= s.left && r.top <= s.top && r.right >= s.right && r.bottom >= s.bottom { f.2 = if IsZoomed(h) != 0 && GetWindowLongW(h, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION { 2 } else { 1 }; } 0
@@ -596,6 +601,10 @@ mod tests {
         let two = arrange(&one, &pins, &[(3, "x".into(), app("x")), (1, "x".into(), app("x")), (9, "c".into(), app("c")), (2, "b".into(), app("b"))]); assert_eq!(say(&two), "a*[] b*[2] x[1, 3] c[9]"); let three = arrange(&two, &pins, &[(9, "c".into(), app("c"))]); assert_eq!(say(&three), "a*[] b*[] c[9]");
         // Unpinned while open it stays, otherwise it goes.
         assert_eq!(say(&arrange(&two, &pins[..1], &[(2, "b".into(), app("b"))])), "a*[] b[2]"); assert_eq!(say(&arrange(&three, &pins[..1], &[])), "a*[]");
+    }
+    #[test]
+    fn a_helper_is_no_film() {
+        let (t, n, a) = (WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE, WS_EX_APPWINDOW); for (ex, owned, drawn, clear, front, is) in [(0, false, true, false, false, false), (0, false, true, false, true, false), (t, false, true, false, false, true), (n | WS_EX_TOPMOST, false, true, false, false, true), (t, false, true, false, true, false), (t | a, false, true, false, false, false), (0, true, true, false, false, true), /* NVIDIA's overlay, as found on a real PC. */ (0x0808_0080, false, true, false, false, true), (0x0808_0080, false, false, false, false, true), (WS_EX_LAYERED, false, false, false, false, true), (WS_EX_LAYERED, false, true, true, true, true), (WS_EX_LAYERED, false, true, false, false, false)] { assert_eq!(helper(ex, owned, drawn, clear, front), is, "{ex:x} {owned} {drawn} {clear} {front}"); }
     }
     #[test]
     fn as_high_as_windows_leaves_room() { for (free, want) in [(48.0, 48.0), (40.0, 40.0), (30.0, 30.0), (0.0, 48.0), (2.0, 48.0), (90.0, 48.0)] { assert_eq!(high(free), want); } }

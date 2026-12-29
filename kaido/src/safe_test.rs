@@ -153,7 +153,8 @@ fn large_ones_first() {
 #[ignore]
 fn from_a_cloud() {
     let d = PathBuf::from(std::env::var("KAIDO_CLOUD").unwrap()); let _g = ground("Cloud"); use std::os::windows::fs::MetadataExt; let look = |p: &Path| fs::symlink_metadata(p).map_or_else(|e| format!("{e}"), |m| format!("{} bytes, attributes {:x}", m.len(), m.file_attributes()));
-    for (n, dir) in [("near.txt", false), ("folder", true)] {
+    assert!(crate::safe::cloud(s(&d)).is_some() && crate::safe::cloud("C:\\Windows").is_none()); let out = d.parent().unwrap().join("outside"); fs::create_dir_all(&out).unwrap(); let r = crate::shift::shift(s(&d), s(&out), &[(item("folder", true), "folder".into())]); assert!(r.failed.len() == 1 && r.failed[0].1 == Why::Cloud && d.join("folder").exists(), "{r:?}"); let r = crate::shift::shift(s(&d), s(&d), &[(item("folder", true), "called anew".into())]); assert!(r.failed.is_empty(), "{r:?}"); fs::rename(d.join("called anew"), d.join("folder")).unwrap(); let r = away(s(&d), &[item("folder", true)], &Tally::default()); assert!(r.moved == 0 && r.failed[0].1 == Why::Cloud);
+    for (n, dir) in [("near.txt", false), ("folder", true)] { if dir { let _ = fs::read_to_string(d.join(n).join("inside.txt")); }
         let inner = |p: PathBuf| if dir { p.join("inside.txt") } else { p }; let there = inner(d.join(n)); println!("{n}: {}", look(&there)); let t = std::time::Instant::now(); let r = away(s(&d), &[item(n, dir)], &Tally::default()); println!("  away: {} moved, {:?}, {:?}; still there: {}", r.moved, r.failed, t.elapsed(), there.exists()); if r.moved == 0 { continue; }
         let b = find(&r.id); let kept = inner(PathBuf::from(&b.bin).join(&b.id).join("0")); println!("  in the bin: {}", look(&kept)); println!("  read there: {:?}", fs::read_to_string(&kept).map(|s| s.len())); let q = back(&b); println!("  back: {} moved, {:?}; {}; read: {:?}", q.moved, q.failed, look(&there), fs::read_to_string(&there).map(|s| s.len()));
     }

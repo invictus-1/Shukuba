@@ -25,7 +25,7 @@ public static class Cloud {
  public static string Put(string dir, string name) { IntPtr id = Marshal.StringToHGlobalUni(name); long now = DateTime.UtcNow.ToFileTimeUtc(); var v = new[] { new Info { name = name, c = now, a = now, w = now, ch = now, attr = 0x80, len = body.Length, id = id, idLen = (uint)name.Length * 2, flags = 2 } }; uint n; int hr = CfCreatePlaceholders(dir, v, 1, 0, out n); return "put " + name + " " + hr.ToString("x") + " " + v[0].hr.ToString("x"); }
 }
 "@
-$bad = 0; $env:KAIDO_CLOUD = 'C:\t\Harbour cloud'; $d = $env:KAIDO_CLOUD
+md C:\khome -Force | Out-Null; $env:KAIDO_HOME = 'C:\khome'; $bad = 0; $env:KAIDO_CLOUD = 'C:\t\Harbour cloud'; $d = $env:KAIDO_CLOUD
 foreach ($way in 'with the cloud there', 'without the cloud') { "--- $way"; md "$d\folder" -Force | Out-Null; [Cloud]::Begin($d); [Cloud]::Connect($d); [Cloud]::Put($d, 'near.txt'); [Cloud]::Put("$d\folder", 'inside.txt'); if ($way -like 'without*') { [Cloud]::Leave() }
     [Cloud]::Log.Clear(); $j = Start-Process C:\mine\tests.exe '--ignored --exact safe_test::from_a_cloud --nocapture' -PassThru -WindowStyle Hidden -RedirectStandardOutput C:\out.txt -RedirectStandardError C:\err.txt; if (-not $j.WaitForExit(50000)) { $j.Kill(); 'BAD  it hung'; $bad++ }
     Get-Content C:\out.txt, C:\err.txt | ? { $_ -and $_ -notmatch '^running|^test result' } | % { "     $_" }; [Cloud]::Log | % { "     $_" }

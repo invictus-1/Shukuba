@@ -30,6 +30,7 @@ Journal; if ($first) { fsutil usn createjournal m=1048576 a=262144 V: | Out-Null
 function New-List($w) { $r = $false; for ($i = 0; -not $r -and $i -lt 12; $i++) { $r = Wait-For 'x' { (Test-Path $n) -and (Get-Item $n).LastWriteTime -gt $w } }; $r }
 function First-Usn { [int64]((fsutil usn queryjournal V: | Select-String 'First Usn') -replace '.*:\s*(0x[0-9a-f]+).*', '$1') }
 function Churn { $d = "$g\churn"; md $d -Force | Out-Null; foreach ($i in 1..1100) { $f = "$d\wave $i.txt"; [IO.File]::WriteAllText($f, 'x'); [IO.File]::Delete($f) } }
+1..40 | % { [IO.File]::WriteAllText("$g\a\some $_.txt", 'x') }
 Start-It $g; Key 0x46 -ctrl -shift; $r = $false; for ($i = 0; -not $r -and $i -lt 4; $i++) { $r = Wait-For 'x' { Test-Path $n } }; Say $r 'the first list is there'; Start-Sleep 2; $p.CloseMainWindow() | Out-Null; $p.WaitForExit(6000) | Out-Null
 $was = (Get-Item $n).LastWriteTime; $end = [BitConverter]::ToInt64([IO.File]::ReadAllBytes($n), 32); $heard = [IO.Path]::ChangeExtension($n, 'heard')
 Start-It 'C:\t'; Start-Sleep 1; [IO.File]::WriteAllText("$g\many\m 7\platypus.txt", 'x'); foreach ($k in 1..4) { Churn; Start-Sleep 21 }; $f = First-Usn; Say ($f -gt $end) "Windows has forgotten what came right after the list (it ends at $end, Windows knows it from $f)"

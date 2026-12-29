@@ -151,11 +151,14 @@ fn new_id() -> String { static N: AtomicUsize = AtomicUsize::new(0); let d = Sys
 // ---- into the bin, and back ----
 
 /// Puts things from one folder into the bin. Everything that didn't work stays where it was.
-pub fn away(from: &str, items: &[Item], stop: &Tally) -> Report {
+pub fn away(from: &str, items: &[Item], stop: &Tally) -> Report { away_as(from, items, stop, false) }
+/// `good`: it is to go for good, so nothing has to be kept for coming back.
+pub fn away_as(from: &str, items: &[Item], stop: &Tally, good: bool) -> Report {
     let mut rep = Report::default();
     let all = |w: Why| Report { failed: items.iter().map(|i| (i.name.clone(), w)).collect(), ..Default::default() };
     let mut ok = vec![];
-    for i in items { let bad = i.name.is_empty() || i.name.chars().any(|c| (c as u32) < 32 || c == '\\' || c == '/'); match if bad { Err(Why::Other(123)) } else { may(&format!(r"{}\{}", from.trim_end_matches('\\'), i.name)) } { Ok(()) => ok.push(i.clone()), Err(w) => rep.failed.push((i.name.clone(), w)) } }
+    for i in items { let bad = i.name.is_empty() || i.name.chars().any(|c| (c as u32) < 32 || c == '\\' || c == '/'); let p = format!(r"{}\{}", from.trim_end_matches('\\'), i.name); match if bad { Err(Why::Other(123)) } else { may(&p) } { Ok(()) => ok.push(i.clone()), Err(w) => rep.failed.push((i.name.clone(), w)) } }
+    if !good { let dirs: Vec<&str> = ok.iter().filter(|i| i.dir).map(|i| i.name.as_str()).collect(); let mut torn = safe::torn(from, &dirs, None).into_iter(); ok.retain(|i| { let t = i.dir && torn.next() == Some(true); if t { rep.failed.push((i.name.clone(), Why::Cloud)); } !t }); }
     if ok.is_empty() { return rep; }
     let Some(d) = drive_of(from) else { return all(Why::Lock(key("it is not on a drive of this PC"))) };
     let src = match exactly(from) { Ok(h) => h, Err(w) => return all(w) };

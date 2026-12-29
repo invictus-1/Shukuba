@@ -46,9 +46,9 @@ impl Work {
                     let done = match job {
                         Do::Away { from, items, good, wait } => {
                             if let Some(w) = wait { let _ = w.join(); }
-                            let quiet = crate::pics::hold(); let mut r = bin::away(&from, &items, &moving); drop(quiet);
+                            let quiet = crate::pics::hold(); let mut r = bin::away_as(&from, &items, &moving, good); drop(quiet);
                             let d = t.elapsed();
-                            for (_, w) in r.failed.iter().filter(|f| !matches!(f.1, Why::Lock(_) | Why::NotThere | Why::Stopped)).take(3) { wrong(Problem::Away, *w); }
+                            for (_, w) in r.failed.iter().filter(|f| !matches!(f.1, Why::Lock(_) | Why::Cloud | Why::NotThere | Why::Stopped)).take(3) { wrong(Problem::Away, *w); }
                             if good && r.moved > 0 { if let Some(b) = bin::all().into_iter().find(|b| b.id == r.id) { match bin::give_up(&b) { Ok(()) => { let _ = sweep.send(()); } Err(w) => { wrong(Problem::Free, w); r.failed.push((String::new(), w)); } } } else { r.failed.push((String::new(), Why::Changed)); } }
                             Some(News::Did(if good { Did::Good } else { Did::Away }, r, d))
                         }

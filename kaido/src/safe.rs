@@ -8,7 +8,7 @@ use windows_sys::{
 
 /// Why something was left alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Why { NotThere, /** Its drive was pulled out. */ NoDrive, Taken, InUse, Denied, OtherDrive, /** Not what it was when it was listed. */ Changed, /** Worked on since it was copied. */ Since, Link, /** The path leads somewhere else. */ Elsewhere, /** Never touched, and what it is. */ Lock(&'static str), NoBin, /** A folder into itself. */ Inside, Stopped, /** Windows can't read it any more: the drive or its lists are damaged there. Never the same as empty or gone. */ Torn(u32), Other(u32) }
+pub enum Why { NotThere, /** Its drive was pulled out. */ NoDrive, Taken, InUse, Denied, OtherDrive, /** Not what it was when it was listed. */ Changed, /** Worked on since it was copied. */ Since, Link, /** The path leads somewhere else. */ Elsewhere, /** Never touched, and what it is. */ Lock(&'static str), NoBin, /** A folder into itself. */ Inside, /** Some of it lies only in a cloud, and here is only a stand-in. */ Cloud, Stopped, /** Windows can't read it any more: the drive or its lists are damaged there. Never the same as empty or gone. */ Torn(u32), Other(u32) }
 impl Why {
     pub fn of(code: u32) -> Why { match code {
         ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_DELETE_PENDING => Why::NotThere, ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS => Why::Taken,
@@ -74,6 +74,23 @@ pub fn exactly(path: &str) -> Res<Handle> {
     if a & DIR == 0 { return Err(Why::Changed); }
     if real(&h)?.trim_end_matches('\\') != path.trim_end_matches('\\') { return Err(Why::Elsewhere); }
     Ok(h)
+}
+/// Which cloud's folder this lies in, OneDrive's for example. None: in none.
+pub fn cloud(path: &str) -> Option<i64> {
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32}; type Ask = unsafe extern "system" fn(*const u16, i32, *mut std::ffi::c_void, u32, *mut u32) -> i32; static ASK: std::sync::OnceLock<Option<Ask>> = std::sync::OnceLock::new();
+    let ask = (*ASK.get_or_init(|| unsafe { let l = LoadLibraryExW(wide("cldapi.dll").as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32); if l.is_null() { return None; } GetProcAddress(l, c"CfGetSyncRootInfoByPath".as_ptr() as _).map(|f| std::mem::transmute::<unsafe extern "system" fn() -> isize, Ask>(f)) }))?;
+    let (mut id, mut n) = (0i64, 0u32); (unsafe { ask(wide(path).as_ptr(), 0, &mut id as *mut i64 as _, 8, &mut n) } >= 0).then_some(id)
+}
+/// Which of these folders in `from` would leave their cloud with stand-ins in them, on the way to `to` (None: into the bin). Asking costs 0.2 ms, so it is asked about the folder around them first, and about the rest side by side.
+pub fn torn(from: &str, dirs: &[&str], to: Option<&str>) -> Vec<bool> {
+    if dirs.is_empty() { return vec![]; } let (around, goal) = (cloud(from), to.and_then(cloud)); if around.is_some() && around == goal { return vec![false; dirs.len()]; }
+    let one = |n: &str| { let p = format!(r"{}\{n}", from.trim_end_matches('\\')); around.or_else(|| cloud(&p)).is_some_and(|c| Some(c) != goal) && stands_in(&p) };
+    let part = dirs.len().div_ceil(8).max(4); std::thread::scope(|s| { let v: Vec<_> = dirs.chunks(part).map(|d| s.spawn(move || d.iter().map(|n| one(n)).collect::<Vec<_>>())).collect(); v.into_iter().flat_map(|h| h.join().unwrap()).collect() })
+}
+/// Whether there is a stand-in in a folder: a file whose content lies only in a cloud. Out of the cloud's folder it would be worth nothing once the cloud forgets it.
+pub fn stands_in(path: &str) -> bool {
+    use std::os::windows::fs::MetadataExt; let mut todo = vec![std::path::PathBuf::from(if path.starts_with(r"\\") { path.to_string() } else { format!(r"\\?\{path}") })];
+    while let Some(d) = todo.pop() { for e in std::fs::read_dir(d).into_iter().flatten().flatten() { let Ok(m) = e.metadata() else { continue }; if m.file_attributes() & crate::look::AWAY != 0 { return true; } if m.is_dir() && !m.file_type().is_symlink() { todo.push(e.path()); } } } false
 }
 /// Opens what lies in an open folder, as itself.
 fn within(dir: &Handle, name: &[u16], access: u32, how: u32, more: u32) -> Res<Handle> { unsafe {

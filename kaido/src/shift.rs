@@ -21,11 +21,13 @@ pub fn shift(from: &str, to: &str, v: &[(Item, String)]) -> Shifted {
     if from.get(..1).map(|c| c.to_uppercase()) != to.get(..1).map(|c| c.to_uppercase()) { return all(Why::OtherDrive); }
     let (src, dst) = match (exactly(from), exactly(to)) { (Ok(a), Ok(b)) => (a, b), (Err(w), _) | (_, Err(w)) => return all(w) };
     let t = std::cell::Cell::new(Instant::now()); let low = format!("{}\\", to.trim_end_matches('\\')).to_lowercase(); let same = v.len() > 1 && from.eq_ignore_ascii_case(to);
+    let torn: std::collections::HashSet<&str> = if from.eq_ignore_ascii_case(to) { Default::default() } else { let dirs: Vec<&str> = v.iter().filter(|i| i.0.dir).map(|i| i.0.name.as_str()).collect(); let t = safe::torn(from, &dirs, Some(to)); dirs.into_iter().zip(t).filter(|x| x.1).map(|x| x.0).collect() };
     let one = |i: &Item, new: &String| -> Res<()> {
         (|| {
             if !good(new) && *new != i.name { return Err(Why::Other(123)); }
             may(&at(from, &i.name))?; may(&at(to, new))?;
             if i.dir && low.starts_with(&format!("{}\\", at(from, &i.name)).to_lowercase()) { return Err(Why::Inside); }
+            if torn.contains(i.name.as_str()) { return Err(Why::Cloud); }
             hold(t.get(), || { let h = child(&src, &i.name)?; if (safe::kind(&h)?.0 & safe::DIR != 0) != i.dir { return Err(Why::Changed); } put(&h, &dst, new) })
         })()
     };

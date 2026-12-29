@@ -94,10 +94,11 @@ fn dye_pins(p: &Place, dir: &Path, me: &Path) -> usize {
 fn twin(p: &Place) -> Option<PathBuf> { let d = p.home.join(LOGO); fs::create_dir_all(&d).ok()?; if !fs::symlink_metadata(&d).ok()?.is_dir() { return None; } let t = crate::theme::index(); let at = d.join(format!("{} 2.ico", crate::theme::ALL[t].name)); let b = crate::mark::file(t, &[16, 20, 24, 32, 40, 48, 64, 96, 128, 256]); if !fs::read(&at).is_ok_and(|o| o == b) { fs::write(&at, &b).ok()?; } Some(at) }
 /// The file a shortcut has its picture from.
 fn shown(at: &Path) -> Option<PathBuf> { let at = wide(&at.to_string_lossy()); com(move || unsafe { let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?; l.cast::<IPersistFile>()?.Load(PCWSTR(at.as_ptr()), STGM_READ)?; let (mut b, mut n) = ([0u16; 1024], 0); l.GetIconLocation(&mut b, &mut n)?; let k = b.iter().position(|c| *c == 0).unwrap_or(0); Ok(PathBuf::from(String::from_utf16_lossy(&b[..k]))) }) }
-/// This program is a Kaidō from before this one, or was one and is gone. The one that is installed is never pushed aside by a trial.
+/// This program is a Kaidō that isn't newer than this one, or was one and is gone. Of two that are just as new, whoever opens one wants that one, as with
+/// the window. The one that is installed is never pushed aside by a trial.
 fn older(it: &Path, p: &Place, me: &Path) -> bool {
     let low = |p: &Path| p.to_string_lossy().to_lowercase(); let name = it.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default(); if !name.starts_with("kaido") || name.contains("setup") || low(it) == low(&p.exe()) && low(me) != low(&p.exe()) { return false; }
-    /* A drive that isn't there says nothing about the file. */ if !it.exists() { return it.ancestors().last().is_some_and(|d| d.exists()); } matches!((made_as(it), made_as(me)), (Some((a, v)), Some((b, w))) if a == b && a.starts_with("Kaid") && v < w)
+    /* A drive that isn't there says nothing about the file. */ if !it.exists() { return it.ancestors().last().is_some_and(|d| d.exists()); } matches!((made_as(it), made_as(me)), (Some((a, v)), Some((b, w))) if a == b && a.starts_with("Kaid") && v <= w)
 }
 /// Another program is a Kaidō too, and from after this one.
 pub fn newer(it: &Path, me: &Path) -> bool { matches!((made_as(it), made_as(me)), (Some((a, v)), Some((b, w))) if a == b && a.starts_with("Kaid") && v > w) }

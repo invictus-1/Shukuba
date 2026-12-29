@@ -14,7 +14,7 @@ pub struct Pic { pub w: i32, pub h: i32, pub px: Vec<u32> }
 pub struct Entry { pub id: u32, /** Its place in Windows, the same in every language. Often empty. */ pub verb: String, pub words: String, pub line: bool, pub off: bool, pub on: bool, /** Opens another menu: its number. */ pub more: Option<u32>, pub pic: Option<Arc<Pic>> }
 /// An answer. `of`: the menu inside another one, or none for the first.
 pub enum Said { Menu { ticket: u32, of: Option<u32>, v: Vec<Entry> }, Done(u32, i32), /** The helper is gone, and nobody asked it to go. */ Lost }
-pub enum Ask { /** The button is down: be ready. */ Warm, /** For these things in a folder; without names for the folder itself. */ Menu { ticket: u32, folder: String, names: Vec<String>, all: bool }, More(u32, u32), Do { ticket: u32, id: u32, shift: bool, ctrl: bool }, DoNamed(u32, &'static str), /** It doesn't answer. */ Drop, End }
+pub enum Ask { /** The button is down: be ready. */ Warm, /** For these things in a folder; without names for the folder itself. */ Menu { ticket: u32, folder: String, names: Vec<String>, all: bool }, More(u32, u32), Do { ticket: u32, id: u32, shift: bool, ctrl: bool }, DoNamed(u32, &'static str), /** All of it, as Windows itself shows it. */ Whole(u32), /** It doesn't answer. */ Drop, End }
 /// The number of the menu with the programs for a kind of file. It is asked for like the menus inside others, and so are their numbers.
 pub const WITH: u32 = 0x10000;
 /// The main menu of `of`, in the messages.
@@ -69,11 +69,11 @@ pub fn start(tell: Sender<News>, wake: Wake) -> (Sender<Ask>, std::thread::JoinH
             // Tests have no program that could be started for it.
             if cfg!(test) { continue; }
             if matches!(a, Ask::Menu { .. }) && it.as_ref().is_some_and(Helper::held) { let h = it.take().unwrap(); h.meant.store(true, Release); aside.push(h); }
-            if it.is_none() { if matches!(a, Ask::More(..) | Ask::Do { .. } | Ask::DoNamed(..)) { let _ = tell.send(News::Others(Said::Lost)); wake(); continue; } it = Helper::start(&tell, &wake); } let Some(h) = &mut it else { note(Problem::Others, Detail::None); let _ = tell.send(News::Others(Said::Lost)); wake(); continue }; h.used = Instant::now();
+            if it.is_none() { if matches!(a, Ask::More(..) | Ask::Do { .. } | Ask::DoNamed(..) | Ask::Whole(..)) { let _ = tell.send(News::Others(Said::Lost)); wake(); continue; } it = Helper::start(&tell, &wake); } let Some(h) = &mut it else { note(Problem::Others, Detail::None); let _ = tell.send(News::Others(Said::Lost)); wake(); continue }; h.used = Instant::now();
             let ok = match a {
                 Ask::Menu { ticket, folder, names, all } => { let mut o = Out::default().n(1).n(ticket).n(all as u32).s(&folder).n(names.len() as u32); for n in &names { o = o.s(n); } h.say(o) }
                 Ask::More(t, n) => h.say(Out::default().n(2).n(t).n(n)),
-                Ask::Do { ticket, id, shift, ctrl } => { h.busy = true; h.back.store(false, Release); front(&h.child); h.say(Out::default().n(4).n(ticket).n(id).n(shift as u32 | (ctrl as u32) << 1)) } Ask::DoNamed(t, v) => { h.busy = true; h.back.store(false, Release); front(&h.child); h.say(Out::default().n(5).n(t).s(v)) } _ => true };
+                Ask::Do { ticket, id, shift, ctrl } => { h.busy = true; h.back.store(false, Release); front(&h.child); h.say(Out::default().n(4).n(ticket).n(id).n(shift as u32 | (ctrl as u32) << 1)) } Ask::DoNamed(t, v) => { h.busy = true; h.back.store(false, Release); front(&h.child); h.say(Out::default().n(5).n(t).s(v)) } Ask::Whole(t) => { h.busy = true; h.back.store(false, Release); front(&h.child); h.say(Out::default().n(6).n(t)) } _ => true };
             if !ok { it.take().unwrap().leave(); note(Problem::Others, Detail::None); let _ = tell.send(News::Others(Said::Lost)); wake(); }
         }
     }))
@@ -133,7 +133,7 @@ mod inside {
             1 => { let (all, folder, n) = (i.n()? != 0, i.s()?, i.n()?); let mut names = vec![]; for _ in 0..n { names.push(i.s()?); } NOW.with(|n| n.borrow_mut().take()); if let Ok(n) = open(t, &folder, &names, all) { NOW.with(|x| *x.borrow_mut() = Some(n)); } let v = if here() { list(None) } else { vec![] }; menu_out(t, FIRST, &v); }
             2 => { let k = i.n()?; if here() { let v = if k == WITH { programs() } else { fill(k) }; menu_out(t, k, &v); } }
             4 => { let (id, k) = (i.n()?, i.n()?); let r = if !here() { GONE } else if id >= WITH { with(id - WITH) } else { go(Some(id), "", k) }; answer(Out::default().n(2).n(t).n(r as u32)); }
-            5 => { let v = i.s()?; let r = if here() { go(None, &v, 0) } else { GONE }; answer(Out::default().n(2).n(t).n(r as u32)); } _ => {} } Some(())
+            5 => { let v = i.s()?; let r = if here() { go(None, &v, 0) } else { GONE }; answer(Out::default().n(2).n(t).n(r as u32)); } 6 => { let r = if here() { whole() } else { GONE }; answer(Out::default().n(2).n(t).n(r as u32)); } _ => {} } Some(())
     } }
     fn menu_out(t: u32, of: u32, v: &[Entry]) { let mut o = Out::default().n(0).n(t).n(of).n(v.len() as u32); for e in v { o = pack(o, e); } answer(o); }
 
@@ -187,6 +187,13 @@ mod inside {
         let mut i = CMINVOKECOMMANDINFOEX { cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32, fMask: /* The words are given twice, the second time in full. */ 0x4000 | CMIC_MASK_PTINVOKE | if keys & 1 != 0 { CMIC_MASK_SHIFT_DOWN } else { 0 } | if keys & 2 != 0 { CMIC_MASK_CONTROL_DOWN } else { 0 }, hwnd: HWND(WINDOW.load(Acquire) as _), nShow: SW_SHOWNORMAL.0, lpDirectoryW: PCWSTR(d.as_ptr()), ptInvoke: at, ..Default::default() };
         (i.lpVerb, i.lpVerbW) = match n { Some(n) => (PCSTR(n as *const u8), PCWSTR(n as *const u16)), None => (PCSTR(va.as_ptr() as _), PCWSTR(vw.as_ptr())) };
         match c.InvokeCommand(&i as *const _ as *const CMINVOKECOMMANDINFO) { Ok(()) => 0, Err(e) => e.code().0 }
+    } }
+
+    /// Windows' own menu at the mouse, drawn by Windows. It closes by itself when somebody clicks elsewhere, and for that its window has to be in front.
+    unsafe fn whole() -> i32 { unsafe {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState; let h = HWND(WINDOW.load(Acquire) as _); let Some(m) = NOW.with(|n| n.borrow().as_ref().map(|n| n.handle)) else { return GONE }; let mut at = POINT::default(); let _ = GetCursorPos(&mut at); let _ = SetForegroundWindow(h);
+        let k = TrackPopupMenuEx(m, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, at.x, at.y, h, None).0; let _ = PostMessageW(Some(h), WM_NULL, WPARAM(0), LPARAM(0)); if k <= 0 { return 0; }
+        let r = go(Some(k as u32), "", (GetKeyState(0x10) < 0) as u32 | ((GetKeyState(0x11) < 0) as u32) << 1); /* What it copied stays on the clipboard after this helper has gone. */ let _ = windows::Win32::System::Ole::OleFlushClipboard(); r
     } }
 
     // ---- the small pictures ----

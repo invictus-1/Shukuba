@@ -66,3 +66,27 @@ pub fn again(home: &Path) { *EAR.lock().unwrap() = Some(Ear { home: home.into(),
 pub fn listen() { with(|e| { round(e, Duration::from_secs(1)); }) }
 #[cfg(test)]
 pub fn missed(c: char) { with(|e| for h in &mut e.v { if h.letter == c { h.at = 8; } }) }
+
+#[cfg(test)]
+mod tests {
+use crate::names::{*, tests::*}; use std::{fs, sync::RwLock};
+fn put(n: &Names, h: &std::path::Path) { n.save(h).unwrap(); crate::ear::anew(n.letter, n.upto().0, n.kept_to()); }
+/// Nobody searches for a while, but Kaidō listens: the next search only reads what changed, however far Windows' own notes reach.
+#[test]
+fn heard_while_nobody_searched() {
+    let d = made("heard"); let h = d.parent().unwrap().parent().unwrap().join("heard home"); for i in 0..12 { fs::create_dir_all(d.join(format!("set {i}/deep"))).unwrap(); fs::write(d.join(format!("set {i}/deep/item.txt")), "x").unwrap(); }
+    let first = read(&d); let c = first.letter; crate::ear::again(&h); put(&first, &h); let kept = Names::load(&h, c).unwrap(); assert!(kept.waiting() == 0 && crate::ear::behind(c) == Some(0));
+    let look = || { let mut n = Names::load(&h, c).unwrap(); let (j, at) = n.upto(); n.hear(crate::ear::heard(c, j, at)); (n.upto().1 > at, n.waiting(), { assert!(n.follows()); let l = RwLock::new(n); follow(&l).unwrap(); let n = l.into_inner().unwrap(); right(&n, &d); n }) };
+    fs::write(d.join("set 3/deep/new.png"), "x").unwrap(); fs::rename(d.join("set 4"), d.join("set 5/set 4")).unwrap(); fs::remove_dir_all(d.join("set 6")).unwrap(); crate::ear::listen(); let (on, due, _) = look(); assert!(on && due >= 4);
+    // Kaidō ends and starts again: it goes on from what it wrote down.
+    crate::ear::end(); fs::write(d.join("set 7/between.txt"), "x").unwrap(); crate::ear::again(&h); assert!(crate::ear::behind(c).unwrap() >= 4); fs::create_dir_all(d.join("made/after/it")).unwrap(); crate::ear::listen(); let (on, _, n) = look(); assert!(on && ask(&n, "between").len() == 1);
+    // Another program (Noren) puts a newer list there, without a word to Kaidō: what was heard still counts, now and after a new start. An older list than what was heard is never filled up with it.
+    let old = fs::read(file(&h, c)).unwrap(); fs::write(d.join("set 8/for noren.txt"), "x").unwrap(); let other = read(&d); other.save(&h).unwrap(); fs::write(d.join("set 9/after noren.txt"), "x").unwrap(); crate::ear::listen(); let (on, due, n) = look(); assert!(on && due > 0 && ask(&n, "noren").len() == 2);
+    crate::ear::end(); crate::ear::again(&h); let (on, due, n) = look(); assert!(on && due > 0 && ask(&n, "noren").len() == 2); put(&other, &h); crate::ear::listen(); fs::write(file(&h, c), &old).unwrap(); let (on, _, _) = look(); assert!(!on); crate::ear::end(); crate::ear::again(&h); assert_eq!(crate::ear::behind(c), Some(0)); crate::ear::listen(); look();
+    // What was written down is damaged, or belongs to another list: it begins where the list ends.
+    crate::ear::end(); let f = file(&h, c).with_extension("heard"); let good = fs::read(&f).unwrap(); for i in [3, 20, good.len() - 12, good.len() - 1] { let mut b = good.clone(); b[i] ^= 4; fs::write(&f, b).unwrap(); crate::ear::again(&h); assert_eq!(crate::ear::behind(c), Some(0)); look(); }
+    fs::write(&f, &good).unwrap(); crate::ear::again(&h); put(&n, &h); assert!(crate::ear::behind(c) == Some(0) && !f.exists()); fs::write(&f, &good).unwrap(); crate::ear::again(&h); assert!(crate::ear::behind(c).unwrap() > 0); let (_, due, _) = look(); assert!(due > 0);
+    // Something was missed: nobody pretends to know.
+    crate::ear::missed(c); crate::ear::listen(); assert!(crate::ear::behind(c).is_none() && !f.exists()); look();
+}
+}

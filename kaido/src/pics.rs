@@ -46,6 +46,11 @@ impl Pics {
     pub fn new(wake: Wake) -> Pics { Pics { s: Arc::new((Mutex::new(Shared::default()), Condvar::new())), have: HashMap::new(), tinged: HashMap::new(), turn: 0, bytes: 0, wake } }
     /// None: not there yet. Some(None): there is no picture to be had.
     pub fn get(&self, k: &Key) -> Option<Option<&Pic>> { self.have.get(k).map(|p| p.0.as_ref()) }
+    /// Whatever picture of this file is there, made smaller to fit into a box of `most`.
+    pub fn any(&self, path: &str, most: i32) -> Option<(i32, i32, Vec<u32>)> {
+        let p = self.have.iter().filter(|h| h.0.0 == path).filter_map(|h| h.1.0.as_ref()).max_by_key(|p| p.w)?; let k = (most as f32 / p.w.max(p.h).max(1) as f32).min(1.0); let (w, h) = (((p.w as f32 * k) as i32).max(1), ((p.h as f32 * k) as i32).max(1));
+        let part = |i: i32, n: i32, all: i32| (i * all / n, ((i + 1) * all / n).max(i * all / n + 1).min(all)); let mut v = Vec::with_capacity((w * h) as usize); for y in 0..h { let (a, b) = part(y, h, p.h); for x in 0..w { let (c, d) = part(x, w, p.w); let mut s = [0u32; 4]; for q in a..b { for z in &p.px[(q * p.w + c) as usize..(q * p.w + d) as usize] { for (i, s) in s.iter_mut().enumerate() { *s += z >> (i * 8) & 255; } } } let n = ((b - a) * (d - c)) as u32; v.push((0..4).map(|i| (s[i] / n) << (i * 8)).sum()); } } Some((w, h, v))
+    }
     /// The sign of a program, as colourful as somebody wants it.
     pub fn sign(&mut self, k: &Key) -> Option<Option<(i32, i32, Vec<u32>)>> {
         let n = crate::theme::vivid(); let Some(p) = self.have.get(k)?.0.as_ref() else { return Some(None) }; if n == 100 { return Some(Some((p.w, p.h, p.px.clone()))); }

@@ -1,6 +1,6 @@
 [package]
 name = "kaido"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2021"
 license = "GPL-3.0-only"
 description = "A fast file manager"
@@ -14,6 +14,7 @@ breaks = ["place"] # only for the tests of the way back: KAIDO_BREAK makes it cr
 minisign-verify = "0.2" # the suite's signature on an update
 windows-core = "0.62.2" # named by the macro that windows uses
 hikyaku-engine = { path = "courier" } # copying and moving to another drive
+blake3 = "1" # whether two files are the same
 
 [dependencies.windows-sys]
 version = "0.61.2"

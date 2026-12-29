@@ -249,7 +249,7 @@
  "It was in {p}": "Было в {p}",
  "It was never copied: a link, something that can't be read, or it came later. Copy it again.": "Не копировалось: это ссылка, что-то нечитаемое, или оно появилось позже. Скопируйте ещё раз.",
  "It was stopped.": "Остановлено.",
- "It works on drives in or on this PC that Windows formatted as NTFS.": "Поиск работает на внутренних и внешних дисках этого ПК, которые Windows отформатировала в NTFS.",
+ "It works on drives in this PC and on USB drives.": "Поиск работает на дисках этого ПК и на USB-накопителях.",
  "Its drive isn't there any more.": "Его диска больше нет.",
  "Its name isn't proper text. This trial version can't change it.": "В имени есть недопустимые символы. Эта пробная версия не может его изменить.",
  "Its name isn't proper text. This trial version can't open it.": "В имени есть недопустимые символы. Эта пробная версия не может это открыть.",
@@ -983,5 +983,56 @@
  "“{a}”||a name in quotation marks": "«{a}»",
  "“{old}” is called {new} now.": "«{old}» теперь называется {new}.",
  "“{p}” already opens folders. Switch that off there first. Nothing was changed.": "Папки уже открывает «{p}». Сначала отключите это там. Ничего не изменено.",
- "“{p}” is damaged on the drive.": "«{p}» повреждено на диске."
+ "“{p}” is damaged on the drive.": "«{p}» повреждено на диске.",
+ "Choose all but the oldest": "Выбрать все, кроме самых старых",
+ "Choose none": "Снять выбор",
+ "Compared with: {a}": "Сравнение с: {a}",
+ "Comparing what is in them …": "Сравнивается содержимое …",
+ "Compress to .shoko": "Сжать в .shoko",
+ "Duplicates": "Дубликаты",
+ "Find duplicates": "Найти дубликаты",
+ "Find duplicates here": "Найти дубликаты здесь",
+ "From 100 KB": "От 100 КБ",
+ "Keep them": "Оставить",
+ "Largest first": "Сначала самые большие",
+ "Looking at every file …": "Просматриваются все файлы …",
+ "No duplicates here": "Дубликатов здесь нет",
+ "One of each stays where it is. The others go into Kaidō's bin and can be put back. The space is free once you empty the bin.": "По одному из каждых останется на месте. Остальные попадут в корзину Kaidō, и их можно будет восстановить. Место освободится, когда вы очистите корзину.",
+ "One of them always stays.": "Один из них всегда остаётся.",
+ "Put the duplicates back": "Вернуть дубликаты",
+ "Small ones too": "И маленькие",
+ "Some of these have changed since, so they stay. Press F5 to look again.": "Некоторые из них с тех пор изменились и поэтому остаются. Нажмите F5, чтобы поискать снова.",
+ "What grew most": "Что выросло больше всего",
+ "Windows' own folders and installed programs are left out.": "Папки самой Windows и установленные программы не учитываются.",
+ "Windows' own menu": "Собственное меню Windows",
+ "With one of each, {a} would be free.": "Если оставить по одному, освободится {a}.",
+ "{a} could be free": "Можно освободить {a}",
+ "{a} each": "по {a}",
+ "{a} of {b}||how much is done": "{a} из {b}",
+ "“{a}” stays. {why}": "«{a}» остаётся. {why}",
+ "Delete {n} duplicates?": [
+  "Удалить {n} дубликат?",
+  "Удалить {n} дубликата?",
+  "Удалить {n} дубликатов?"
+ ],
+ "{n} duplicates went into the bin.": [
+  "{n} дубликат отправлен в корзину.",
+  "{n} дубликата отправлены в корзину.",
+  "{n} дубликатов отправлены в корзину."
+ ],
+ "{n} files are there more than once.": [
+  "{n} файл есть более одного раза.",
+  "{n} файла есть более одного раза.",
+  "{n} файлов есть более одного раза."
+ ],
+ "{n} stayed as they were.": [
+  "{n} остался как был.",
+  "{n} остались как были.",
+  "{n} остались как были."
+ ],
+ "{n} times the same": [
+  "{n} одинаковый",
+  "{n} одинаковых",
+  "{n} одинаковых"
+ ]
 }

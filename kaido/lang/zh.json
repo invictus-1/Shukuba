@@ -247,7 +247,7 @@
  "It was in {p}": "原来在 {p}",
  "It was never copied: a link, something that can't be read, or it came later. Copy it again.": "它没有被复制：是链接、无法读取，或者是后来才有的。请再复制一次。",
  "It was stopped.": "已停止。",
- "It works on drives in or on this PC that Windows formatted as NTFS.": "可以搜索这台电脑内部或外接的、由 Windows 格式化为 NTFS 的驱动器。",
+ "It works on drives in this PC and on USB drives.": "可搜索此电脑中的驱动器和 USB 驱动器。",
  "Its drive isn't there any more.": "它所在的驱动器已经不在了。",
  "Its name isn't proper text. This trial version can't change it.": "它的名称不是有效的文字。这个试用版无法更改。",
  "Its name isn't proper text. This trial version can't open it.": "它的名称不是有效的文字。这个试用版无法打开。",
@@ -909,5 +909,46 @@
  "“{a}”||a name in quotation marks": "“{a}”",
  "“{old}” is called {new} now.": "“{old}”现在叫{new}。",
  "“{p}” already opens folders. Switch that off there first. Nothing was changed.": "“{p}”已经在负责打开文件夹。请先在那里关闭。没有做任何更改。",
- "“{p}” is damaged on the drive.": "“{p}”在驱动器上已损坏。"
+ "“{p}” is damaged on the drive.": "“{p}”在驱动器上已损坏。",
+ "Choose all but the oldest": "选择除最旧以外的全部",
+ "Choose none": "全部不选",
+ "Compared with: {a}": "对比：{a}",
+ "Comparing what is in them …": "正在比较内容……",
+ "Compress to .shoko": "压缩为 .shoko",
+ "Duplicates": "重复文件",
+ "Find duplicates": "查找重复文件",
+ "Find duplicates here": "在此处查找重复文件",
+ "From 100 KB": "100 KB 起",
+ "Keep them": "保留",
+ "Largest first": "最大的在前",
+ "Looking at every file …": "正在查看所有文件……",
+ "No duplicates here": "这里没有重复文件",
+ "One of each stays where it is. The others go into Kaidō's bin and can be put back. The space is free once you empty the bin.": "每组都会留下一个。其余的会进入 Kaidō 的回收站，可以还原。清空回收站后空间才会释放。",
+ "One of them always stays.": "其中一个始终会保留。",
+ "Put the duplicates back": "还原重复文件",
+ "Small ones too": "也包括小文件",
+ "Some of these have changed since, so they stay. Press F5 to look again.": "其中一些已经改动过，因此保留下来。按 F5 重新查找。",
+ "What grew most": "增长最多的",
+ "Windows' own folders and installed programs are left out.": "不包括 Windows 自己的文件夹和已安装的程序。",
+ "Windows' own menu": "Windows 自己的菜单",
+ "With one of each, {a} would be free.": "各留一个可释放 {a}。",
+ "{a} could be free": "可释放 {a}",
+ "{a} each": "每个 {a}",
+ "{a} of {b}||how much is done": "{a} / {b}",
+ "“{a}” stays. {why}": "“{a}”会保留。{why}",
+ "Delete {n} duplicates?": [
+  "删除 {n} 个重复文件？"
+ ],
+ "{n} duplicates went into the bin.": [
+  "{n} 个重复文件已进入回收站。"
+ ],
+ "{n} files are there more than once.": [
+  "{n} 个文件重复存在。"
+ ],
+ "{n} stayed as they were.": [
+  "{n} 个保持原样。"
+ ],
+ "{n} times the same": [
+  "{n} 个相同"
+ ]
 }

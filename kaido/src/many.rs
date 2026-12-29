@@ -46,7 +46,7 @@ impl Many {
 impl App {
     /// Several are chosen: all of them get new names on a page of its own.
     pub(super) fn many_names(&mut self) {
-        if self.below() { return self.say(tr(FIRST), Tone::Plain); } let (mut old, mut there) = (vec![], HashSet::new());
+        if self.below() { return self.first(); } let (mut old, mut there) = (vec![], HashSet::new());
         // In the order of the list, so that the numbers run as one sees them.
         for i in &self.shown { if self.sel.contains(i) { let r = &self.rows[*i as usize]; if r.odd { return self.say(tr("Its name isn't proper text. This trial version can't change it."), Tone::Bad); } if let Err(w) = bin::may(&join(&self.path, &r.name)) { return self.say(fill!("“{a}”: {why}", a = r.name, why = why(w)), Tone::Bad); } old.push(Old { name: r.name.clone(), dir: r.dir(), time: r.time, size: r.size }); } }
         for (i, r) in self.rows.iter().enumerate() { if !self.sel.contains(&(i as u32)) || old.is_empty() { there.insert(r.low.clone()); } } if old.len() < 2 { return; }

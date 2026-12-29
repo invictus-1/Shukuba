@@ -247,7 +247,7 @@
  "It was in {p}": "元の場所: {p}",
  "It was never copied: a link, something that can't be read, or it came later. Copy it again.": "コピーされていません。リンクか、読めないものか、後から増えたものです。もう一度コピーしてください。",
  "It was stopped.": "停止しました。",
- "It works on drives in or on this PC that Windows formatted as NTFS.": "WindowsがNTFSでフォーマットした、このPCの内蔵または外付けのドライブで使えます。",
+ "It works on drives in this PC and on USB drives.": "このPCのドライブとUSBドライブで使えます。",
  "Its drive isn't there any more.": "ドライブがもうありません。",
  "Its name isn't proper text. This trial version can't change it.": "名前が正しい文字になっていません。この試用版では変更できません。",
  "Its name isn't proper text. This trial version can't open it.": "名前が正しい文字になっていません。この試用版では開けません。",
@@ -909,5 +909,46 @@
  "“{a}”||a name in quotation marks": "「{a}」",
  "“{old}” is called {new} now.": "「{old}」の名前は{new}になりました。",
  "“{p}” already opens folders. Switch that off there first. Nothing was changed.": "「{p}」がすでにフォルダーを開く役目をしています。先にそちらをオフにしてください。何も変更していません。",
- "“{p}” is damaged on the drive.": "「{p}」はドライブ上で壊れています。"
+ "“{p}” is damaged on the drive.": "「{p}」はドライブ上で壊れています。",
+ "Choose all but the oldest": "最も古いもの以外をすべて選択",
+ "Choose none": "選択を解除",
+ "Compared with: {a}": "比較対象：{a}",
+ "Comparing what is in them …": "内容を比べています…",
+ "Compress to .shoko": ".shokoに圧縮",
+ "Duplicates": "重複ファイル",
+ "Find duplicates": "重複ファイルを探す",
+ "Find duplicates here": "ここで重複ファイルを探す",
+ "From 100 KB": "100 KB以上",
+ "Keep them": "残す",
+ "Largest first": "大きい順",
+ "Looking at every file …": "すべてのファイルを調べています…",
+ "No duplicates here": "ここに重複ファイルはありません",
+ "One of each stays where it is. The others go into Kaidō's bin and can be put back. The space is free once you empty the bin.": "それぞれ1つはそのまま残ります。残りはKaidōのごみ箱に入り、元に戻せます。ごみ箱を空にすると空き容量が増えます。",
+ "One of them always stays.": "1つは必ず残ります。",
+ "Put the duplicates back": "重複ファイルを元に戻す",
+ "Small ones too": "小さいものも",
+ "Some of these have changed since, so they stay. Press F5 to look again.": "その後変更されたものがあるため、残します。F5でもう一度探します。",
+ "What grew most": "最も増えたもの",
+ "Windows' own folders and installed programs are left out.": "Windows自身のフォルダーとインストール済みのプログラムは対象外です。",
+ "Windows' own menu": "Windows自身のメニュー",
+ "With one of each, {a} would be free.": "それぞれ1つにすると{a}空きます。",
+ "{a} could be free": "{a}空けられます",
+ "{a} each": "各{a}",
+ "{a} of {b}||how much is done": "{a} / {b}",
+ "“{a}” stays. {why}": "「{a}」は残ります。{why}",
+ "Delete {n} duplicates?": [
+  "重複ファイル{n}件を削除しますか？"
+ ],
+ "{n} duplicates went into the bin.": [
+  "重複ファイル{n}件をごみ箱に入れました。"
+ ],
+ "{n} files are there more than once.": [
+  "{n}件のファイルが重複しています。"
+ ],
+ "{n} stayed as they were.": [
+  "{n}件はそのままです。"
+ ],
+ "{n} times the same": [
+  "同じものが{n}件"
+ ]
 }

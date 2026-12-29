@@ -14,12 +14,14 @@ A *shukuba* (宿場) was a post town: the place on the old highways of Japan whe
 ![A folder with photos in Kaidō, in the theme Momiji](docs/kaido-pictures.png)
 
 - **Its own bin.** Deleting a folder with thousands of files takes a moment, and Ctrl + Z brings it back. The bin never empties by itself.
-- **Search.** Every name on all NTFS drives, as you type, without administrator rights.
+- **Search.** Every name on all drives, USB sticks too, as you type, without administrator rights.
 - **Two folders side by side**, each with its own tabs. F9.
 - **Many new names at once**, all of them shown before anything happens. One Ctrl + Z takes them back.
 - **One box for everything.** Ctrl + P, then a word: a command, a setting or a folder.
-- **What takes up the space**, as a map. A whole drive in seconds, if you allow it to read the drive's table.
+- **What takes up the space**, as a map. A whole drive in seconds, if you allow it to read the drive's table. The next time it also shows what grew.
+- **Files that are there twice.** It compares them byte by byte and only shows them. Nothing goes into the bin unless you put it there.
 - **Copies that are checked.** To another drive, Hikyaku's engine copies and reads everything back before an original goes into the bin.
+- **Windows' own menu** is the last line of Kaidō's, for whatever other programs put there.
 - **A preview** beside the list or with the space bar, eight views, pictures of videos.
 - **Eight themes**, each with an accent colour of your choice, soft transparency, and seven languages: English, German, Spanish, Russian, Chinese, Japanese and Korean.
 

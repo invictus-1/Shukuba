@@ -12,7 +12,7 @@ pub struct Door { pub cv: Canvas, pub mode: Mode, pub stage: Stage, /** What is 
 
 impl Door {
     pub fn new(mode: Mode, has: Option<String>, desktop: bool, kept: Kept, still: bool) -> Door {
-        let back = mode == Mode::Remove; Door { cv: Canvas::new(1.0), mode, stage: Stage::Ask, desktop: desktop || has.is_none(), has, forget: false, kept, scene: Scene { t: 0.0, way: if back { 1.0 } else { 0.0 }, pace: 0.0, dawn: if back { 0.56 } else { 0.0 }, back, bag: road() }, hits: vec![], hot: None, ring: None, card: 1.0, hurry: 1.0, still, done: None, ended: None }
+        let back = mode == Mode::Remove; Door { cv: Canvas::new(1.0), mode, stage: Stage::Ask, desktop: desktop || has.is_none(), has, forget: false, kept, scene: Scene { kind: 0, t: 0.0, way: if back { 1.0 } else { 0.0 }, pace: 0.0, dawn: if back { 0.56 } else { 0.0 }, back, bag: road() }, hits: vec![], hot: None, ring: None, card: 1.0, hurry: 1.0, still, done: None, ended: None }
     }
     /// The work ended. The traveller still arrives, unless something went wrong.
     pub fn told(&mut self, r: Result<bool, Stop>) { if let Err(e) = &r { self.stage = Stage::Failed(e.clone()); self.ring = None; } else { self.done = Some(r); } }

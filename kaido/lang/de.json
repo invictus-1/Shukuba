@@ -248,7 +248,7 @@
  "It was in {p}": "Es war in {p}",
  "It was never copied: a link, something that can't be read, or it came later. Copy it again.": "Es wurde nie kopiert: ein Link, etwas Unlesbares, oder es kam später dazu. Kopiere es noch einmal.",
  "It was stopped.": "Es wurde angehalten.",
- "It works on drives in or on this PC that Windows formatted as NTFS.": "Die Suche geht auf Laufwerken in oder an diesem PC, die Windows mit NTFS formatiert hat.",
+ "It works on drives in this PC and on USB drives.": "Die Suche geht auf Laufwerken in diesem PC und auf USB-Laufwerken.",
  "Its drive isn't there any more.": "Das Laufwerk ist nicht mehr da.",
  "Its name isn't proper text. This trial version can't change it.": "Der Name ist kein richtiger Text. Diese Testversion kann ihn nicht ändern.",
  "Its name isn't proper text. This trial version can't open it.": "Der Name ist kein richtiger Text. Diese Testversion kann es nicht öffnen.",
@@ -946,5 +946,51 @@
  "“{a}”||a name in quotation marks": "„{a}“",
  "“{old}” is called {new} now.": "„{old}“ heißt jetzt {new}.",
  "“{p}” already opens folders. Switch that off there first. Nothing was changed.": "„{p}“ öffnet bereits Ordner. Schalte das zuerst dort aus. Es wurde nichts geändert.",
- "“{p}” is damaged on the drive.": "„{p}“ ist auf dem Laufwerk beschädigt."
+ "“{p}” is damaged on the drive.": "„{p}“ ist auf dem Laufwerk beschädigt.",
+ "Choose all but the oldest": "Alle bis auf die ältesten auswählen",
+ "Choose none": "Nichts auswählen",
+ "Compared with: {a}": "Verglichen mit: {a}",
+ "Comparing what is in them …": "Der Inhalt wird verglichen …",
+ "Compress to .shoko": "In .shoko packen",
+ "Duplicates": "Doppelte Dateien",
+ "Find duplicates": "Doppelte Dateien finden",
+ "Find duplicates here": "Doppelte Dateien hier finden",
+ "From 100 KB": "Ab 100 KB",
+ "Keep them": "Behalten",
+ "Largest first": "Größte zuerst",
+ "Looking at every file …": "Alle Dateien werden angesehen …",
+ "No duplicates here": "Hier ist nichts doppelt",
+ "One of each stays where it is. The others go into Kaidō's bin and can be put back. The space is free once you empty the bin.": "Von jeder bleibt eine, wo sie ist. Die anderen kommen in Kaidōs Papierkorb und lassen sich wiederherstellen. Der Platz ist frei, sobald du den Papierkorb leerst.",
+ "One of them always stays.": "Eine davon bleibt immer.",
+ "Put the duplicates back": "Doppelte Dateien wiederherstellen",
+ "Small ones too": "Auch kleine",
+ "Some of these have changed since, so they stay. Press F5 to look again.": "Einige davon haben sich inzwischen geändert und bleiben deshalb. Mit F5 wird neu gesucht.",
+ "What grew most": "Was am meisten wuchs",
+ "Windows' own folders and installed programs are left out.": "Windows' eigene Ordner und installierte Programme sind ausgenommen.",
+ "Windows' own menu": "Windows' eigenes Menü",
+ "With one of each, {a} would be free.": "Mit je einer davon wären {a} frei.",
+ "{a} could be free": "{a} könnten frei sein",
+ "{a} each": "je {a}",
+ "{a} of {b}||how much is done": "{a} von {b}",
+ "“{a}” stays. {why}": "„{a}“ bleibt. {why}",
+ "Delete {n} duplicates?": [
+  "{n} doppelte Datei löschen?",
+  "{n} doppelte Dateien löschen?"
+ ],
+ "{n} duplicates went into the bin.": [
+  "{n} doppelte Datei ist jetzt im Papierkorb.",
+  "{n} doppelte Dateien sind jetzt im Papierkorb."
+ ],
+ "{n} files are there more than once.": [
+  "{n} Datei ist mehrfach vorhanden.",
+  "{n} Dateien sind mehrfach vorhanden."
+ ],
+ "{n} stayed as they were.": [
+  "{n} blieb, wie sie war.",
+  "{n} blieben, wie sie waren."
+ ],
+ "{n} times the same": [
+  "{n}-mal dieselbe",
+  "{n}-mal dieselbe"
+ ]
 }

@@ -191,7 +191,7 @@ pub fn remove(p: &Place, everything: bool) -> Result<(), Stop> {
     // First folders go back to Explorer: nothing may lead to a program that is gone.
     if !cfg!(test) { let _ = place::turn(false); } aside(p).map_err(|e| Stop::Held(e.raw_os_error().unwrap_or(0)))?; if !cfg!(test) { unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(LISTED).as_ptr()); } }
     unlink(p, &p.menu); if let Some(d) = &p.desktop { unlink(p, d); } let _ = gone(&p.fresh()); let _ = gone(&p.program.join(BACK)); let _ = fs::remove_dir(&p.program);
-    for d in ["Names", "Opening", LOGO].iter().chain(everything.then_some(&"Problems")) { clear(&p.home.join(d)); }
+    for d in ["Names", "Opening", "Grown", LOGO].iter().chain(everything.then_some(&"Problems")) { clear(&p.home.join(d)); }
     if everything { for f in OURS { let _ = gone(&p.home.join(f)); } }
     // These two go only when they are empty.
     for d in ["Bin", "History", "Transfers"] { let _ = fs::remove_dir(p.home.join(d)); } let _ = fs::remove_dir(&p.home); Ok(())
@@ -234,7 +234,7 @@ mod tests {
         fs::write(&me, b"made up, two").unwrap(); install(&p, &me, None).unwrap(); assert!(p.on_desktop()); install(&p, &me, Some(false)).unwrap(); assert!(!p.on_desktop()); assert_eq!(fs::read(p.exe()).unwrap(), b"made up, two");
         // What isn't ours stays: a shortcut to something else, a file somebody put there, the bin with its lists, an unfinished copy.
         let other = b.join("elsewhere.exe"); fs::write(&other, "x").unwrap(); foreign(&other, p.desktop.as_ref().unwrap()); fs::write(p.program.join("mine.txt"), "x").unwrap();
-        for d in ["Names", "Opening", "Problems", "Bin", "History", "Transfers"] { fs::create_dir_all(p.home.join(d)).unwrap(); fs::write(p.home.join(d).join("a"), "x").unwrap(); } fs::write(p.home.join("theme.txt"), "Umi").unwrap(); assert_eq!(kept(&p).copies, 1);
+        for d in ["Names", "Opening", "Grown", "Problems", "Bin", "History", "Transfers"] { fs::create_dir_all(p.home.join(d)).unwrap(); fs::write(p.home.join(d).join("a"), "x").unwrap(); } fs::write(p.home.join("theme.txt"), "Umi").unwrap(); assert_eq!(kept(&p).copies, 1);
         install(&p, &me, Some(true)).unwrap(); assert_eq!(leads(p.desktop.as_ref().unwrap()), Some(other.to_string_lossy().to_lowercase())); remove(&p, false).unwrap(); assert!(!p.exe().exists() && !p.menu.exists() && p.on_desktop() && p.program.join("mine.txt").exists() && !p.program.join(BACK).exists()); let is = |s: &str| p.home.join(s).exists(); assert!(!is("Names") && !is("Opening") && is("Problems") && is("theme.txt") && is(r"Bin\a") && is(r"History\a") && is(r"Transfers\a"));
         remove(&p, true).unwrap(); assert!(!is("Problems") && !is("theme.txt") && is(r"Bin\a") && is(r"History\a") && is(r"Transfers\a"));
     }

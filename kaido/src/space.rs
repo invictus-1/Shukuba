@@ -1,6 +1,6 @@
 //! What takes up the space: everything below a folder, counted with many hands at a time, and laid out as a map.
 //! It only reads names and sizes. Links aren't followed. A file with two names is counted twice, as Windows does.
-use crate::{helper::{self, Not}, list::{self, Sort}, ntfs::{self, Found}, safe::{self, DIR}, work::Wake};
+use crate::{grown::{self, Past}, helper::{self, Not}, list::{self, Sort}, ntfs::{self, Found}, safe::{self, DIR}, work::Wake};
 use std::{collections::HashMap, sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*}, Arc, Mutex}, thread, time::{Duration, Instant}};
 
 /// A file: where its name begins, how long it is, and what it takes up on the drive.
@@ -35,7 +35,7 @@ impl Raw {
 }
 /// How far it is. The numbers count up while it runs.
 #[derive(Default)]
-pub struct Live { pub files: AtomicU64, pub folders: AtomicU64, pub bytes: AtomicU64, pub disk: AtomicU64, pub links: AtomicU64, pub shut: AtomicU64, /** Those that are damaged, not counted in `shut`. */ pub torn: AtomicU64, /** What the drive needs for its own lists. Known only when it was read directly. */ pub lists: AtomicU64, pub direct: AtomicBool, /** Why it couldn't be read directly: 1 the person said no, otherwise Windows' number. */ pub refused: AtomicU64, pub stop: AtomicBool, pub done: AtomicBool, pub took: AtomicU64, pub tree: Mutex<Option<Tree>> }
+pub struct Live { pub files: AtomicU64, pub folders: AtomicU64, pub bytes: AtomicU64, pub disk: AtomicU64, pub links: AtomicU64, pub shut: AtomicU64, /** Those that are damaged, not counted in `shut`. */ pub torn: AtomicU64, /** What the drive needs for its own lists. Known only when it was read directly. */ pub lists: AtomicU64, pub direct: AtomicBool, /** Why it couldn't be read directly: 1 the person said no, otherwise Windows' number. */ pub refused: AtomicU64, pub stop: AtomicBool, pub done: AtomicBool, pub took: AtomicU64, pub tree: Mutex<Option<Tree>>, /** An older count to compare with. */ pub past: Mutex<Option<Past>> }
 pub static HANDS: AtomicUsize = AtomicUsize::new(16);
 
 /// Counts everything in these folders. With `keep` it also remembers it, for the map: then it is one folder.
@@ -55,8 +55,7 @@ pub fn run(tops: &[String], keep: bool, l: &Live) {
         let first = if keep { let mut v = tree.lock().unwrap(); let first = v.dirs.len() as u32; for n in &dirs { v.dir(id, n); } for (n, z) in &own { v.file(id, n, *z); } first } else { 0 };
         open.fetch_add(dirs.len(), AcqRel); q.lock().unwrap().extend(dirs.into_iter().enumerate().map(|(i, n)| (first + i as u32, format!(r"{p}\{n}")))); open.fetch_sub(1, AcqRel);
     } }); });
-    if keep && !l.stop.load(Relaxed) { *l.tree.lock().unwrap() = Some(tree.into_inner().unwrap().tree()); }
-    l.took.store(t.elapsed().as_millis() as u64, Relaxed); l.done.store(true, Release);
+    let t = t.elapsed(); if keep && !l.stop.load(Relaxed) { finish(&tops[0], tree.into_inner().unwrap().tree(), t, l); } else { l.took.store(t.as_millis() as u64, Relaxed); l.done.store(true, Release); }
 }
 
 /// Counts a whole drive by its own table. Windows asks first. If that doesn't work, `refused` says why, and nothing is counted.
@@ -67,9 +66,11 @@ pub fn direct(letter: char, l: &Live) {
     // More than fits on the drive can't be true. Then the folders are counted instead.
     let r = r.and_then(|s| if wrong || l.disk.load(Relaxed) > most { Err(Not::Code(windows_sys::Win32::Foundation::ERROR_INVALID_DATA)) } else { Ok(s) });
     match r { Err(e) => { l.refused.store(match e { Not::No => 1, Not::Code(c) => (c as u64).max(2) }, Relaxed); }
-        Ok(s) => { l.shut.store(s.damaged, Relaxed); if !l.stop.load(Relaxed) { *l.tree.lock().unwrap() = Some(b.end(l)); } } }
+        Ok(s) => { l.shut.store(s.damaged, Relaxed); if !l.stop.load(Relaxed) { return finish(&format!("{letter}:\\"), b.end(l), t.map_or(Duration::ZERO, |t| t.elapsed()), l); } } }
     l.took.store(t.map_or(0, |t| t.elapsed().as_millis() as u64), Relaxed); l.done.store(true, Release);
 }
+/// Hands it over together with what it was before, and only then keeps the numbers for the next time.
+fn finish(top: &str, t: Tree, took: Duration, l: &Live) { let (past, keep) = grown::compare(top, l.direct.load(Relaxed), &t); *l.past.lock().unwrap() = past; *l.tree.lock().unwrap() = Some(t); l.took.store(took.as_millis() as u64, Relaxed); l.done.store(true, Release); keep(); }
 /// How much fits on a drive.
 fn holds(letter: char) -> u64 { let mut all = 0; if unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(safe::wide(&format!("{letter}:\\")).as_ptr(), std::ptr::null_mut(), &mut all, std::ptr::null_mut()) } == 0 || all == 0 { u64::MAX } else { all } }
 /// Puts together what comes from the drive's table: things in no order, some of them in several parts.
@@ -106,6 +107,8 @@ impl Tree {
     pub fn dir(&self, i: u32) -> &str { let d = &self.v[i as usize]; self.text(d.at, d.len) }
     fn file(&self, d: u32, i: u32) -> File { self.own[self.v[d as usize].own.0 as usize + i as usize] }
     fn called(&self, d: u32, i: u32) -> &str { let f = self.file(d, i); self.text(f.at, f.len) }
+    /// The files of a folder, the largest first.
+    pub fn files(&self, d: u32) -> impl Iterator<Item = (&str, u64)> { let o = self.v[d as usize].own; self.own[o.0 as usize..o.1 as usize].iter().map(|f| (self.text(f.at, f.len), f.size)) }
     /// What it takes up on the drive.
     pub fn size(&self, b: Bit) -> u64 { match b { Bit::Dir(i) => self.v[i as usize].size, Bit::File(d, i) => self.file(d, i).size, Bit::Rest(_) => 0 } }
     /// The way from the top, without the top itself.

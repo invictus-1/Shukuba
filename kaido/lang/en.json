@@ -3,6 +3,10 @@
   "Almost all of it is gone. {n} file couldn't be deleted. Kaidō tries again the next time it starts.",
   "Almost all of it is gone. {n} files couldn't be deleted. Kaidō tries again the next time it starts."
  ],
+ "Delete {n} duplicates?": [
+  "Delete {n} duplicate?",
+  "Delete {n} duplicates?"
+ ],
  "Rename {n} things": [
   "Rename {n} thing",
   "Rename {n} things"
@@ -43,6 +47,10 @@
   "{n} deletion can't be read: the drive is damaged there.",
   "{n} deletions can't be read: the drive is damaged there."
  ],
+ "{n} duplicates went into the bin.": [
+  "{n} duplicate went into the bin.",
+  "{n} duplicates went into the bin."
+ ],
  "{n} entries in the drive's table couldn't be read.": [
   "{n} entry in the drive's table couldn't be read.",
   "{n} entries in the drive's table couldn't be read."
@@ -54,6 +62,10 @@
  "{n} files are there already": [
   "{n} file is there already",
   "{n} files are there already"
+ ],
+ "{n} files are there more than once.": [
+  "{n} file is there more than once.",
+  "{n} files are there more than once."
  ],
  "{n} files couldn't be copied. “{a}”: {why}": [
   "{n} file couldn't be copied. “{a}”: {why}",
@@ -115,6 +127,10 @@
   "{n} second left",
   "{n} seconds left"
  ],
+ "{n} stayed as they were.": [
+  "{n} stayed as it was.",
+  "{n} stayed as they were."
+ ],
  "{n} things": [
   "{n} thing",
   "{n} things"
@@ -126,6 +142,10 @@
  "{n} things have new names.": [
   "{n} thing has a new name.",
   "{n} things have new names."
+ ],
+ "{n} times the same": [
+  "{n} time the same",
+  "{n} times the same"
  ],
  "{place}, {n} times": [
   "{place}, {n} time",

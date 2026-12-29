@@ -2,13 +2,15 @@
 //! until the gate, and the sun comes up beside Fuji. Removing is the same way back. All of it is worked out here, there are no pictures.
 //! Units are those of a window of 860 by 540; `k` is how many pixels one of them has.
 use crate::gfx::blend;
+#[path = "scenes.rs"]
+mod scenes;
 
 pub const W: f32 = 860.0; pub const H: f32 = 540.0;
 /// How far it is to the gate, and where the lanterns stand on the way.
 const FAR: f32 = 1060.0; const LAMPS: [f32; 6] = [-60.0, 190.0, 400.0, 610.0, 820.0, 1235.0];
 const ROAD: f32 = 462.0;
 
-pub struct Scene { /** Seconds since it began. Only for what moves by itself. */ pub t: f32, /** From the first lantern, 0, to the gate, 1. */ pub way: f32, /** Standing 0, walking 1. */ pub pace: f32, /** Night 0, morning 1. */ pub dawn: f32, /** On the way back. */ pub back: bool, /** The folder on the back. */ pub bag: u32 }
+pub struct Scene { /** Which picture: 0 is the highway by night, the others are in `scenes.rs`. */ pub kind: u8, /** Seconds since it began. Only for what moves by itself. */ pub t: f32, /** From the first lantern, 0, to the gate, 1. */ pub way: f32, /** Standing 0, walking 1. */ pub pace: f32, /** Night 0, morning 1. */ pub dawn: f32, /** On the way back. */ pub back: bool, /** The folder on the back. */ pub bag: u32 }
 
 fn hash(n: i32) -> f32 { let mut x = n as u32 ^ 0x9e37_79b9; x = (x ^ x >> 16).wrapping_mul(0x45d9_f3b); x = (x ^ x >> 16).wrapping_mul(0x45d9_f3b); ((x ^ x >> 16) & 0xffff) as f32 / 65535.0 }
 fn soft(t: f32) -> f32 { let t = t.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
@@ -94,11 +96,11 @@ impl Strip<'_> {
 /// Where the traveller stands in the window, and where the way begins there.
 fn there(s: &Scene) -> (f32, f32) { let x = 560.0 - 110.0 * soft(s.way * 4.0) + 192.0 * soft(s.way * 4.0 - 3.0); (x, x - s.way * FAR) }
 /// The middle of the board on the gate, for its two signs. Out of sight on most of the way.
-pub fn board(s: &Scene) -> (f32, f32) { (there(s).1 + FAR + 6.0, ROAD - 141.0) }
+pub fn board(s: &Scene) -> (f32, f32) { if s.kind != 0 { return scenes::sign(s); } (there(s).1 + FAR + 6.0, ROAD - 141.0) }
 
 pub fn paint(p: &mut [u32], w: i32, h: i32, k: f32, s: &Scene) {
-    if w <= 0 || h <= 0 { return; } let n = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 6) as i32; let each = (h + n - 1) / n; let l = &lands(w, k, s);
-    std::thread::scope(|sc| for (i, p) in p.chunks_mut((each * w) as usize).enumerate() { let from = i as i32 * each; let to = from + p.len() as i32 / w; sc.spawn(move || strip(&mut Strip { p, w, from, to, k }, s, l)); });
+    if w <= 0 || h <= 0 { return; } let n = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 6) as i32; let each = (h + n - 1) / n; let l = &(s.kind == 0).then(|| lands(w, k, s));
+    std::thread::scope(|sc| for (i, p) in p.chunks_mut((each * w) as usize).enumerate() { let from = i as i32 * each; let to = from + p.len() as i32 / w; sc.spawn(move || { let g = &mut Strip { p, w, from, to, k }; match (s.kind, l) { (1, _) => scenes::brush(g, s), (2, _) => scenes::book(g, s), (3, _) => scenes::train(g, s), (4, _) => scenes::map(g, s), (_, Some(l)) => strip(g, s, l), _ => {} } }); });
 }
 fn strip(g: &mut Strip, s: &Scene, lands: &[Land; 5]) {
     let d = s.dawn.clamp(0.0, 1.0); let k = g.k; let (me, start) = there(s); let gone = 560.0 - start; let (w, t) = (g.w, s.t);
@@ -144,11 +146,12 @@ mod tests {
     fn the_whole_way() {
         let out = crate::bin::home().join("shots"); std::fs::create_dir_all(&out).unwrap(); let mut cv = crate::gfx::Canvas::new(1.0);
         for (n, way, pace, dawn, back) in [("a idle", 0.0, 0.0, 0.0, false), ("b off", 0.12, 1.0, 0.05, false), ("c half", 0.46, 1.0, 0.36, false), ("d late", 0.8, 1.0, 0.62, false), ("e near", 0.93, 1.0, 0.8, false), ("f there", 1.0, 0.0, 1.0, false), ("g evening", 1.0, 0.0, 0.55, true), ("h back", 0.55, 1.0, 0.3, true), ("i gone", 0.0, 0.0, 0.0, true)] {
-            cv.resize(860, 540); let s = Scene { t: 3.7, way, pace, dawn, back, bag: 0x6fe0c0 }; paint(cv.pixels(), 860, 540, 1.0, &s); cv.png(&out.join(format!("way {n}.png"))); }
-        for (w, h, k) in [(1290, 810, 1.5), (301, 200, 0.35), (1, 1, 1.0)] { cv.resize(w, h); paint(cv.pixels(), w, h, k, &Scene { t: 9.0, way: 0.99, pace: 0.4, dawn: 0.95, back: false, bag: 0xc7acff }); }
+            cv.resize(860, 540); let s = Scene { kind: 0, t: 3.7, way, pace, dawn, back, bag: 0x6fe0c0 }; paint(cv.pixels(), 860, 540, 1.0, &s); cv.png(&out.join(format!("way {n}.png"))); }
+        for kind in 1..=4 { for (n, way, pace, dawn, back) in [("a", 0.02, 0.6, 0.0, false), ("b", 0.4, 1.0, 0.33, false), ("c", 0.74, 1.0, 0.62, false), ("d", 1.0, 0.0, 1.0, false), ("e", 0.5, 1.0, 0.28, true)] { cv.resize(1290, 810); paint(cv.pixels(), 1290, 810, 1.5, &Scene { kind, t: 3.7, way, pace, dawn, back, bag: 0x6fe0c0 }); cv.png(&out.join(format!("scene {kind} {n}.png"))); } for (w, h, k) in [(301, 200, 0.35), (1, 1, 1.0)] { cv.resize(w, h); paint(cv.pixels(), w, h, k, &Scene { kind, t: 9.0, way: 0.99, pace: 0.4, dawn: 0.95, back: false, bag: 0 }); } }
+        for (w, h, k) in [(1290, 810, 1.5), (301, 200, 0.35), (1, 1, 1.0)] { cv.resize(w, h); paint(cv.pixels(), w, h, k, &Scene { kind: 0, t: 9.0, way: 0.99, pace: 0.4, dawn: 0.95, back: false, bag: 0xc7acff }); }
     }
     /// By hand, in a finished build: how long one picture takes.
     #[test]
     #[ignore]
-    fn how_fast() { for (k, n) in [(1.0, "100 %"), (1.5, "150 %"), (2.0, "200 %")] { let (w, h) = ((W * k) as i32, (H * k) as i32); let mut p = vec![0; (w * h) as usize]; let t = std::time::Instant::now(); for i in 0..30 { paint(&mut p, w, h, k, &Scene { t: i as f32 * 0.016, way: i as f32 / 30.0, pace: 1.0, dawn: i as f32 / 30.0, back: false, bag: 0x6fe0c0 }); } println!("{n}: {:.1} ms", t.elapsed().as_secs_f64() * 1000.0 / 30.0); } }
+    fn how_fast() { for (k, n) in [(1.0, "100 %"), (1.5, "150 %"), (2.0, "200 %")] { let (w, h) = ((W * k) as i32, (H * k) as i32); let mut p = vec![0; (w * h) as usize]; let t = std::time::Instant::now(); for i in 0..30 { paint(&mut p, w, h, k, &Scene { kind: std::env::var("KAIDO_KIND").map_or(0, |n| n.parse().unwrap()), t: i as f32 * 0.016, way: i as f32 / 30.0, pace: 1.0, dawn: i as f32 / 30.0, back: false, bag: 0x6fe0c0 }); } println!("{n}: {:.1} ms", t.elapsed().as_secs_f64() * 1000.0 / 30.0); } }
 }

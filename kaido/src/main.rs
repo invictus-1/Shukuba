@@ -2,11 +2,11 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 #![allow(dead_code)] // gfx.rs and path.rs come from Zakki whole
 #[macro_use] mod words;
-mod app; mod bin; mod cards; mod catch; mod clip; mod counts; mod courier; mod deep; mod doorway; mod drag; mod ear; mod early; mod veil; mod theme; mod saveas; mod savebar; mod setup; mod access; mod draw; mod gfx; mod helper; mod hunt; mod journey; mod known; mod like; mod list; mod look; mod names; mod ntfs; mod path; mod pics; mod place; mod others; mod snaps; mod logos; mod mark; mod kin; mod rise; mod problem_list; mod problems; mod safe; mod shift; mod space; mod update; mod work;
+mod app; mod bin; mod cards; mod catch; mod clip; mod counts; mod courier; mod deep; mod doorway; mod drag; mod ear; mod early; mod veil; mod theme; mod saveas; mod savebar; mod setup; mod access; mod draw; mod gfx; mod helper; mod hunt; mod journey; mod known; mod like; mod list; mod look; #[path = "../../shared/kept.rs"] mod kept; #[path = "../../shared/names.rs"] mod names; mod ntfs; mod path; mod pics; mod place; mod others; mod snaps; mod logos; mod mark; mod kin; mod rise; mod problem_list; mod problems; mod safe; mod shift; mod space; mod grown; mod twins; mod update; mod work;
 #[cfg(test)] mod courier_test;
 #[cfg(test)] mod safe_test;
 #[cfg(test)] mod shots; #[cfg(test)] mod speed_test;
-#[cfg(test)] mod menu_test; #[cfg(test)] mod pair_test; #[cfg(test)] mod round_test;
+#[cfg(test)] mod menu_test; #[cfg(test)] mod pair_test; #[cfg(test)] mod round_test; #[cfg(test)] mod more_test;
 #[cfg(test)] mod words_list;
 use app::{App, Key, Mods, Page};
 use words::tr;
@@ -262,7 +262,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         WM_RBUTTONDOWN => { with(|a| a.menu_soon()); return 0; }
         WM_RBUTTONUP => { with(|a| a.context(x, y)); after(h, true); return 0; }
         WM_XBUTTONDOWN => { with(|a| a.act(if w >> 16 & 1 != 0 { app::Act::Before } else { app::Act::After }, Mods::default())); after(h, true); return 1; }
-        WM_MOUSEMOVE => { let mut p = POINT { x: 0, y: 0 }; GetCursorPos(&mut p); /* A card hands its moves on, and says itself when the mouse leaves it. */ if !cards::is(WindowFromPoint(p)) { TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 }); } if with(|a| a.moved(x, y)).unwrap_or(false) { InvalidateRect(h, null(), 0); } if with(|a| a.lasso.is_some() || a.menu.is_some() || a.lifting()) == Some(true) && !ROLLING.swap(true, std::sync::atomic::Ordering::Relaxed) { SetTimer(h, ROLLS, 30, None); } if let Some(Some((v, link))) = with(|a| a.pull_out.take()) { ReleaseCapture(); let ear = SetWindowsHookExW(WH_GETMESSAGE, Some(wheel_heard), null_mut(), windows_sys::Win32::System::Threading::GetCurrentThreadId()); drag::out(&v, link); if !ear.is_null() { UnhookWindowsHookEx(ear); } with(|a| a.pulled()); after(h, true); } return 0; }
+        WM_MOUSEMOVE => { let mut p = POINT { x: 0, y: 0 }; GetCursorPos(&mut p); /* A card hands its moves on, and says itself when the mouse leaves it. */ if !cards::is(WindowFromPoint(p)) { TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 }); } if with(|a| a.moved(x, y)).unwrap_or(false) { InvalidateRect(h, null(), 0); } if with(|a| a.lasso.is_some() || a.menu.is_some() || a.lifting()) == Some(true) && !ROLLING.swap(true, std::sync::atomic::Ordering::Relaxed) { SetTimer(h, ROLLS, 30, None); } if let Some(Some((v, link))) = with(|a| a.pull_out.take()) { ReleaseCapture(); let look = with(|a| a.shade().map(|s| (s, a.cv.px(app::carry::GRIP)))).flatten(); let ear = SetWindowsHookExW(WH_GETMESSAGE, Some(wheel_heard), null_mut(), windows_sys::Win32::System::Threading::GetCurrentThreadId()); drag::out(&v, link, look); if !ear.is_null() { UnhookWindowsHookEx(ear); } with(|a| a.pulled()); after(h, true); } return 0; }
         WM_MOUSELEAVE => { let (x, y) = still_on(h); if with(|a| a.moved(x, y)).unwrap_or(false) { InvalidateRect(h, null(), 0); } return 0; } // the mouse left
         WM_MOUSEWHEEL => { let n = (w >> 16) as u16 as i16 as i32; let zoom = w & 8 != 0; with(|a| { if a.question.is_none() && a.props.is_none() { if zoom { return a.zoom(n > 0); } a.wheel(if n.abs() >= 120 { n / 40 } else { n.signum() }); } }); after(h, true); return 0; }
         WM_KEYDOWN | WM_SYSKEYDOWN => {

@@ -206,7 +206,7 @@ fn raised() -> bool { unsafe { let mut t = null_mut(); if OpenProcessToken(GetCu
 fn tell(s: &str) { unsafe { MessageBoxW(null_mut(), wide(s).as_ptr(), wide("Kaidō").as_ptr(), MB_OK | MB_ICONWARNING); } }
 pub fn open(p: &Place) -> bool { again(p, Was::Open) }
 /// Starts the new one the way the older one was found.
-fn again(p: &Place, was: Was) -> bool { let mut c = std::process::Command::new(p.exe()); if was == Was::Waiting { c.arg(crate::early::QUIET); } was != Was::Closed && c.current_dir(&p.program).spawn().is_ok() }
+pub fn again(p: &Place, was: Was) -> bool { let mut c = std::process::Command::new(p.exe()); if was == Was::Waiting { c.arg(crate::early::QUIET); } was != Was::Closed && c.current_dir(&p.program).spawn().is_ok() }
 
 /// Runs the setup and returns its exit code. None: this start isn't the setup's.
 pub fn run() -> Option<i32> {

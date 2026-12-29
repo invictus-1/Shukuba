@@ -93,6 +93,39 @@ fn never_the_wrong_folder() {
     assert!(!finish(s(&d), "real", &Tally::default())); assert!(!finish(s(&d), "real.going", &Tally::default())); assert!(d.join("real").exists());
 }
 
+/// A virus scanner took something out of the bin. What is left comes back, and what is missing is said by its name.
+#[test]
+fn missing_in_the_bin() {
+    let (_g, d) = ground("missing"); for n in ["a", "b"] { fs::write(d.join(n), n).unwrap(); } let v = [item("a", false), item("b", false)];
+    let r = away(s(&d), &v, &Tally::default()); assert_eq!(r.moved, 2); let b = find(&r.id); fs::remove_file(PathBuf::from(&b.bin).join(&b.id).join("1")).unwrap();
+    let q = back(&b); assert_eq!((q.moved, q.failed.len(), q.lost), (1, 0, vec!["b".to_string()])); assert!(d.join("a").exists() && matches!(find(&r.id).state, State::Back(_)));
+    let r = away(s(&d), &v[..1], &Tally::default()); let b = find(&r.id); fs::remove_file(PathBuf::from(&b.bin).join(&b.id).join("0")).unwrap(); let q = back(&b); assert_eq!((q.moved, q.failed.len(), q.lost), (0, 0, vec!["a".to_string()]));
+    // One that is back already isn't missing.
+    fs::write(d.join("a"), "a").unwrap(); let r = away(s(&d), &v[..1], &Tally::default()); let b = find(&r.id); assert_eq!(back(&b).moved, 1); fs::create_dir_all(PathBuf::from(&b.bin).join(&b.id)).unwrap(); assert!(back(&b).lost.is_empty());
+}
+/// How a folder on another PC is written, and with the sign for long paths.
+#[test]
+fn a_folder_on_another_pc() {
+    for (p, f) in [(r"C:\a", r"\\?\C:\a"), (r"\\harbour\boats\a", r"\\?\UNC\harbour\boats\a")] { assert_eq!(far(p), f); assert_eq!(far(f), f); assert_eq!(plain(f), p); assert_eq!(plain(p), p); }
+    use crate::app::parent; assert_eq!(parent(r"\\harbour\boats\a\b").as_deref(), Some(r"\\harbour\boats\a")); assert_eq!(parent(r"\\harbour\boats\a").as_deref(), Some(r"\\harbour\boats")); assert_eq!(parent(r"\\harbour\boats"), None); assert_eq!(parent(r"C:\a").as_deref(), Some("C:\\")); assert_eq!(parent("C:\\"), None);
+    assert!(may(r"\\harbour\boats\a\b").is_err());
+}
+/// In the throwaway Windows only (far-test.ps1): a stick with exFAT, full to the brim, and a folder on another PC.
+#[test] #[ignore]
+fn on_a_stick_and_far_away() {
+    let share = std::env::var("KAIDO_SHARE").unwrap(); let mapped = std::env::var("KAIDO_MAPPED").unwrap(); use crate::shift::{make, shift, unmake};
+    for stick in std::env::var("KAIDO_STICK").unwrap().split('|').map(PathBuf::from) {
+        let p = s(&stick); let n = make(p).unwrap(); assert!(stick.join(&n).is_dir()); unmake(p, &n).unwrap(); assert!(!stick.join(&n).exists()); let h = exactly(p).unwrap();
+        fs::write(stick.join("x"), "x").unwrap(); erase(&child(&h, "x").unwrap()).unwrap(); assert!(!stick.join("x").exists()); println!("ok   {p}: a new folder goes again");
+        let d = stick.join(make(p).unwrap()); fs::write(stick.join("a"), "words").unwrap(); let r = shift(p, p, &[(item("a", false), "b".into())]); assert!(r.failed.is_empty() && stick.join("b").exists(), "{:?}", r.failed); let r = shift(p, s(&d), &[(item("b", false), "c".into())]); assert!(r.failed.is_empty() && fs::read(d.join("c")).unwrap() == b"words", "{:?}", r.failed);
+        let t = Tally::default(); count(look(p).unwrap(), &t); assert_eq!((t.files.load(std::sync::atomic::Ordering::Relaxed), t.bytes.load(std::sync::atomic::Ordering::Relaxed)), (1, 5)); println!("ok   {p}: a new name, another folder, and how much is in it");
+        let r = away(s(&d), &[item("c", false)], &Tally::default()); assert_eq!((r.moved, r.failed[0].1), (0, Why::NoBin)); assert!(d.join("c").exists()); println!("ok   {p}: it has no bin, says so, and the file stays"); fs::remove_dir_all(&d).unwrap();
+        let b = |n: usize| crate::kin::Blank { end: "kai".into(), words: "Harbour".into(), from: crate::kin::From::Bytes(vec![7; n]) }; let n = crate::kin::make(p, &b(9)).unwrap(); assert_eq!(fs::read(stick.join(&n)).unwrap(), [7; 9]); fs::remove_file(stick.join(n)).unwrap();
+        let e = crate::kin::make(p, &b(64 << 20)); assert_eq!(e, Err(Why::of(112))); assert_eq!(fs::read_dir(&stick).unwrap().count(), 0); println!("ok   {p}: full, and no half file stays");
+    }
+    for p in [&share, &mapped] { let r = real(&follow(p).unwrap()).unwrap(); println!("     {p} is really {r}"); assert!(r.starts_with(r"\\") && !r.starts_with(r"\\?") && fs::read_dir(&r).unwrap().count() > 0); let (at, rows, _) = crate::list::read(p).unwrap(); assert!(at == r && !rows.is_empty()); assert!(facts(&format!(r"{r}\{}", rows[0].name)).is_some()); }
+    assert!(exactly(&share).is_ok()); println!("ok   a folder on another PC, by its name and by its letter");
+}
 #[test]
 fn back_again() {
     let (_g, d) = ground("back");
@@ -107,7 +140,7 @@ fn back_again() {
     // Many files, one missing.
     let mut v: Vec<Item> = (0..300).map(|i| item(&format!("f {i}.png"), false)).collect(); v.push(item("not there.png", false));
     let r = away(s(&d), &v, &Tally::default()); assert_eq!((r.moved, r.failed.len()), (300, 1)); assert_eq!(fs::read_dir(&d).unwrap().count(), 1);
-    let q = back(&find(&r.id)); assert_eq!((q.moved, q.failed.len()), (300, 0)); assert_eq!(fs::read_dir(&d).unwrap().count(), 301);
+    let q = back(&find(&r.id)); assert_eq!((q.moved, q.failed.len(), q.lost), (300, 0, vec!["not there.png".to_string()])); assert_eq!(fs::read_dir(&d).unwrap().count(), 301);
     // Stopped before it began: everything stays, and the bin has no empty rest.
     let t = Tally::default(); t.stop.store(true, std::sync::atomic::Ordering::Relaxed); let r = away(s(&d), &v, &t); assert_eq!(r.moved, 0); assert_eq!(fs::read_dir(&d).unwrap().count(), 301);
     // Something in it is open: Windows refuses, and nothing changes.

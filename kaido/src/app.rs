@@ -76,7 +76,7 @@ pub const MEND: &str = key("Nothing was deleted, and Windows can often repair it
 pub fn join(dir: &str, name: &str) -> String { format!(r"{}\{name}", dir.trim_end_matches('\\')) }
 fn lowly(p: &str) -> String { format!("{}\\", p.trim_end_matches('\\').to_lowercase()) }
 pub fn last(p: &str) -> &str { let t = p.trim_end_matches('\\'); t.rsplit('\\').next().unwrap_or(t) }
-pub fn parent(p: &str) -> Option<String> { let t = p.trim_end_matches('\\'); let (a, _) = t.rsplit_once('\\')?; Some(if a.len() == 2 { format!("{a}\\") } else { a.into() }) }
+pub fn parent(p: &str) -> Option<String> { let t = p.trim_end_matches('\\'); /* What another PC shares is as far up as it goes, like a drive. */ if t.strip_prefix(r"\\").is_some_and(|r| r.matches('\\').count() < 2) { return None; } let (a, _) = t.rsplit_once('\\')?; Some(if a.len() == 2 { format!("{a}\\") } else { a.into() }) }
 /// "gone", or "gone" and 4 more.
 pub fn names(v: &[Item]) -> String { v.first().map_or(String::new(), |a| named(&a.name, v.len())) }
 /// One of `n` things by its name, and how many there are besides.
@@ -470,7 +470,10 @@ impl App {
             (Did::Away | Did::Good, 0, Some(b)) => fill!("Nothing was deleted. {why}", why = b), (Did::Back, 0, Some(b)) => fill!("Nothing was put back. {why}", why = b),
             (Did::Away | Did::Good, m, Some(b)) => fill!("{a} in the bin, {k} stayed. {why}", a = n(m), k = r.failed.len(), why = b), (Did::Back, m, Some(b)) => fill!("{a} back, {k} still in the bin. {why}", a = n(m), k = r.failed.len(), why = b), (_, _, Some(b)) => b, (Did::Give, _, None) => String::new(),
         };
-        self.say(s, if r.failed.is_empty() { Tone::Good } else { Tone::Bad });
+        // Said to the end: whoever waits for it has to know that it doesn't come.
+        let lost = r.lost.first().map(|a| if r.lost.len() == 1 { fill!("“{a}” isn't in the bin any more. A virus scanner may have taken it.", a = a) } else { fill!("Not in the bin any more: “{a}” and {n} more. A virus scanner may have taken them.", a = a, n = r.lost.len() - 1) });
+        let s = match lost { None => s, Some(l) if r.moved == 0 && r.failed.is_empty() => l, Some(l) => format!("{s} {l}") };
+        self.say(s, if r.failed.is_empty() && r.lost.is_empty() { Tone::Good } else { Tone::Bad });
     }
 
     // ---- hands ----

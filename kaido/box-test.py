@@ -6,6 +6,8 @@ import os; t = os.environ.get('KAIDO_TESTS')        # The tests of a finished bu
 if not t:
     r = subprocess.run(['cargo', 'test', '--offline', '--no-run', '--message-format=json'], cwd=H, capture_output=True, text=True, encoding='utf-8', timeout=300)
     t = [json.loads(l).get('executable') for l in r.stdout.splitlines() if l.startswith('{')]; t = [x for x in t if x][-1]
+# Only the test of a folder on another PC needs a network, and that only to reach itself.
+if 'far-test.ps1' in sys.argv: import box; box.CONF = box.CONF.replace('<Networking>Disable</Networking>', '<Networking>Enable</Networking>')
 b = Box(patience=int(__import__('os').environ.get('KAIDO_PATIENCE', 1500)))
 script = (sys.argv[3:] or ['box-test.ps1'])[0]
 # The scripts look for English words, and that Windows may speak another language. Only the test of the languages starts without a choice.

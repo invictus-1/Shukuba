@@ -58,6 +58,8 @@ pub fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> bool {
 /// A window that comes to the front and was never seen yet. Explorer's own, mostly, long before Windows calls it a new window.
 fn early(e: isize) { if !is_on() || !explorers(e as HWND) { return; } if SEEN.lock().unwrap().as_mut().is_some_and(|s| s.insert(e)) { drop_in(MAIN.load(Relaxed), e, true); } }
 fn drop_in(h: isize, e: isize, unseen: bool) {
+    // “Back to Windows” or another Kaidō took the place away meanwhile. This one, beside the clock, isn't told, so it looks.
+    if !crate::place::is_on() { return crate::veil::leave(e); }
     if PASS.lock().unwrap().take().is_some_and(|t| t.elapsed() < Duration::from_secs(10)) || unsafe { GetAsyncKeyState(VK_SHIFT as i32) } < 0 { return crate::veil::leave(e); }
     if unseen { crate::veil::soon(e); }
     std::thread::spawn(move || unsafe { if !unseen { crate::veil::on(e); } if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() { if !follow(h, e) { crate::veil::lift(e); /* Made in advance, and nobody has seen it yet: it is new again when it is shown. */ if IsWindowVisible(e as HWND) == 0 { if let Some(s) = SEEN.lock().unwrap().as_mut() { s.remove(&e); } } } CoUninitialize(); } else { crate::veil::lift(e); } });

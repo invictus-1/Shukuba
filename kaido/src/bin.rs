@@ -14,7 +14,7 @@ pub enum State { Here, /** Being deleted for good. */ Going, Gone(u64), Back(u64
 #[derive(Clone, Debug)]
 pub struct Batch { pub id: String, /** The bin it is in. */ pub bin: String, pub from: String, pub when: u64, pub items: Vec<Item>, pub state: State, /** Files and bytes, once counted. */ pub sum: Option<(u64, u64)> }
 #[derive(Debug, Default)]
-pub struct Report { pub id: String, pub moved: usize, pub failed: Vec<(String, Why)>, /** The folder it was in had gone, and is there again. */ pub made: bool }
+pub struct Report { pub id: String, pub moved: usize, pub failed: Vec<(String, Why)>, /** The folder it was in had gone, and is there again. */ pub made: bool, /** Neither in the bin any more nor where they were. */ pub lost: Vec<String> }
 
 pub fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 
@@ -208,7 +208,7 @@ pub fn back(b: &Batch) -> Report {
     });
     let mut rep = Report { id: b.id.clone(), made: !made.is_empty(), ..Default::default() };
     let mut left = 0;
-    for (i, r) in r.into_iter().enumerate() { match r { Ok(()) => rep.moved += 1, /* never got here, or is back already */ Err(Why::NotThere) => {} Err(w) => { left += 1; rep.failed.push((b.items[i].name.clone(), w)); } } }
+    for (i, r) in r.into_iter().enumerate() { match r { Ok(()) => rep.moved += 1, /* never got here, or is back already */ Err(Why::NotThere) => if matches!(safe::child(&to, &b.items[i].name), Err(Why::NotThere)) { rep.lost.push(b.items[i].name.clone()); }, Err(w) => { left += 1; rep.failed.push((b.items[i].name.clone(), w)); } } }
     if left == 0 { if clear(&h) { remember(&Batch { state: State::Back(now()), ..b.clone() }); } else { rep.failed.push((String::new(), Why::Changed)); } }
     // Nothing came: then no empty folders stay behind either.
     if rep.moved == 0 && rep.made { rep.made = false; let _ = erase(&to); drop(to); for h in made.iter().rev().take(made.len() - 1) { let _ = erase(h); } }

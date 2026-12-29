@@ -1,5 +1,5 @@
 //! The setup's window: a card with the few questions there are, over the picture of `journey.rs`. The work itself is in `setup.rs`.
-use crate::{access::{self, Node, Role, Tree}, gfx::*, journey::{self, Scene}, safe::wide, setup::{self, Kept, Mode, Place, Stop}, theme::{self, *}, words::tr};
+use crate::{access::{self, Node, Role, Tree}, gfx::*, journey::{self, Scene}, safe::wide, setup::{self, Kept, Mode, Place, Stop, Was}, theme::{self, *}, words::tr};
 use std::{cell::RefCell, path::PathBuf, ptr::{null, null_mut}, sync::mpsc::{channel, Receiver}, time::{Duration, Instant}};
 use windows_sys::Win32::{Foundation::*, Graphics::{Dwm::*, Gdi::*}, System::LibraryLoader::GetModuleHandleW, UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*}};
 
@@ -87,7 +87,10 @@ fn mix(a: u32, b: u32, t: f32) -> u32 { blend(b, a, (t.clamp(0.0, 1.0) * 255.0) 
 
 // ---- the window ----
 
-struct Win { d: Door, place: Place, me: PathBuf, news: Option<Receiver<Result<bool, Stop>>>, open: bool, last: Instant }
+struct Win { d: Door, place: Place, me: PathBuf, news: Option<Receiver<(Result<bool, Stop>, Was)>>, open: bool, /** How the older one was found. */ was: Was, last: Instant }
+/// So large that all of it has room, on a small screen or a much enlarged one too. `r`: what the taskbar leaves.
+fn fit(r: &RECT, k: f32) -> f32 { k.min((r.right - r.left) as f32 / journey::W).min((r.bottom - r.top) as f32 / journey::H).max(0.5) }
+fn sized(k: f32) -> (i32, i32) { ((journey::W * k) as i32, (journey::H * k) as i32) }
 thread_local! { static WIN: RefCell<Option<Win>> = const { RefCell::new(None) }; }
 fn with<T>(f: impl FnOnce(&mut Win) -> T) -> Option<T> { WIN.with(|w| w.try_borrow_mut().ok().and_then(|mut w| w.as_mut().map(f))) }
 impl Win {
@@ -95,22 +98,22 @@ impl Win {
         match a {
             Act::Theme(i) => theme::try_on(i), Act::Desktop => self.d.desktop = !self.d.desktop, Act::Forget => self.d.forget = !self.d.forget, Act::Hurry => self.d.hurry = 5.0, Act::Small => unsafe { ShowWindow(h, SW_MINIMIZE); }, Act::Open => { self.open = true; unsafe { PostMessageW(h, WM_CLOSE, 0, 0); } } Act::Close => unsafe { PostMessageW(h, WM_CLOSE, 0, 0); },
             Act::Go => { if self.news.is_some() { return; } self.d.set_off(); let (tx, rx) = channel(); self.news = Some(rx); let (p, me, mode, desktop, forget, colours) = (self.place.clone(), self.me.clone(), self.d.mode, self.d.desktop, self.d.forget, index());
-                std::thread::spawn(move || { let r = match mode { Mode::Install => setup::install(&p, &me, Some(desktop)).map(|d| { let _ = std::fs::create_dir_all(&p.home); theme::wear(colours); d.whole }), Mode::Remove => setup::remove(&p, forget).map(|()| true) }; let _ = tx.send(r); }); }
+                std::thread::spawn(move || { let mut was = Was::Closed; let r = match mode { Mode::Install => setup::install(&p, &me, Some(desktop)).map(|d| { was = d.was; let _ = std::fs::create_dir_all(&p.home); theme::wear(colours); d.whole }), Mode::Remove => setup::remove(&p, forget).map(|()| true) }; let _ = tx.send((r, was)); }); }
         }
     }
-    fn step(&mut self) { let n = Instant::now(); let dt = n.duration_since(self.last).as_secs_f32().min(0.05); self.last = n; if let Some(r) = self.news.as_ref().and_then(|r| r.try_recv().ok()) { self.news = None; self.d.told(r); } self.d.step(dt); }
+    fn step(&mut self) { let n = Instant::now(); let dt = n.duration_since(self.last).as_secs_f32().min(0.05); self.last = n; if let Some((r, was)) = self.news.as_ref().and_then(|r| r.try_recv().ok()) { self.news = None; self.was = was; self.d.told(r); } self.d.step(dt); }
 }
 /// Opens the window and returns the exit code once it is closed.
 pub fn show(mode: Mode, place: Place, me: PathBuf) -> i32 { unsafe {
     let inst = GetModuleHandleW(null()); let class = wide("KaidoSetup"); let c = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst, hCursor: LoadCursorW(null_mut(), IDC_ARROW), hIcon: LoadIconW(inst, 1 as _), lpszClassName: class.as_ptr(), ..std::mem::zeroed() }; RegisterClassW(&c); let mut p = POINT { x: 0, y: 0 }; GetCursorPos(&mut p);
-    let m = MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY); let mut i: MONITORINFO = std::mem::zeroed(); i.cbSize = size_of::<MONITORINFO>() as u32; GetMonitorInfoW(m, &mut i); let (mut dx, mut dy) = (96, 96); GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy); let k = dx as f32 / 96.0; let (w, h) = ((journey::W * k) as i32, (journey::H * k) as i32);
-    let mut move_ = 1i32; SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut move_ as *mut _ as _, 0); let mut d = Door::new(mode, place.installed(), place.on_desktop(), setup::kept(&place), move_ == 0); d.cv.set_scale(k); WIN.with(|x| *x.borrow_mut() = Some(Win { d, place: place.clone(), me, news: None, open: false, last: Instant::now() }));
+    let m = MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY); let mut i: MONITORINFO = std::mem::zeroed(); i.cbSize = size_of::<MONITORINFO>() as u32; GetMonitorInfoW(m, &mut i); let (mut dx, mut dy) = (96, 96); GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy); let k = fit(&i.rcWork, dx as f32 / 96.0); let (w, h) = sized(k);
+    let mut move_ = 1i32; SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut move_ as *mut _ as _, 0); let mut d = Door::new(mode, place.installed(), place.on_desktop(), setup::kept(&place), move_ == 0); d.cv.set_scale(k); WIN.with(|x| *x.borrow_mut() = Some(Win { d, place: place.clone(), me, news: None, open: false, was: Was::Closed, last: Instant::now() }));
     let h = CreateWindowExW(WS_EX_APPWINDOW, class.as_ptr(), wide(tr("Kaidō's setup")).as_ptr(), WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX, i.rcWork.left + (i.rcWork.right - i.rcWork.left - w) / 2, i.rcWork.top + (i.rcWork.bottom - i.rcWork.top - h) / 2, w, h, null_mut(), null_mut(), inst, null()); if h.is_null() { return 1; }
     let r = DWMWCP_ROUND; DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &r as *const _ as _, 4); let on = 1u32; DwmSetWindowAttribute(h, 20, &on as *const _ as _, 4); crate::mark::wear(h); ShowWindow(h, SW_SHOW); SetForegroundWindow(h);
     // One picture for each of the screen's, at most every 12 ms. Slower while nobody has set off or something else is in front, and none while it is small. Without movement only what somebody does brings a new one.
     let mut m: MSG = std::mem::zeroed(); let mut quit = false; while !quit { while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 { if m.message == WM_QUIT { quit = true; break; } TranslateMessage(&m); DispatchMessageW(&m); } if quit { break; }
         if IsIconic(h) != 0 { MsgWaitForMultipleObjects(0, null(), 0, 200, QS_ALLINPUT); with(|w| w.step()); continue; } let (calm, still) = with(|w| { w.step(); (w.d.stage != Stage::Going && w.d.card >= 1.0 && w.d.scene.pace < 0.01, w.d.still) }).unwrap_or((true, true)); crate::mark::wear(h); InvalidateRect(h, null(), 0); UpdateWindow(h); let rest = if !calm { 9 } else if still { 500 } else if GetForegroundWindow() == h { 40 } else { 160 }; let gone = with(|w| w.last.elapsed()).unwrap_or(Duration::ZERO).as_millis() as u32; if gone < rest { MsgWaitForMultipleObjects(0, null(), 0, rest - gone, QS_ALLINPUT); } if !calm { DwmFlush(); } }
-    let w = WIN.with(|x| x.borrow_mut().take()); let Some(w) = w else { return 1 }; if w.open { setup::open(&place); } match w.d.stage { Stage::Done { .. } => 0, Stage::Failed(_) => 1, _ => 5 }
+    let w = WIN.with(|x| x.borrow_mut().take()); let Some(w) = w else { return 1 }; /* Who had Kaidō open or ready gets it back as it was, however the setup is closed. */ if w.open { setup::open(&place); } else { setup::again(&place, w.was); } match w.d.stage { Stage::Done { .. } => 0, Stage::Failed(_) => 1, _ => 5 }
 } }
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT { unsafe {
     let (x, y) = ((l & 0xffff) as i16 as i32, (l >> 16 & 0xffff) as i16 as i32); let over = |x, y| with(|s| s.d.hits.iter().rev().find(|t| t.0.has(x, y)).map(|t| t.1)).flatten();
@@ -127,7 +130,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         WM_GETOBJECT => if let Some(r) = access::ask(h, w, l) { return r; },
         access::WM_ACCESS => { with(|s| match (w, s.d.at(l as u64)) { (access::PRESS | access::MORE, Some(i)) => { let a = s.d.hits[i].1; s.act(h, a); } (access::FOCUS, Some(i)) => s.d.ring = Some(i), _ => {} }); let mut r: RECT = std::mem::zeroed(); GetClientRect(h, &mut r); access::looked(with(|s| { if s.d.cv.told.is_none() { s.d.cv.told = Some(vec![]); } s.d.draw(r.right, r.bottom); s.d.describe() })); return 0; }
         WM_SETFOCUS => { access::front(); return 0; }
-        WM_DPICHANGED => { with(|s| s.d.cv.set_scale((w & 0xffff) as f32 / 96.0)); let r = &*(l as *const RECT); SetWindowPos(h, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE); return 0; }
+        WM_DPICHANGED => { let r = &*(l as *const RECT); let mut i: MONITORINFO = std::mem::zeroed(); i.cbSize = size_of::<MONITORINFO>() as u32; let k = (w & 0xffff) as f32 / 96.0; let k = if GetMonitorInfoW(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST), &mut i) != 0 { fit(&i.rcWork, k) } else { k }; let (a, b) = sized(k); with(|s| s.d.cv.set_scale(k)); SetWindowPos(h, null_mut(), r.left, r.top, a, b, SWP_NOZORDER | SWP_NOACTIVATE); return 0; }
         // Half done is never a good moment to go.
         WM_CLOSE => { if with(|s| s.news.is_none() && s.d.stage != Stage::Going) == Some(true) { DestroyWindow(h); } return 0; }
         WM_DESTROY => { access::close(h); PostQuitMessage(0); return 0; }
@@ -139,6 +142,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
 #[cfg(test)]
 mod tests {
     use super::*; use crate::words::{self, Lang};
+    /// Never larger than what the screen has left: 1366 x 768 enlarged to 150 %, and an ordinary one.
+    #[test]
+    fn fits_the_screen() {
+        let r = |w, h| RECT { left: 0, top: 0, right: w, bottom: h }; for (w, h, k) in [(1366, 720, 1.5), (1920, 1032, 2.5), (800, 552, 1.0), (1024, 720, 1.25)] { let (a, b) = sized(fit(&r(w, h), k)); assert!(a <= w && b <= h && (a > w - 3 || b > h - 3), "{w} {h}: {a} {b}"); } assert_eq!(fit(&r(1920, 1032), 1.5), 1.5);
+    }
     /// Every card in every language, and every text has its room.
     #[test]
     fn every_card() {

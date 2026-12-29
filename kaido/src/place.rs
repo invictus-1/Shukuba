@@ -5,8 +5,8 @@
 //! that ask for "open" by name or for Explorer itself. `catch.rs` does that, as long as Kaidō is there. Trial 5 reached those by putting itself over Windows' own entry. Attacks do it
 //! that way too, so Bitdefender stopped it, and rightly. That way is gone.
 //!
-//! Where another program has entries for folders too, a packer for example, the word that makes ours the default outlives signing
-//! out, because that key isn't ours to make volatile. Our entry itself is gone, and a default without an entry leads to Explorer.
+//! The word that makes ours the default outlives signing out: the keys above our entry are everybody's, and below one that Windows
+//! forgets no other program could write a lasting entry of its own. Our entry itself is gone, and a default without an entry leads to Explorer.
 //!
 //! **The way back never needs Kaidō.** The entries are made so that Windows forgets them whenever this person signs out (volatile
 //! keys). Kaidō sets them again when it is opened, or when it starts with Windows, if somebody switched that on (`early.rs`). Before that:
@@ -36,12 +36,15 @@ fn text(key: &str, name: &str) -> Option<String> { unsafe {
 } }
 fn there(key: &str) -> bool { unsafe { let mut h = null_mut(); let r = RegOpenKeyExW(HKEY_CURRENT_USER, wide(key).as_ptr(), 0, KEY_READ, &mut h); if r == 0 { RegCloseKey(h); } r != ERROR_FILE_NOT_FOUND } }
 fn put(h: HKEY, name: &str, v: &str) -> Result<(), Not> { let w = wide(v); match unsafe { RegSetValueExW(h, wide(name).as_ptr(), 0, REG_SZ, w.as_ptr() as _, w.len() as u32 * 2) } { 0 => Ok(()), c => Err(Not::Code(c)) } }
-/// Opens a key. What is missing on the way is made so that it is gone after signing out.
+/// Opens a key. What is missing on the way is made: our own entry so that it is gone after signing out, what lies above it to stay, as other
+/// programs have their entries there too. (Below one that an earlier Kaidō made to be gone, nothing can be made to stay.)
 fn make(key: &str) -> Result<HKEY, Not> { unsafe {
     let ends = key.match_indices('\\').map(|x| x.0).chain([key.len()]); let mut last: HKEY = null_mut();
-    for e in ends { let mut h = null_mut(); let r = RegCreateKeyExW(HKEY_CURRENT_USER, wide(&key[..e]).as_ptr(), 0, null(), REG_OPTION_VOLATILE, KEY_READ | KEY_WRITE, null(), &mut h, null_mut()); if !last.is_null() { RegCloseKey(last); } if r != 0 { return Err(Not::Code(r)); } last = h; }
+    for e in ends { let mut h = null_mut(); let mut new = |how| RegCreateKeyExW(HKEY_CURRENT_USER, wide(&key[..e]).as_ptr(), 0, null(), how, KEY_READ | KEY_WRITE, null(), &mut h, null_mut()); let mut r = if passes(&key[..e]) { new(REG_OPTION_VOLATILE) } else { new(REG_OPTION_NON_VOLATILE) }; if r == ERROR_CHILD_MUST_BE_VOLATILE { r = new(REG_OPTION_VOLATILE); } if !last.is_null() { RegCloseKey(last); } if r != 0 { return Err(Not::Code(r)); } last = h; }
     Ok(last)
 } }
+/// Our own entry, or something in it.
+fn passes(key: &str) -> bool { key.split('\\').any(|k| k == VERB) }
 /// Whether a command is Kaidō's, wherever that Kaidō lies.
 fn ours(c: &str) -> bool { let Some((exe, rest)) = c.strip_prefix('"').and_then(|c| c.split_once('"')) else { return false }; let f = exe.rsplit('\\').next().unwrap_or("").to_lowercase(); f.starts_with("kaid") && f.ends_with(".exe") && rest.trim_start().starts_with(OPEN) }
 fn command(exe: &Path) -> String { format!("\"{}\" {OPEN} \"%1\"", exe.display()) }
@@ -172,6 +175,7 @@ mod tests {
         for c in ["", "\"", r#""C:\Programs\other.exe" --open "%1""#, r#"C:\kaido.exe --open"#, r#""C:\kaido.exe" "%1""#, r#""C:\Kaido\other.exe" --open"#, r#"%SystemRoot%\Explorer.exe"#] { assert!(!ours(c), "{c}"); }
         for (c, n) in [(r#""C:\Programs\Other One.exe" "%1""#, "Other One"), (r"C:\Program Files\Some thing\x.EXE /e", "x"), ("tool %1", "tool")] { assert_eq!(name(c).as_deref(), Some(n), "{c}"); }
         assert!(nobody("") && nobody("none") && nobody("None") && !nobody("open") && !nobody(VERB) && name("").is_none());
+        for k in KINDS { assert!(passes(&format!(r"{}\{VERB}", shell(k))) && passes(&format!(r"{}\{VERB}\command", shell(k))) && !passes(&shell(k)) && !passes(&format!(r"{CLASSES}\{k}"))); }
         assert!(special("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}") && special("shell:Downloads") && !special(r"C:\a") && !special("Ōsaka") && !special(""));
     }
 }

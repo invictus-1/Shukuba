@@ -2,8 +2,8 @@
 //! what each of them wrote down for itself, so only those that are installed are there and each does what it says. Nothing is started to know that.
 //! And the kinds of new files Windows offers under "New".
 use crate::{bin::may, list::Sort, others::Pic, safe::{self, wide, Why}, words::{key, tr}};
-use std::{collections::HashMap, io::Write, os::windows::{fs::OpenOptionsExt, process::CommandExt}, path::Path, sync::{Arc, Mutex, OnceLock}};
-use windows_sys::Win32::{Foundation::ERROR_SUCCESS, System::Registry::*, UI::Shell::{AssocQueryStringW, ASSOCF_NONE, ASSOCSTR_FRIENDLYDOCNAME}};
+use std::{collections::HashMap, io::Write, os::windows::{fs::OpenOptionsExt, io::IntoRawHandle, process::CommandExt}, path::Path, sync::{Arc, Mutex, OnceLock}};
+use windows_sys::Win32::{Foundation::{ERROR_SUCCESS, GENERIC_WRITE}, Storage::FileSystem::DELETE, System::Registry::*, UI::Shell::{AssocQueryStringW, ASSOCF_NONE, ASSOCSTR_FRIENDLYDOCNAME}};
 
 fn text(key: &str, name: &str) -> Option<String> { unsafe {
     let mut b = vec![0u16; 2048]; let mut n = b.len() as u32 * 2; let hold = wide(name); let n0 = if name.is_empty() { std::ptr::null() } else { hold.as_ptr() };
@@ -111,7 +111,7 @@ pub fn offered(wake: &crate::work::Wake) -> Arc<Vec<Arc<Blank>>> {
 pub fn make(dir: &str, b: &Blank) -> Result<String, Why> {
     let data = match &b.from { From::Empty => vec![], From::Bytes(v) => v.clone(), From::Copy(p) => std::fs::read(p).map_err(|e| Why::of(e.raw_os_error().unwrap_or(0) as u32))? }; let what: String = b.words.chars().filter(|c| !c.is_control() && !r#"\/:*?"<>|"#.contains(*c)).take(80).collect(); let what = what.trim(); let _held = safe::exactly(dir)?;
     for i in 1..1000 { let n = if i == 1 { crate::fill!("New {what}||new file", what = what) } else { crate::fill!("New {what} {i}||new file", what = what, i = i) }; let n = format!("{n}.{}", b.end); let p = format!(r"{}\{n}", dir.trim_end_matches('\\')); may(&p)?;
-        match std::fs::OpenOptions::new().write(true).create_new(true).share_mode(1).open(&p) { Ok(mut f) => return f.write_all(&data).map(|_| n).map_err(|e| Why::of(e.raw_os_error().unwrap_or(0) as u32)), Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {} Err(e) => return Err(Why::of(e.raw_os_error().unwrap_or(0) as u32)) } }
+        match std::fs::OpenOptions::new().write(true).access_mode(GENERIC_WRITE | DELETE).create_new(true).share_mode(1).open(&p) { Ok(mut f) => return f.write_all(&data).map(|_| n).map_err(|e| { /* A full drive: half a file is none. */ let _ = safe::erase(&safe::Handle::new(f.into_raw_handle() as _)); Why::of(e.raw_os_error().unwrap_or(0) as u32) }), Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {} Err(e) => return Err(Why::of(e.raw_os_error().unwrap_or(0) as u32)) } }
     Err(Why::Taken)
 }
 

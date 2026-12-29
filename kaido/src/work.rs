@@ -100,6 +100,8 @@ impl Work {
         let (courier, hand) = Courier::start(tell.clone(), wake.clone(), jobs.clone(), pending.clone()); hands.push(hand); let (others, hand) = crate::others::start(tell.clone(), wake.clone()); hands.push(hand);
         Work { courier, others, news, tell, wake, jobs, pending, counting, moving, sweep, freeing, paused, over, hands }
     }
+    /// Something is being moved or copied, or waits for its turn.
+    pub fn at_work(&self) -> bool { self.busy() || self.courier.busy() }
     pub fn give(&self, d: Do) { self.pending.fetch_add(1, AcqRel); if let Some(t) = &*self.counting.lock().unwrap() { t.stop.store(true, Release); } let _ = self.jobs.send(d); }
     pub fn look(&self, ticket: u64, path: String, by: By, down: bool) { let (tell, wake) = (self.tell.clone(), self.wake.clone()); thread::spawn(move || { let r = list::read(&path).map(|mut x| { list::sort(&mut x.1, by, down); x }); match &r { Err(w) if !matches!(w, Why::Denied | Why::NotThere) => wrong(Problem::Look, *w), Ok((_, _, Some(w))) => wrong(Problem::Look, *w), _ => {} } let _ = tell.send(News::Listed(ticket, r)); wake(); }); }
     /// Whether a job for the bin is waiting or being done.

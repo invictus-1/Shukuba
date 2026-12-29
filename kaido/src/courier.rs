@@ -103,10 +103,9 @@ pub fn groups(v: impl Iterator<Item = String>) -> Vec<(String, Vec<Item>)> {
     for p in v { let p = p.trim_end_matches('\\'); let Some((d, n)) = p.rsplit_once('\\') else { continue }; if n.is_empty() { continue; } let d = if d.ends_with(':') { format!("{d}\\") } else { d.to_string() }; let i = Item { name: n.into(), dir: false, size: 0 }; match out.iter_mut().find(|g| g.0 == d) { Some(g) => g.1.push(i), None => out.push((d, vec![i])) } } out
 }
 /// A path as people write it, without the sign for long ones.
-fn plain(p: &Path) -> String { let s = p.to_string_lossy(); if let Some(r) = s.strip_prefix(r"\\?\UNC\") { format!(r"\\{r}") } else { s.strip_prefix(r"\\?\").unwrap_or(&s).to_string() } }
+fn plain(p: &Path) -> String { crate::safe::plain(&p.to_string_lossy()) }
 fn at(d: &str, n: &str) -> String { exact(&format!(r"{}\{n}", d.trim_end_matches('\\'))) }
-/// With the sign for long paths, Windows takes a path as it stands.
-fn long(p: &str) -> String { if p.starts_with(r"\\?\") { p.into() } else if let Some(r) = p.strip_prefix(r"\\") { format!(r"\\?\UNC\{r}") } else { format!(r"\\?\{p}") } }
+use crate::safe::far as long;
 /// Windows drops a point or a space at the end of a name, and `report.` would become `report`, another file.
 fn exact(p: &str) -> String { if p.split('\\').any(|c| c.ends_with(['.', ' '])) { long(p) } else { p.into() } }
 /// Where it really is: a drive can be shown as a folder, and a folder as a drive.

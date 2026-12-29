@@ -1,4 +1,6 @@
 {
+ "“{a}” isn't in the bin any more. A virus scanner may have taken it.": "“{a}”已不在回收站中，可能被杀毒软件取走了。",
+ "Not in the bin any more: “{a}” and {n} more. A virus scanner may have taken them.": "已不在回收站中：“{a}”和另外 {n} 项，可能被杀毒软件取走了。",
  "\"old harbor\"||example of a search, keep the straight quotation marks": "\"旧 港口\"",
  ".png  or  .jpg,.webp||two examples of a search": ".png  或  .jpg,.webp",
  "3D model||kind of file": "3D 模型",

@@ -130,7 +130,7 @@ impl App {
         let stops: Vec<(String, Act)> = match self.page {
             Page::Bin => vec![(tr("Kaidō's bin").into(), Act::Nothing)], Page::Problems => vec![(tr("Problems").into(), Act::Nothing)], Page::Settings => vec![(tr("Settings").into(), Act::Nothing)], Page::Names => vec![(last(&self.path).to_string(), Act::Go(self.path.clone())), (tr("New names").into(), Act::Nothing)], Page::Find => vec![(tr("Search").into(), Act::Nothing)],
             Page::Space => { let mut v = vec![]; if let Some(s) = &self.space { let mut d = s.at; if let Some(t) = &s.tree { while d != 0 { v.push((t.dir(d).to_string(), Act::Into(d))); d = t.v[d as usize].up; } } v.push((fill!("Space in {a}", a = last(&s.top)), Act::Into(0))); v.reverse(); } v }
-            Page::Folder => { let mut v = vec![]; let mut p = self.path.clone(); while !p.is_empty() { v.push((last(&p).to_string(), Act::Go(p.clone()))); match parent(&p) { Some(q) => p = q, None => break } } v.reverse(); v }
+            Page::Folder => { let mut v = vec![]; let mut p = self.path.clone(); while !p.is_empty() { let up = parent(&p); v.push((if up.is_none() && p.starts_with(r"\\") { p.trim_end_matches('\\').to_string() } else { last(&p).to_string() }, Act::Go(p.clone()))); match up { Some(q) => p = q, None => break } } v.reverse(); v }
         };
         let wide: Vec<i32> = stops.iter().enumerate().map(|(i, s)| { let f = if i + 1 == stops.len() { TITLE } else { BODY }; dot + gap + self.cv.width(f, &s.0) }).collect();
         let way = px(34.0); let mut first = 0; let sum = |f: usize| wide[f..].iter().sum::<i32>() + (wide.len() - f) as i32 * way + if f > 0 { px(30.0) } else { 0 };

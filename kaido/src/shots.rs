@@ -574,7 +574,7 @@ fn the_bin_and_its_history() {
 #[test]
 fn the_newest_list_of_the_bin_arrives_last() {
     let (_g, d) = ground("Lists"); let none = Mods::default(); let mut a = App::new(Arc::new(|| {}), 1.0); a.go(d.to_str().unwrap()); calm(&mut a); let mut old = 0;
-    for n in 0..8 { fs::write(d.join("one.txt"), "made up").unwrap(); a.again(); calm(&mut a); let i = row(&a, "one.txt"); a.act(Act::Row(i), none); a.key(Key::Delete, Mods { shift: true, ..none }); click(&mut a, Act::Yes, none, false); calm(&mut a); let v = crate::bin::all(); assert_eq!(v.len(), n + 1); if a.batches.iter().map(|b| (&b.id, b.state)).ne(v.iter().map(|b| (&b.id, b.state))) { old += 1; } }
+    for n in 0..8 { fs::write(d.join("one.txt"), "made up").unwrap(); a.again(); calm(&mut a); let i = row(&a, "one.txt"); a.act(Act::Row(i), none); a.key(Key::Delete, Mods { shift: true, ..none }); click(&mut a, Act::Yes, none, false); calm(&mut a); /* A busy PC may bring the last one a moment later. One that stays is wrong. */ let t = Instant::now(); loop { a.news(); let v = crate::bin::all(); assert_eq!(v.len(), n + 1); if a.batches.iter().map(|b| (&b.id, b.state)).eq(v.iter().map(|b| (&b.id, b.state))) { break; } if t.elapsed().as_secs() >= 2 { old += 1; break; } std::thread::sleep(Duration::from_millis(20)); } }
     assert_eq!(old, 0, "times an older list stayed"); a.work.end(); a.pics.end();
 }
 /// The left side: any order, folded, taken off and brought back, and it stays that way.

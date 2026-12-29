@@ -1,4 +1,6 @@
 {
+ "“{a}” isn't in the bin any more. A virus scanner may have taken it.": "「{a}」はもうごみ箱にありません。ウイルス対策ソフトが取り除いた可能性があります。",
+ "Not in the bin any more: “{a}” and {n} more. A virus scanner may have taken them.": "もうごみ箱にありません：「{a}」とほか {n} 個。ウイルス対策ソフトが取り除いた可能性があります。",
  "\"old harbor\"||example of a search, keep the straight quotation marks": "\"古い 港\"",
  ".png  or  .jpg,.webp||two examples of a search": ".png  または  .jpg,.webp",
  "3D model||kind of file": "3Dモデル",

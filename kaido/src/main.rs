@@ -78,6 +78,8 @@ fn main() {
         if h.is_null() { problems::note(problem_list::Problem::Page, problems::Detail::System(GetLastError() as i32)); problems::finish(); return; }
         like::load(); may_shine(h); let scale = scale(h);
         if scale != 1.0 { SetWindowPos(h, null_mut(), 0, 0, (1180.0 * scale) as i32, (760.0 * scale) as i32, SWP_NOMOVE | SWP_NOZORDER); }
+        // On a small screen, or a much enlarged one, that is more than there is room for.
+        catch::whole(h);
         theme::load(); words::load(); dress(h); saveas::load(h); bar();
         let to = h as isize; SELF.store(to, Relaxed);
         place::again(); let gave = place::gave_back();
@@ -97,7 +99,7 @@ fn main() {
         clipboard(h); catch::turn(h, place::HERE && place::is_on());
         if quiet { with(|a| a.rest()); catch::wait(h); } else { catch::appear(h, SW_SHOWDEFAULT); SetTimer(h, 1, 120, None); }
         let all = windows_sys::Win32::UI::Shell::SHChangeNotifyEntry { pidl: null_mut(), fRecursive: 1 }; let heard = windows_sys::Win32::UI::Shell::SHChangeNotifyRegister(h, windows_sys::Win32::UI::Shell::SHCNRF_ShellLevel, windows_sys::Win32::UI::Shell::SHCNE_ASSOCCHANGED as i32, OPENERS, 1, &all);
-        ear::start(bin::home()); clip::listen(h); drag::open(h as isize, over, drop_here, gone);
+        ear::start(bin::home()); clip::listen(h); drag::open(h as isize, over, drop_here, stay, gone);
         let mut m = std::mem::zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 { TranslateMessage(&m); DispatchMessageW(&m); }
         if heard != 0 { windows_sys::Win32::UI::Shell::SHChangeNotifyDeregister(heard); }
@@ -142,6 +144,13 @@ unsafe fn own_colour(h: HWND) -> Option<u32> { unsafe {
 fn given(p: &str) -> String { let p = p.split('"').next().unwrap_or(""); if p.len() == 2 && p.ends_with(':') { format!("{p}\\") } else { p.into() } }
 fn over(h: isize, x: i32, y: i32, v: &[String], k: u32, may: u32) -> u32 { if !ROLLING.swap(true, std::sync::atomic::Ordering::Relaxed) { unsafe { SetTimer(h as HWND, ROLLS, 30, None); } } let r = with(|a| a.over(x, y, v, k, may)).unwrap_or(0); after(h as HWND, true); r }
 fn drop_here(h: isize, x: i32, y: i32, v: &[String], k: u32, may: u32) -> u32 { let r = with(|a| { let r = a.over(x, y, v, k, may); a.dropped(v, r); a.over_at = None; r }).unwrap_or(0); after(h as HWND, true); r }
+/// What was dropped lies where other programs keep things for a moment. They clear it away as soon as they hear that it was taken, so they hear it once
+/// it is copied. Everything else goes on meanwhile, also the question what is to happen with a name that is there already.
+fn stay(h: isize) { unsafe {
+    let mut m: MSG = std::mem::zeroed(); while with(|a| a.work.at_work()) == Some(true) && IsWindow(h as HWND) != 0 {
+        MsgWaitForMultipleObjects(0, null(), 0, 50, QS_ALLINPUT); while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 { if m.message == WM_QUIT { PostQuitMessage(m.wParam as i32); return; } TranslateMessage(&m); DispatchMessageW(&m); }
+    }
+} }
 fn gone(h: isize) { with(|a| { a.aimed = None; a.over_at = None; a.unspring(); }); after(h as HWND, true); }
 /// While files are held, Windows' own loop swallows the wheel. This hears it, only on Kaidō's own thread and only for that long.
 unsafe extern "system" fn wheel_heard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT { unsafe {

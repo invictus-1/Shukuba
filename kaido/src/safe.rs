@@ -25,7 +25,11 @@ impl Why {
 pub type Res<T> = Result<T, Why>;
 
 pub fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
-fn long(s: &str) -> Vec<u16> { wide(&format!(r"\\?\{s}")) }
+/// With the sign for long paths, Windows takes a path as it stands. A folder on another PC has a sign of its own.
+pub fn far(p: &str) -> String { if p.starts_with(r"\\?\") { p.into() } else if let Some(r) = p.strip_prefix(r"\\") { format!(r"\\?\UNC\{r}") } else { format!(r"\\?\{p}") } }
+/// A path as people write it, without that sign.
+pub fn plain(s: &str) -> String { if let Some(r) = s.strip_prefix(r"\\?\UNC\") { format!(r"\\{r}") } else { s.strip_prefix(r"\\?\").unwrap_or(s).into() } }
+fn long(s: &str) -> Vec<u16> { wide(&far(s)) }
 
 /// Something open. It can be closed before its owner ends.
 pub struct Handle(AtomicIsize);
@@ -42,15 +46,17 @@ pub const DIR: u32 = FILE_ATTRIBUTE_DIRECTORY;
 /// A reparse point that stands for something elsewhere: a junction, a symbolic link, a mounted drive. Others, such as cloud files, are the thing itself.
 pub fn is_link(attr: u32, tag: u32) -> bool { attr & FILE_ATTRIBUTE_REPARSE_POINT != 0 && tag & 0x2000_0000 != 0 }
 
-/// Attributes, and the kind of reparse point.
-pub fn kind(h: &Handle) -> Res<(u32, u32)> { unsafe { let mut i: FILE_ATTRIBUTE_TAG_INFO = std::mem::zeroed(); if GetFileInformationByHandleEx(h.get(), FileAttributeTagInfo, &mut i as *mut _ as *mut c_void, 8) == 0 { return Err(Why::last()); } Ok((i.FileAttributes, i.ReparseTag)) } }
+/// Attributes, and the kind of reparse point. Drives with FAT or exFAT have none and don't know that question (error 87): the attributes alone say so.
+pub fn kind(h: &Handle) -> Res<(u32, u32)> { unsafe { let mut i: FILE_ATTRIBUTE_TAG_INFO = std::mem::zeroed(); if GetFileInformationByHandleEx(h.get(), FileAttributeTagInfo, &mut i as *mut _ as *mut c_void, 8) == 0 {
+    let w = Why::last(); let mut b: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed(); return if matches!(w.code(), ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER) && GetFileInformationByHandle(h.get(), &mut b) != 0 && b.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 { Ok((b.dwFileAttributes, 0)) } else { Err(w) };
+} Ok((i.FileAttributes, i.ReparseTag)) } }
 /// Where it really is, such as C:\Users\Aya\Desktop.
 pub fn real(h: &Handle) -> Res<String> { unsafe {
     let mut b = vec![0u16; 32768];
     let n = GetFinalPathNameByHandleW(h.get(), b.as_mut_ptr(), b.len() as u32, 0) as usize;
     if n == 0 || n >= b.len() { return Err(Why::last()); }
     let s = String::from_utf16(&b[..n]).map_err(|_| Why::Other(123))?;
-    Ok(s.strip_prefix(r"\\?\").unwrap_or(&s).to_string())
+    Ok(plain(&s))
 } }
 /// Opens a folder by its path, wherever that leads. Only for looking around.
 pub fn follow(path: &str) -> Res<Handle> { open(path, 0) }
@@ -124,6 +130,8 @@ pub fn put(h: &Handle, dir: &Handle, name: &str) -> Res<()> { unsafe {
 pub fn erase(h: &Handle) -> Res<()> { unsafe {
     let i = FILE_DISPOSITION_INFO_EX { Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE };
     let ok = SetFileInformationByHandle(h.get(), FileDispositionInfoEx, &i as *const _ as *const c_void, 4) != 0;
+    // Sticks with FAT or exFAT, and many a network drive, only know the old way.
+    let ok = ok || matches!(GetLastError(), ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER) && { let i = FILE_DISPOSITION_INFO { DeleteFile: true as _ }; SetFileInformationByHandle(h.get(), FileDispositionInfo, &i as *const _ as *const c_void, size_of::<FILE_DISPOSITION_INFO>() as u32) != 0 };
     let r = if ok { Ok(()) } else { Err(Why::last()) };
     h.close();
     r

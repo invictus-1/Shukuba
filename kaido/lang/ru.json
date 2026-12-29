@@ -1,4 +1,6 @@
 {
+ "“{a}” isn't in the bin any more. A virus scanner may have taken it.": "«{a}» больше нет в корзине. Возможно, это забрал антивирус.",
+ "Not in the bin any more: “{a}” and {n} more. A virus scanner may have taken them.": "Больше нет в корзине: «{a}» и ещё {n}. Возможно, это забрал антивирус.",
  "\"old harbor\"||example of a search, keep the straight quotation marks": "\"старая гавань\"",
  ".png  or  .jpg,.webp||two examples of a search": ".png  или  .jpg,.webp",
  "3D model||kind of file": "3D-модель",

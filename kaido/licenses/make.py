@@ -1,5 +1,5 @@
 """Writes THIRD-PARTY.txt: every library that is built into Kaidō, with its own licence text. Offline: python -X utf8 licenses/make.py"""
-import json, pathlib, subprocess
+import json, pathlib, subprocess, sys
 H = pathlib.Path(__file__).parent; T = 'x86_64-pc-windows-msvc'
 m = json.loads(subprocess.run(['cargo', 'metadata', '--offline', '--format-version', '1', '--filter-platform', T], cwd=H.parent, capture_output=True, text=True, encoding='utf-8', timeout=100, check=True).stdout)
 P = {p['id']: p for p in m['packages']}; N = {n['id']: n for n in m['resolve']['nodes']}; seen, todo = set(), [m['resolve']['root']]
@@ -21,4 +21,7 @@ hash_ = H.parent/'../../飛脚/vendor/HashLib4CPP/LICENSE'
 out += ['=' * 80, 'HashLib4CPP (MIT), checksums in Hikyaku\'s engine', '-' * 80, hash_.read_text('utf-8', errors='replace').replace('\r\n', '\n').strip(), '']
 out += ['=' * 80, 'The standard library of Rust (MIT OR Apache-2.0) https://github.com/rust-lang/rust', '-' * 80, 'Copyright (c) The Rust Project Contributors. The text of the MIT licence is the same as above.', '']
 out += ['=' * 80, 'The letters in the window', '-' * 80, (H.parent/'assets/LICENSES.txt').read_text('utf-8').replace('\r\n', '\n').strip(), '']
-(H/'THIRD-PARTY.txt').write_text('\n'.join(out), 'utf-8', newline='\n'); print(len(seen), 'packages;', len(texts), 'texts; without a file:', missing)
+new = '\n'.join(out)
+if '--check' in sys.argv:
+    same = (H/'THIRD-PARTY.txt').read_text('utf-8') == new; print('ok   THIRD-PARTY.txt is up to date' if same else 'BAD  THIRD-PARTY.txt is old: python -X utf8 licenses/make.py'); sys.exit(not same)
+(H/'THIRD-PARTY.txt').write_text(new, 'utf-8', newline='\n'); print(len(seen), 'packages;', len(texts), 'texts; without a file:', missing)

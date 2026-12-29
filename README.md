@@ -35,6 +35,10 @@ Only if you switch it on, under Settings, With Windows. Then folders, drives, Wi
 
 What stays Windows' own: the desktop, the taskbar, and the "Save as" windows of other programs. A bar under those can take you to a folder that is open in Kaidō.
 
+### Where it holds back
+
+Kaidō only deletes what it can bring back. So on drives without NTFS, as most USB sticks and SD cards are, and in network folders it shows, opens and copies, but doesn't delete. What lies directly in the root of a drive, beside `Windows` for example, stays as it is too; everything inside folders works. A folder whose files lie only in a cloud has to be downloaded before it can be deleted or moved out of there.
+
 ## Noren
 
 ![Noren's menu in the look Curtain: pinned programs, files opened last, folders](docs/noren-curtain.png)
@@ -67,15 +71,17 @@ Off at first, one switch in the settings. Then Noren's taskbar lies in the place
 
 If it ever fails three times in two minutes, or as soon as you switch it off, Windows' own taskbar is back. Only if every part of Noren is ended by hand at the same moment, in Task Manager for example, nobody is left to bring it back: then start Noren again, or run **Back to Windows.cmd**.
 
+Not in it yet: the battery of a laptop. Quick settings, notifications and the calendar are still Windows' own.
+
 ### In the Start menu's place
 
-Noren answers the Windows key and lays its own sign over the Start button. Both can be switched off, each by itself. No file of Windows is changed and nothing is loaded into Explorer. Windows' own menu is always there with Ctrl + Esc. If Noren fails three times in two minutes, it leaves the key to Windows, and **Back to Windows.cmd** does that at any time. It starts with Windows only if you tick that; then it comes right after you sign in, before the other programs.
+Noren answers the Windows key and lays its own sign over the Start button. Both can be switched off, each by itself. No file of Windows is changed and nothing is loaded into Explorer. Windows' own menu is always there with Ctrl + Esc, and while a program with administrator rights is in front, the Windows key opens it too. If Noren fails three times in two minutes, it leaves the key to Windows, and **Back to Windows.cmd** does that at any time. It starts with Windows only if you tick that; then it comes right after you sign in, before the other programs.
 
 ## Installing
 
 ![Kaidō's setup, with a courier under the moon](docs/kaido-setup.png)
 
-Take `Kaido-Setup-….exe` or `Noren-Setup-….exe` from the [newest release](https://github.com/invictus-1/Shukuba/releases/latest). Both are only for your own account and need no administrator; if you let Noren start with Windows, Windows may ask for one once. Removing works like with every program, under Windows' settings. Kaidō leaves its bin where it is and tells you.
+Take `Kaido-Setup-….exe` or `Noren-Setup-….exe` from the [newest release](https://github.com/invictus-1/Shukuba/releases/latest). They need 64-bit Windows 11, or Windows 10 from version 1703. So far they were tested on Windows 11 only. Both are only for your own account and need no administrator; if you let Noren start with Windows, Windows may ask for one once. Removing works like with every program, under Windows' settings. Kaidō leaves its bin where it is and tells you.
 
 The setups aren't signed for Windows, so SmartScreen may warn you the first time. Every setup has a `.sig` beside it, made with the suite's key; the programs check it before they offer an update.
 
@@ -85,7 +91,7 @@ Nothing is counted, sent or collected. The programs go online for one thing only
 
 ## Building it
 
-Rust, and Hikyaku's source in a folder `飛脚` beside this one: Kaidō uses its engine for copying. Then `pwsh -File build.ps1` in `kaido`, which puts the setup into `kaido/dist`, and the same in `noren`, which needs nothing else.
+Rust, and Hikyaku's source in a folder `飛脚` beside this one: Kaidō uses its engine for copying. Then `pwsh -File build.ps1` in `kaido`, which puts the setup into `kaido/dist`, and `pwsh -File build.ps1 -Release` in `noren`, which needs nothing else.
 
 ## Licence
 

@@ -8,7 +8,7 @@ while todo:
     if i in seen: continue
     seen.add(i); todo += [d['pkg'] for d in N[i]['deps'] if any(k['kind'] is None for k in d['dep_kinds'])]
 texts, missing = {}, []
-for p in sorted((P[i] for i in seen), key=lambda p: p['name']):
+for p in sorted((P[i] for i in seen), key=lambda p: (p['name'], p['version'])):
     if p['source'] is None: continue
     d = pathlib.Path(p['manifest_path']).parent; f = sorted(x for x in d.iterdir() if x.is_file() and x.name.upper().startswith(('LICENSE', 'LICENCE', 'COPYING', 'UNLICENSE', 'NOTICE')))
     # Of several licences to choose from, MIT is the one taken; anything else stays whole.

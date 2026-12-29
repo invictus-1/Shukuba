@@ -53,11 +53,26 @@ fn names_stay_fresh() {
     // Damaged in any place: never used.
     let f = file(&h, n.letter); let good = fs::read(&f).unwrap(); for _ in 0..60 { let mut b = good.clone(); let i = r(b.len() as u64) as usize; b[i] ^= 1 << r(8); fs::write(&f, &b).unwrap(); assert!(Names::load(&h, n.letter).is_none()); } fs::write(&f, &good[..good.len() / 2]).unwrap(); assert!(Names::load(&h, n.letter).is_none()); fs::write(&f, b"").unwrap(); assert!(Names::load(&h, n.letter).is_none());
 }
+/// Nobody searches for a while, but Kaidō listens: the next search only reads what changed, however far Windows' own notes reach.
+#[test]
+fn heard_while_nobody_searched() {
+    let d = made("heard"); let h = d.parent().unwrap().parent().unwrap().join("heard home"); for i in 0..12 { fs::create_dir_all(d.join(format!("set {i}/deep"))).unwrap(); fs::write(d.join(format!("set {i}/deep/item.txt")), "x").unwrap(); }
+    let first = read(&d); let c = first.letter; crate::ear::again(&h); first.save(&h).unwrap(); let kept = Names::load(&h, c).unwrap(); assert!(kept.due.is_empty() && crate::ear::behind(c) == Some(0));
+    let look = || { let mut n = Names::load(&h, c).unwrap(); let at = n.at; n.hear(); (n.at > at, n.due.len(), { assert!(n.follows()); let l = RwLock::new(n); follow(&l).unwrap(); let n = l.into_inner().unwrap(); right(&n, &d); n }) };
+    fs::write(d.join("set 3/deep/new.png"), "x").unwrap(); fs::rename(d.join("set 4"), d.join("set 5/set 4")).unwrap(); fs::remove_dir_all(d.join("set 6")).unwrap(); crate::ear::listen(); let (on, due, _) = look(); assert!(on && due >= 4);
+    // Kaidō ends and starts again: it goes on from what it wrote down.
+    crate::ear::end(); fs::write(d.join("set 7/between.txt"), "x").unwrap(); crate::ear::again(&h); assert!(crate::ear::behind(c).unwrap() >= 4); fs::create_dir_all(d.join("made/after/it")).unwrap(); crate::ear::listen(); let (on, _, n) = look(); assert!(on && ask(&n, "between").len() == 1);
+    // What was written down is damaged, or belongs to another list: it begins where the list ends.
+    crate::ear::end(); let f = file(&h, c).with_extension("heard"); let good = fs::read(&f).unwrap(); for i in [3, 20, good.len() - 12, good.len() - 1] { let mut b = good.clone(); b[i] ^= 4; fs::write(&f, b).unwrap(); crate::ear::again(&h); assert_eq!(crate::ear::behind(c), Some(0)); look(); }
+    fs::write(&f, &good).unwrap(); crate::ear::again(&h); n.save(&h).unwrap(); assert!(crate::ear::behind(c) == Some(0) && !f.exists()); fs::write(&f, &good).unwrap(); crate::ear::again(&h); assert_eq!(crate::ear::behind(c), Some(0)); look();
+    // Something was missed: nobody pretends to know.
+    crate::ear::missed(c); crate::ear::listen(); assert!(crate::ear::behind(c).is_none() && !f.exists()); look();
+}
 /// How fast it is with very many. `cargo test --release many_names -- --ignored`
 #[test]
 #[ignore]
 fn many_names() {
-    let mut n = Names { letter: 'Q', ..Default::default() }; let words = ["harbour", "Lantern", "item", "写真", "report", "backup", "Texture", "sound", "map", "chapter"]; let ends = ["png", "txt", "uasset", "dll", "json", "jpg", "rs", "flac"]; let all = 5_000_000u32; let dirs = 400_000u32; let mut x = 88172645463325252u64; let mut r = |n: u64| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x % n };
+    let mut n = Names { letter: 'Q', ..Default::default() }; let words = ["harbour", "Lantern", "item", "写真", "report", "backup", "Texture", "sound", "map", "chapter"]; let ends = ["png", "txt", "uasset", "dll", "json", "jpg", "rs", "flac"]; let big = std::env::var_os("KAIDO_BIG").is_some(); let (all, dirs) = if big { (9_600_000u32, 1_200_000u32) } else { (5_000_000, 400_000) }; let mut x = 88172645463325252u64; let mut r = |n: u64| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x % n };
     let t = Instant::now(); for d in 0..dirs { n.id.push(d as u64 + 1); n.up.push(0); n.own.push(NONE); n.first.push(0); n.count.push(0); n.gone.push(false); }
     let mut kid = 1; for d in 0..dirs { n.first[d as usize] = n.t.len() as u32; let c = all / dirs; for k in 0..c { let is = k == 0 && kid < dirs; let s = if is { format!("{} {}", words[r(10) as usize], kid) } else { format!("{} {} {}.{}", words[r(10) as usize], words[r(10) as usize], r(100_000), ends[r(8) as usize]) }; let u: Vec<u16> = s.encode_utf16().collect(); n.t.add(d, &Line { name: &u, id: 0, size: r(1 << 30), time: EPOCH + r(1 << 53) as i64, attr: if is { DIR } else { 32 }, tag: 0 }); if is { n.own[kid as usize] = n.t.len() as u32 - 1; n.up[kid as usize] = kid / 8; kid += 1; } } n.count[d as usize] = c; }
     n.made(); println!("made {} in {:.1} s, {} MB of names", n.len(), t.elapsed().as_secs_f64(), n.t.text.len() >> 20); let h = crate::bin::home().join("kept"); let t = Instant::now(); n.save(&h).unwrap(); let s = t.elapsed(); let t = Instant::now(); let n = Names::load(&h, 'Q').unwrap(); println!("saved {:.2} s, read back {:.2} s, {} MB", s.as_secs_f64(), t.elapsed().as_secs_f64(), fs::metadata(file(&h, 'Q')).unwrap().len() >> 20);
@@ -102,3 +117,15 @@ fn changes_during_the_walk() {
     // The same with the changes held back until after the walk, as the ear would hand them over.
     let n = read(&d); let l = RwLock::new(n); let one = l.read().unwrap().id[0]; fs::write(d.join("only heard.txt"), "x").unwrap(); { let mut n = l.write().unwrap(); let h = top_of(n.letter).ok().unwrap(); n.at = journal(&h).unwrap().NextUsn; n.due.insert(one); let home = d.join("home"); n.save(&home).unwrap(); let c = n.letter; assert!(Names::load(&home, c).is_none_or(|k| k.at == 0)); fs::remove_dir_all(&home).unwrap(); } follow(&l).unwrap(); right(&l.read().unwrap(), &d);
 }
+/// What a walk costs, with so many at once. Only reads. KAIDO_LOOK: where. Prints numbers only.
+#[test]
+#[ignore]
+fn what_a_walk_costs() {
+    fn cpu() -> (f64, f64) { unsafe { let mut t: [FILETIME; 4] = std::mem::zeroed(); let [a, b, k, u] = &mut t; windows_sys::Win32::System::Threading::GetProcessTimes(windows_sys::Win32::System::Threading::GetCurrentProcess(), a, b, k, u); let s = |f: &FILETIME| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as f64 / 1e7; (s(k), s(u)) } }
+    let top = std::env::var("KAIDO_LOOK").unwrap(); let c = top.chars().next().unwrap(); for how in std::env::var("KAIDO_WAYS").unwrap_or("p8,p4,p8,p4".into()).split(',') { let hands: usize = how[1..].parse().unwrap(); let (k, u) = cpu(); let t = Instant::now(); let n = Names::read(c, &top, &Walk::default(), hands).unwrap(); let (k2, u2) = cpu(); println!("{how}: {} names, {} folders, {:.2} s, processor {:.1} s in Windows, {:.1} s of its own", n.len(), n.id.len(), t.elapsed().as_secs_f64(), k2 - k, u2 - u); }
+}
+/// How far back the drives' journals reach. Prints numbers only.
+#[test]
+#[ignore]
+fn how_far_back() { for c in ['C', 'D', 'E', 'F', 'G'] { if let Some(j) = top_of(c).ok().as_ref().and_then(journal) { println!("{c}: holds {} MB of {} MB at most, {} MB since it began", (j.NextUsn - j.FirstUsn) >> 20, j.MaximumSize >> 20, j.NextUsn >> 20); }
+    if let Ok(h) = top_of(c) { if let Some(j) = journal(&h) { let t = Instant::now(); let mut at = j.FirstUsn; let v = since(&h, j.UsnJournalID, &mut at); println!("   all of it read in {:.0} ms: {:?} folders", t.elapsed().as_secs_f64() * 1e3, v.map(|v| v.len())); thread::sleep(Duration::from_secs(8)); if let Some(k) = journal(&h) { println!("   {} KB more in 8 s", (k.NextUsn - j.NextUsn) >> 10); } } } } }

@@ -1,5 +1,5 @@
 //! Copying and moving with made-up files. "Another drive" is played on one drive here: the order itself says that it is a move by copying. With a real second drive: `courier-test.ps1`.
-use crate::{app::*, bin::*, courier::Order, safe_test::ground};
+use crate::{app::*, bin::*, courier::{all_ours, Order}, safe_test::ground};
 use std::{fs, os::windows::fs::OpenOptionsExt, path::Path, sync::{atomic::Ordering::*, Arc}, time::{Duration, Instant}};
 
 fn rest(a: &App) -> bool { a.work.courier.busy() || a.work.busy() || a.pics.busy() || a.waits.is_some() }
@@ -32,7 +32,7 @@ fn copying() {
     fs::write(y.join("one.txt"), "mine").unwrap(); a.act(Act::Paste, Mods::default()); until(&mut a, |a| a.question.is_some()); shot(&mut a, &out, "42 there already"); a.key(Key::Enter, Mods::default()); assert!(a.question.is_some(), "too soon after it appeared"); a.key(Key::Escape, Mods::default()); calm(&mut a); assert!(a.question.is_none() && text(y.join("one.txt")) == "mine" && fs::read_dir(&y).unwrap().count() == 3, "{}", said(&a));
     // Leave them out, then keep both. The one that was there stays in any case, and there is no undo for a mixture.
     a.act(Act::Paste, Mods::default()); until(&mut a, |a| a.question.is_some()); a.act(Act::No, Mods::default()); calm(&mut a); assert!(text(y.join("one.txt")) == "mine" && fs::read_dir(&y).unwrap().count() == 3 && said(&a).contains("3 files were left out"), "{}", said(&a));
-    a.act(Act::Paste, Mods::default()); until(&mut a, |a| a.question.is_some()); a.act(Act::Yes, Mods::default()); calm(&mut a); assert!(text(y.join("one.txt")) == "mine" && fs::read_dir(&y).unwrap().count() == 5, "{}", said(&a)); assert_eq!(a.undo_words().unwrap(), "Undo copying"); undo(&mut a); assert!(text(y.join("one.txt")) == "mine" && said(&a).contains("changed since"), "somebody worked on it, so it stays: {}", said(&a)); assert!(fs::read_dir(&y).unwrap().count() == 5);
+    a.act(Act::Paste, Mods::default()); until(&mut a, |a| a.question.is_some()); a.act(Act::Yes, Mods::default()); calm(&mut a); assert!(text(y.join("one.txt")) == "mine" && fs::read_dir(&y).unwrap().count() == 5, "{}", said(&a)); assert_eq!(a.undo_words().unwrap(), "Undo copying"); undo(&mut a); assert!(said(&a).contains("can't be taken back") && fs::read_dir(&y).unwrap().count() == 5, "{}", said(&a)); undo(&mut a); assert!(text(y.join("one.txt")) == "mine" && said(&a).contains("changed since"), "somebody worked on it, so it stays: {}", said(&a)); assert!(fs::read_dir(&y).unwrap().count() == 5);
     // Into itself: refused, in words.
     a.act(Act::Up, Mods::default()); calm(&mut a); pick(&mut a, "Boats"); a.key(Key::Letter('C'), CTRL); a.go(d.join("Boats").join("Small").to_str().unwrap()); calm(&mut a); a.act(Act::Paste, Mods::default()); calm(&mut a); assert!(said(&a).contains("into itself"), "{}", said(&a)); assert!(a.lefts.is_empty() && fs::read_dir(home().join("Transfers")).unwrap().count() == 0, "names pile up");
     a.work.end(); a.pics.end();
@@ -146,4 +146,25 @@ fn nothing_gets_lost() {
     // Dropped on the bin: what was dragged goes, although something else is chosen by now.
     for n in ["Drag.txt", "Keep.txt"] { fs::write(to.join(n), n).unwrap(); } a.again(); calm(&mut a); pick(&mut a, "Drag.txt"); a.draw(1180, 760); let v = vec![to.join("Drag.txt").to_string_lossy().into_owned()]; let r = a.hits.iter().find(|h| h.1 == Act::Bin).unwrap().0; a.own = true; a.over(r.x + 5, r.y + 5, &v, 0, 3); assert!(a.aimed.is_some()); pick(&mut a, "Keep.txt"); a.dropped(&v, 2); calm(&mut a); assert!(!to.join("Drag.txt").exists() && to.join("Keep.txt").exists(), "{}", said(&a));
     a.work.end(); a.pics.end();
+}
+
+/// What a copy leaves behind is said as it is: what can't be taken back, what somebody else put there, and what was damaged meanwhile.
+#[test]
+fn only_what_is_true() {
+    let (_g, d) = ground("Lock"); let to = d.join("There"); fs::create_dir_all(to.join("A")).unwrap(); fs::write(to.join("A/own.txt"), "own").unwrap(); fs::create_dir(d.join("A")).unwrap(); fs::write(d.join("A/x.txt"), "x").unwrap(); fs::write(d.join("old.txt"), "old").unwrap(); let mut a = open(&d);
+    // Into a folder that was there: Ctrl + Z says so, and leaves the deletion before it alone. The next one is for that.
+    pick(&mut a, "old.txt"); a.key(Key::Delete, Mods::default()); calm(&mut a); assert!(!d.join("old.txt").exists()); a.work.courier.give(Order { gone: false, ..order(&d, &["A"], &to) }); calm(&mut a); assert!(text(to.join("A/x.txt")) == "x", "{}", said(&a)); undo(&mut a); assert!(said(&a).contains("can't be taken back") && !d.join("old.txt").exists() && text(to.join("A/x.txt")) == "x", "{}", said(&a)); undo(&mut a); assert!(d.join("old.txt").exists());
+    // For good, and one of them is open: nobody hears that the other one is in the bin.
+    fs::write(d.join("go.txt"), "g").unwrap(); let lock = fs::OpenOptions::new().read(true).share_mode(0).open(d.join("old.txt")).unwrap(); a.again(); calm(&mut a); pick(&mut a, "go.txt"); let i = a.shown.iter().position(|i| a.rows[*i as usize].name == "old.txt").unwrap(); a.act(Act::Row(i), CTRL); a.key(Key::Delete, Mods { shift: true, ..Default::default() }); a.act(Act::Yes, Mods::default()); let t = Instant::now(); let mut heard = String::new(); while t.elapsed() < Duration::from_secs(6) && !heard.contains("stayed") { a.news(); a.alive(); heard = said(&a); std::thread::sleep(Duration::from_millis(1)); } assert!(heard.contains("deleted for good, 1 stayed"), "{heard}"); drop(lock); calm(&mut a);
+    // Something finished is damaged before it goes on: the originals stay.
+    fs::create_dir(d.join("B")).unwrap(); fs::write(d.join("B/done.txt"), "right").unwrap(); fs::write(d.join("B/late.txt"), "late").unwrap(); let lock = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(d.join("B/late.txt")).unwrap(); a.work.courier.give(order(&d, &["B"], &to)); calm(&mut a); assert_eq!(a.lefts.len(), 1, "{}", said(&a)); let c = to.join("B/done.txt"); assert_eq!(text(&c), "right");
+    let when = fs::metadata(&c).unwrap().modified().unwrap(); fs::write(&c, "wrong").unwrap(); fs::OpenOptions::new().write(true).open(&c).unwrap().set_modified(when).unwrap(); drop(lock); a.act(Act::GoOn, Mods::default()); calm(&mut a); assert!(text(d.join("B/done.txt")) == "right" && d.join("B/late.txt").exists() && said(&a).contains("isn't the same as its original") && said(&a).contains("still where they were"), "{}", said(&a));
+    // Somebody put something into the copy while it was being made, or worked on it.
+    let e = |n: &str, size: u64| hikyaku::transfer::Entry { source: d.join(n), target: to.join("C").join(n), size, status: "Copied".into(), hash: String::new(), detail: String::new() }; fs::create_dir(to.join("C")).unwrap(); fs::write(to.join("C/one.txt"), "one").unwrap(); let (one, now) = (e("one.txt", 3), std::time::SystemTime::now()); let root = to.to_str().unwrap(); assert!(all_ours(root, "C", &[&one], now)); fs::write(to.join("C/theirs.txt"), "t").unwrap(); assert!(!all_ours(root, "C", &[&one], now)); fs::remove_file(to.join("C/theirs.txt")).unwrap(); assert!(!all_ours(root, "C", &[&one], now - Duration::from_secs(60)));
+    a.work.end(); a.pics.end();
+}
+/// Whoever wants the settings forgotten gets rid of every file Kaidō writes.
+#[test]
+fn every_setting_is_forgotten() {
+    let mut n = 0; for f in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("src")).unwrap().flatten() { let name = f.file_name().into_string().unwrap(); if name.contains("_test") || name == "shots.rs" { continue; } let s = fs::read_to_string(f.path()).unwrap(); for p in s.split("home().join(\"").skip(1) { let p = p.split('"').next().unwrap(); if p.ends_with(".txt") && p != "trace.txt" { n += 1; assert!(crate::setup::OURS.contains(&p), "{p} of {name}"); } } } assert!(n > 8, "{n}");
 }

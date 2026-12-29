@@ -119,7 +119,7 @@ fn carry(mut o: Order, on: Option<&Left>, h: &Haul, dir: &Path, tell: &Sender<Ne
     // The same folder by another name, a drive made from a folder for example. Nothing has to move there.
     if let Some(to) = real(&o.to).filter(|_| o.gone && on.is_none()).map(|t| t.to_lowercase()) { let all = o.groups.clone(); o.groups.retain(|g| real(&g.0).is_none_or(|d| d.to_lowercase() != to));
         if o.groups.is_empty() { let n = all.iter().map(|g| g.1.len()).sum(); return (Done { order: Order { groups: all, ..o }, files: 0, bytes: 0, took: Duration::ZERO, stopped: false, failed: 0, first: None, skipped: 0, wrong: Some(tr("It is in this folder already.").into()), tops: vec![], batches: vec![], stayed: n, lacks: None }, vec![]); } }
-    let c = &*h.ctl; let t = Instant::now(); let sources: Vec<PathBuf> = o.groups.iter().flat_map(|(d, v)| v.iter().map(move |i| PathBuf::from(at(d, &i.name)))).collect();
+    let c = &*h.ctl; let t = Instant::now(); let began = std::time::SystemTime::now(); let sources: Vec<PathBuf> = o.groups.iter().flat_map(|(d, v)| v.iter().map(move |i| PathBuf::from(at(d, &i.name)))).collect();
     let old: HashSet<String> = sources.iter().filter_map(|p| p.file_name()).filter(|n| fs::symlink_metadata(at(&o.to, &n.to_string_lossy())).is_ok()).map(|n| n.to_string_lossy().to_lowercase()).collect();
     let before: HashSet<String> = if on.is_none() { transfer::pending(dir).map_or(HashSet::new(), |v| v.iter().map(|p| p.id().to_string()).collect()) } else { HashSet::new() };
     let r = fs::create_dir_all(dir).and_then(|_| match on {
@@ -136,23 +136,32 @@ fn carry(mut o: Order, on: Option<&Left>, h: &Haul, dir: &Path, tell: &Sender<Ne
     // Stopped by hand: nobody wants to go on with it, so its unfinished pieces go. What is finished stays.
     if stopped && h.by_hand.load(Acquire) { if let Ok(v) = transfer::pending(dir) { for p in v { let mine = match on { Some(l) => l.id == p.id(), None => !before.contains(p.id()) }; if mine { let _ = transfer::forget(dir, p.id(), false); } } } }
     let bad = log.iter().find(|e| e.status == "Failed"); if bad.is_some() || (r.is_err() && !stopped) { note(Problem::Carry, match &r { Err(e) => e.raw_os_error().map_or(Detail::None, Detail::System), Ok(_) => Detail::None }); }
+    // What was finished before the interruption is read once more, before its originals leave: the drive may have been damaged meanwhile.
+    let sure = match on { Some(l) if o.gone && r.is_ok() => { let ok = transfer::recheck(dir, &l.id, c).is_ok(); let again = std::mem::take(&mut *c.log.lock().unwrap()); again_whole(ok, &again) } _ => true };
+    if !sure && !c.is_stopped() { note(Problem::Carry, Detail::None); }
     let gap = if on.is_some() && r.is_ok() { missing(&o, &log) } else { (0, None) };
-    let good: Vec<&Entry> = log.iter().filter(|e| is_ok(e)).collect(); let tops = if on.is_some() { vec![] } else { tops(&o, &good, &old, log.iter().all(is_ok)) };
-    let (away, lacks) = if o.gone && r.is_ok() { settled(&o, &log) } else { (vec![], None) };
+    let good: Vec<&Entry> = log.iter().filter(|e| is_ok(e)).collect(); let tops = if on.is_some() { vec![] } else { tops(&o, &good, &old, log.iter().all(is_ok), began) };
+    let (away, lacks) = if o.gone && r.is_ok() && sure { settled(&o, &log) } else { (vec![], None) };
     let n: usize = o.groups.iter().map(|g| g.1.len()).sum(); let stayed = if o.gone { n - away.iter().map(|g| g.1.len()).sum::<usize>() } else { 0 };
-    (Done { files: good.len(), bytes: good.iter().map(|e| e.size).sum(), took: t.elapsed(), stopped, lacks, failed: log.iter().filter(|e| e.status == "Failed").count() + gap.0, first: bad.map(|e| (e.source.file_name().unwrap_or_default().to_string_lossy().into_owned(), e.detail.clone())).or(gap.1), skipped: log.iter().filter(|e| e.status == "Skipped").count(), wrong: r.err().filter(|_| !stopped).map(|e| ours(&e.to_string())), tops, batches: vec![], stayed, order: o }, away)
+    (Done { files: good.len(), bytes: good.iter().map(|e| e.size).sum(), took: t.elapsed(), stopped, lacks, failed: log.iter().filter(|e| e.status == "Failed").count() + gap.0, first: bad.map(|e| (e.source.file_name().unwrap_or_default().to_string_lossy().into_owned(), e.detail.clone())).or(gap.1), skipped: log.iter().filter(|e| e.status == "Skipped").count(), wrong: if sure || c.is_stopped() { r.err().filter(|_| !stopped).map(|e| ours(&e.to_string())) } else { Some(tr("A copy that was finished earlier isn't the same as its original any more.").into()) }, tops, batches: vec![], stayed, order: o }, away)
 }
 fn finish(d: Done, away: Away, h: &Haul, over: &AtomicBool, say: &dyn Fn(News), jobs: &Sender<Do>, pending: &AtomicUsize, settling: &Arc<AtomicUsize>) {
     if over.load(Acquire) && h.ctl.is_stopped() { return; }
     if away.is_empty() { say(News::Carried(d)); } else { pending.fetch_add(1, AcqRel); let _ = jobs.send(Do::Settle(d, away, Busy::new(settling))); }
 }
+fn again_whole(ok: bool, log: &[Entry]) -> bool { ok && log.iter().all(|e| e.status == "Matched") }
+/// Whether nothing in it came from somebody else while it was being copied: taking the copy back would take that along.
+pub(crate) fn all_ours(root: &str, n: &str, good: &[&Entry], began: std::time::SystemTime) -> bool {
+    let late = began.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| (d.as_nanos() / 100) as u64) + 116_444_736_000_000_000 + 20_000_000; let p = PathBuf::from(long(&at(root, n))); let Ok(m) = fs::symlink_metadata(&p) else { return false }; let mut t = Tree::default(); if !walk(&p, &m, &mut t) { return false; }
+    let mine: HashMap<String, u64> = good.iter().map(|e| (plain(&e.target).to_lowercase(), e.size)).collect(); t.files.iter().all(|(p, size, time)| *time <= late && mine.get(&plain(p).to_lowercase()) == Some(size))
+}
 /// What stands at the destination now and wasn't there before. Nothing at all if something went into a folder that was there.
-fn tops(o: &Order, good: &[&Entry], old: &HashSet<String>, whole: bool) -> Vec<(Item, u64)> {
+fn tops(o: &Order, good: &[&Entry], old: &HashSet<String>, whole: bool, began: std::time::SystemTime) -> Vec<(Item, u64)> {
     let root = transfer::resolve_existing(Path::new(&o.to)).map_or(o.to.clone(), |p| plain(&p)); let root = root.trim_end_matches('\\').to_lowercase(); let mut seen: HashSet<String> = HashSet::new(); let mut names = vec![];
     for e in good { let p = plain(&e.target); let v: Vec<&str> = p.split('\\').collect(); let k = root.split('\\').count(); if v.len() <= k || v[..k].join("\\").to_lowercase() != root { return vec![]; } let n = v[k]; if old.contains(&n.to_lowercase()) { return vec![]; } if seen.insert(n.to_lowercase()) { names.push(n.to_string()); } }
     // An empty folder leaves no entry behind.
     if whole { for (d, i) in o.groups.iter().flat_map(|g| g.1.iter().map(move |i| (&g.0, i))) { let l = i.name.to_lowercase(); if !old.contains(&l) && !seen.contains(&l) && Path::new(&at(d, &i.name)).is_dir() && Path::new(&at(&o.to, &i.name)).is_dir() { seen.insert(l); names.push(i.name.clone()); } } }
-    names.into_iter().map(|n| { let m = fs::symlink_metadata(at(&o.to, &n)).ok()?; let k = mark(&o.to, &n)?; Some((Item { dir: m.is_dir(), size: if m.is_dir() { 0 } else { m.len() }, name: n }, k)) }).collect::<Option<Vec<_>>>().unwrap_or_default()
+    names.into_iter().map(|n| { let m = fs::symlink_metadata(at(&o.to, &n)).ok()?; let k = mark(&o.to, &n)?; if !all_ours(&root, &n, good, began) { return None; } Some((Item { dir: m.is_dir(), size: if m.is_dir() { 0 } else { m.len() }, name: n }, k)) }).collect::<Option<Vec<_>>>().unwrap_or_default()
 }
 /// The things whose every file has arrived and is still the same as its copy, each with its mark. Whatever is new or changed since
 /// then keeps its whole thing where it is, and so does a file that failed or was left out. Also one that carries what the other drive can't hold.

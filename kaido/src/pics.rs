@@ -9,11 +9,17 @@ use windows::{core::{Result, HSTRING}, Win32::{Graphics::Imaging::*, System::Com
 pub type Key = (String, i64, u64, (i32, i32));
 pub struct Pic { pub w: i32, pub h: i32, pub px: Vec<u32> }
 #[derive(Default)]
-pub struct Shared { wants: VecDeque<Key>, /** Being made, or made and not taken yet. */ doing: HashSet<Key>, pub done: Vec<(Key, Option<Pic>)>, pub over: bool }
-impl Shared { /// The next one for a hand: what comes from outside, or what is read in here.
+pub struct Shared { wants: VecDeque<Key>, /** Being made, or made and not taken yet. */ doing: HashSet<Key>, pub done: Vec<(Key, Option<Pic>)>, pub over: bool, /** How many hands there are: for what is read in here, and for what comes from outside. */ pub hands: [u8; 2] }
+impl Shared {
+    fn any(&self, outside: bool) -> bool { self.wants.iter().any(|k| far(&k.0) == outside) }
+    /// True: it goes home.
+    pub fn leaves(&mut self) -> bool { let r = !self.any(true); if r { self.hands[1] -= 1; } r }
+    /// The next one for a hand: what comes from outside, or what is read in here.
     pub fn next(&mut self, outside: bool) -> Option<Key> { let i = self.wants.iter().position(|k| far(&k.0) == outside)?; let k = self.wants.remove(i)?; self.doing.insert(k.clone()); Some(k) } }
 fn far(p: &str) -> bool { snaps::how(crate::list::end(&p.to_lowercase())).is_some() }
-pub struct Pics { s: Arc<(Mutex<Shared>, Condvar)>, have: HashMap<Key, (Option<Pic>, u64)>, turn: u64, bytes: usize, on: [bool; 2], wake: Wake }
+pub struct Pics { s: Arc<(Mutex<Shared>, Condvar)>, have: HashMap<Key, (Option<Pic>, u64)>, turn: u64, bytes: usize, wake: Wake }
+/// A hand with nothing to do for so long goes home.
+pub const HOME: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 /// More than this is forgotten again, what was seen longest ago first.
 const MOST: usize = 90 << 20;
 
@@ -35,7 +41,7 @@ pub fn begin() { loop { while HOLD.load(SeqCst) > 0 { thread::sleep(Duration::fr
 pub fn done() { READING.fetch_sub(1, SeqCst); }
 
 impl Pics {
-    pub fn new(wake: Wake) -> Pics { Pics { s: Arc::new((Mutex::new(Shared::default()), Condvar::new())), have: HashMap::new(), turn: 0, bytes: 0, on: [false; 2], wake } }
+    pub fn new(wake: Wake) -> Pics { Pics { s: Arc::new((Mutex::new(Shared::default()), Condvar::new())), have: HashMap::new(), turn: 0, bytes: 0, wake } }
     /// None: not there yet. Some(None): there is no picture to be had.
     pub fn get(&self, k: &Key) -> Option<Option<&Pic>> { self.have.get(k).map(|p| p.0.as_ref()) }
     /// What is wanted now, most important first. Older wishes are dropped.
@@ -43,11 +49,12 @@ impl Pics {
         self.turn += 1; let turn = self.turn;
         for k in &v { if let Some(p) = self.have.get_mut(k) { p.1 = turn; } }
         let mut s = self.s.0.lock().unwrap(); s.wants = v.into_iter().filter(|k| !self.have.contains_key(k) && !s.doing.contains(k)).collect();
-        if s.wants.is_empty() { return; } let some = [false, true].map(|o| s.wants.iter().any(|k| far(&k.0) == o)); drop(s); let half = thread::available_parallelism().map_or(4, |n| n.get() / 2);
+        if s.wants.is_empty() || s.over { return; } let some = [false, true].map(|o| s.wants.iter().any(|k| far(&k.0) == o)); let half = thread::available_parallelism().map_or(4, |n| n.get() / 2);
         // Every hand for outside has a helper of its own, so there are few.
-        for (i, n) in [(0, half.clamp(2, 8)), (1, half.clamp(1, 4))] { if some[i] && !self.on[i] { self.on[i] = true; for _ in 0..n { let (s, w) = (self.s.clone(), self.wake.clone()); thread::spawn(move || if i == 0 { hand(&s, &w) } else { snaps::hand(&s, &w) }); } } }
-        self.s.1.notify_all();
+        for (i, n) in [(0, half.clamp(2, 8)), (1, half.clamp(1, 4))] { if some[i] { while (s.hands[i] as usize) < n { s.hands[i] += 1; let (s, w) = (self.s.clone(), self.wake.clone()); thread::spawn(move || if i == 0 { hand(&s, &w) } else { snaps::hand(&s, &w) }); } } }
+        drop(s); self.s.1.notify_all();
     }
+    #[cfg(test)] pub fn hands(&self) -> [u8; 2] { self.s.0.lock().unwrap().hands }
     /// Takes in what was made. True if there is something new.
     pub fn take(&mut self) -> bool {
         let done = { let mut s = self.s.0.lock().unwrap(); let d = std::mem::take(&mut s.done); for (k, _) in &d { s.doing.remove(k); } d };
@@ -58,6 +65,8 @@ impl Pics {
     }
     /// What didn't work is tried again.
     pub fn retry(&mut self) { self.have.retain(|_, p| p.0.is_some()); }
+    /// Nobody looks: the pictures leave the memory. They are made again when somebody does.
+    pub fn forget(&mut self) { self.wish(vec![]); self.have = HashMap::new(); self.bytes = 0; }
     pub fn busy(&self) -> bool { let s = self.s.0.lock().unwrap(); !s.wants.is_empty() || !s.doing.is_empty() }
     pub fn end(&mut self) { let mut s = self.s.0.lock().unwrap(); s.over = true; s.wants.clear(); drop(s); self.s.1.notify_all(); }
 }
@@ -66,7 +75,7 @@ impl Drop for Pics { fn drop(&mut self) { self.end(); } }
 fn hand(s: &(Mutex<Shared>, Condvar), wake: &Wake) {
     let f: Option<IWICImagingFactory> = unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok() };
     loop {
-        let k = { let mut g = s.0.lock().unwrap(); loop { if g.over { return; } if let Some(k) = g.next(false) { break k; } g = s.1.wait(g).unwrap(); } };
+        let k = { let mut g = s.0.lock().unwrap(); loop { if g.over { return; } if let Some(k) = g.next(false) { break k; } let (a, t) = s.1.wait_timeout(g, HOME).unwrap(); g = a; if t.timed_out() && !g.any(false) { g.hands[0] -= 1; return; } } };
         let p = f.as_ref().and_then(|f| read(&k.0).and_then(|b| make(f, &b, k.3).ok()));
         s.0.lock().unwrap().done.push((k, p)); wake();
     }

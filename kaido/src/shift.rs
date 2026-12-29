@@ -20,25 +20,25 @@ pub fn shift(from: &str, to: &str, v: &[(Item, String)]) -> Shifted {
     let mut out = Out::default(); let all = |w: Why| Shifted { done: vec![], failed: v.iter().map(|i| (i.0.name.clone(), w)).collect() };
     if from.get(..1).map(|c| c.to_uppercase()) != to.get(..1).map(|c| c.to_uppercase()) { return all(Why::OtherDrive); }
     let (src, dst) = match (exactly(from), exactly(to)) { (Ok(a), Ok(b)) => (a, b), (Err(w), _) | (_, Err(w)) => return all(w) };
-    let t = Instant::now(); let low = format!("{}\\", to.trim_end_matches('\\')).to_lowercase(); let same = v.len() > 1 && from.eq_ignore_ascii_case(to);
+    let t = std::cell::Cell::new(Instant::now()); let low = format!("{}\\", to.trim_end_matches('\\')).to_lowercase(); let same = v.len() > 1 && from.eq_ignore_ascii_case(to);
     let one = |i: &Item, new: &String| -> Res<()> {
         (|| {
             if !good(new) && *new != i.name { return Err(Why::Other(123)); }
             may(&at(from, &i.name))?; may(&at(to, new))?;
             if i.dir && low.starts_with(&format!("{}\\", at(from, &i.name)).to_lowercase()) { return Err(Why::Inside); }
-            hold(t, || { let h = child(&src, &i.name)?; if (safe::kind(&h)?.0 & safe::DIR != 0) != i.dir { return Err(Why::Changed); } put(&h, &dst, new) })
+            hold(t.get(), || { let h = child(&src, &i.name)?; if (safe::kind(&h)?.0 & safe::DIR != 0) != i.dir { return Err(Why::Changed); } put(&h, &dst, new) })
         })()
     };
-    let mut note = |k: usize, r: Res<()>| match r { Ok(()) => out.done.push((k, v[k].1.clone())), Err(w) => out.failed.push((v[k].0.name.clone(), w)) }; let mut o = Shifted::default();
+    let mut note = |k: usize, r: Res<()>| match r { Ok(()) => out.done.push((k, v[k].1.clone())), Err(w) => out.failed.push((v[k].0.name.clone(), w)) }; let mut lost = vec![]; let mut o = Shifted::default();
     for ring in if same { turns(v) } else { (0..v.len()).map(|i| (vec![i], false)).collect() } {
         if !ring.1 { for k in ring.0 { let r = one(&v[k].0, &v[k].1); note(k, r); } continue; }
         // They change names in a circle. The first one steps aside for a moment. If one of them can't, all of them go back.
-        let first = ring.0[0]; let mut done: Vec<(Item, String)> = vec![]; let aside = Item { name: format!("{}.kaido-{}", v[first].0.name.chars().take(200).collect::<String>(), std::process::id()), ..v[first].0.clone() };
+        let first = ring.0[0]; let mut done: Vec<(usize, Item, String)> = vec![]; let aside = Item { name: format!("{}.kaido-{}", v[first].0.name.chars().take(200).collect::<String>(), std::process::id()), ..v[first].0.clone() };
         let steps = std::iter::once((first, v[first].0.clone(), aside.name.clone())).chain(ring.0[1..].iter().map(|k| (*k, v[*k].0.clone(), v[*k].1.clone()))).chain(std::iter::once((first, aside.clone(), v[first].1.clone())));
-        let mut bad = None; for (k, i, new) in steps { match one(&i, &new) { Ok(()) => done.push((i, new)), Err(w) => { bad = Some((k, w)); break; } } }
-        if let Some((k, w)) = bad { for (i, new) in done.into_iter().rev() { let _ = one(&Item { name: new, ..i.clone() }, &i.name); } for j in ring.0 { note(j, Err(if j == k { w } else { Why::Stopped })); } } else { for j in ring.0 { note(j, Ok(())); } }
+        let mut bad = None; for (k, i, new) in steps { match one(&i, &new) { Ok(()) => done.push((k, i, new)), Err(w) => { bad = Some((k, w)); break; } } }
+        if let Some((k, w)) = bad { /* The way back has a time of its own. One that can't go back is told by the name it has now. */ let mut stuck = std::collections::HashMap::new(); for (j, i, new) in done.into_iter().rev() { if stuck.contains_key(&j) { continue; } t.set(Instant::now()); if let Err(w) = one(&Item { name: new.clone(), ..i.clone() }, &i.name) { stuck.insert(j, (new, w)); } } for j in ring.0 { match stuck.remove(&j) { Some(x) => lost.push(x), None => note(j, Err(if j == k { w } else { Why::Stopped })) } } } else { for j in ring.0 { note(j, Ok(())); } }
     }
-    let Out { mut done, failed } = out; done.sort_by_key(|d| d.0); o.done = done.into_iter().map(|(k, n)| (v[k].0.clone(), n)).collect(); o.failed = failed; o
+    let Out { mut done, failed } = out; done.sort_by_key(|d| d.0); o.done = done.into_iter().map(|(k, n)| (v[k].0.clone(), n)).collect(); o.failed = lost.into_iter().chain(failed).collect(); o
 }
 #[derive(Default)] struct Out { done: Vec<(usize, String)>, failed: Vec<(String, Why)> }
 /// New names in one folder, in an order in which each one is free by the time it is needed. True: these go round in a circle.

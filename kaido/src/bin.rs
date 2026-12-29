@@ -14,7 +14,7 @@ pub enum State { Here, /** Being deleted for good. */ Going, Gone(u64), Back(u64
 #[derive(Clone, Debug)]
 pub struct Batch { pub id: String, /** The bin it is in. */ pub bin: String, pub from: String, pub when: u64, pub items: Vec<Item>, pub state: State, /** Files and bytes, once counted. */ pub sum: Option<(u64, u64)> }
 #[derive(Debug, Default)]
-pub struct Report { pub id: String, pub moved: usize, pub failed: Vec<(String, Why)> }
+pub struct Report { pub id: String, pub moved: usize, pub failed: Vec<(String, Why)>, /** The folder it was in had gone, and is there again. */ pub made: bool }
 
 pub fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 
@@ -182,25 +182,33 @@ fn many(n: usize, f: impl Fn(usize) -> Res<()> + Sync) -> Vec<Res<()>> {
     if n < 3 { work(); } else { thread::scope(|s| for _ in 0..8.min(n) { s.spawn(work); }); }
     out.into_inner().unwrap()
 }
-/// Removes the folder of a deletion that holds nothing any more.
-fn clear(dir: &Handle) { let _ = safe::child(dir, "note.txt").and_then(|h| erase(&h)); let _ = safe::child(dir, "count.txt").and_then(|h| erase(&h)); let _ = erase(dir); }
+/// Removes the folder of a deletion that holds nothing any more. False: there is still something in it, so its note stays too.
+fn clear(dir: &Handle) -> bool { let mut more = false; if safe::list(dir, |e| { let n = String::from_utf16_lossy(e.name); more |= !matches!(n.as_str(), "." | ".." | "note.txt" | "count.txt"); }).is_err() || more { return false; } let _ = safe::child(dir, "note.txt").and_then(|h| erase(&h)); let _ = safe::child(dir, "count.txt").and_then(|h| erase(&h)); let _ = erase(dir); true }
 fn open_batch(b: &Batch) -> Res<(Handle, Handle)> { if !is_id(&b.id) { return Err(Why::Changed); } let bh = exactly(&b.bin)?; let h = safe::child_dir(&bh, &b.id)?; Ok((bh, h)) }
 
+/// The folder something goes back to. If that has gone meanwhile it is made anew, and with it what is missing above it.
+fn way_back(path: &str) -> Res<(Handle, Vec<Handle>)> {
+    match exactly(path) { Err(Why::NotThere) => {} r => return r.map(|h| (h, vec![])) }
+    let Some((up, name)) = path.trim_end_matches('\\').rsplit_once('\\').filter(|x| !x.1.is_empty()) else { return Err(Why::NoDrive) }; let up = if up.len() == 2 { format!("{up}\\") } else { up.into() };
+    let (h, mut made) = way_back(&up)?; let new = safe::new_dir(&h, name)?; made.push(h); Ok((new, made))
+}
 /// Puts everything of a deletion back where it was. Never over something that is there now.
 pub fn back(b: &Batch) -> Report {
     let all = |w: Why| Report { id: b.id.clone(), failed: b.items.iter().map(|i| (i.name.clone(), w)).collect(), ..Default::default() };
     let (_bh, h) = match open_batch(b) { Ok(x) => x, Err(w) => return all(w) };
-    let to = match exactly(&b.from) { Ok(h) => h, Err(w) => return all(w) };
+    let (to, made) = match way_back(&b.from) { Ok(h) => h, Err(w) => return all(w) };
     let t = Instant::now();
     let r = many(b.items.len(), |i| loop {
-        let r = safe::child(&h, &i.to_string()).and_then(|x| put(&x, &to, &b.items[i].name));
+        let r = safe::child(&h, &i.to_string()).and_then(|x| put(&x, &to, &b.items[i].name).map_err(|w| /* Its folder went that very moment. The thing itself is still here. */ if w == Why::NotThere { Why::Changed } else { w }));
         if matches!(r, Err(Why::Denied | Why::InUse)) && t.elapsed() < Duration::from_secs(2) { thread::sleep(Duration::from_millis(100)); continue; }
         return r;
     });
-    let mut rep = Report { id: b.id.clone(), ..Default::default() };
+    let mut rep = Report { id: b.id.clone(), made: !made.is_empty(), ..Default::default() };
     let mut left = 0;
     for (i, r) in r.into_iter().enumerate() { match r { Ok(()) => rep.moved += 1, /* never got here, or is back already */ Err(Why::NotThere) => {} Err(w) => { left += 1; rep.failed.push((b.items[i].name.clone(), w)); } } }
-    if left == 0 { remember(&Batch { state: State::Back(now()), ..b.clone() }); clear(&h); }
+    if left == 0 { if clear(&h) { remember(&Batch { state: State::Back(now()), ..b.clone() }); } else { rep.failed.push((String::new(), Why::Changed)); } }
+    // Nothing came: then no empty folders stay behind either.
+    if rep.moved == 0 && rep.made { rep.made = false; let _ = erase(&to); drop(to); for h in made.iter().rev().take(made.len() - 1) { let _ = erase(h); } }
     rep
 }
 
@@ -221,7 +229,7 @@ pub fn finish(bin: &str, name: &str, t: &Tally) -> bool {
     let Ok(h) = exactly(bin).and_then(|b| safe::child_dir(&b, name)) else { return false };
     let old = fs::read_to_string(past().join(format!("{id}.txt"))).ok().and_then(|s| read_note(id, bin, &s));
     sweep(h, t);
-    let gone = !t.stopped() && matches!(exactly(bin).and_then(|b| safe::child_dir(&b, name)), Err(Why::NotThere));
+    let gone = !t.stopped() && /* A drive that was pulled out is no proof. */ matches!(exactly(bin), Ok(b) if matches!(safe::child_dir(&b, name), Err(Why::NotThere)));
     if let (true, Some(b)) = (gone, old) { remember(&Batch { state: State::Gone(now()), ..b }); }
     gone
 }
@@ -248,7 +256,7 @@ pub fn all() -> Vec<Batch> {
     for (p, h) in bins() {
         let mut ids = vec![];
         let r = safe::list(&h, |e| { let n = String::from_utf16_lossy(e.name); if is_id(&n) { ids.push(n); } }); torn += r.is_err_and(|w| w.torn()) as usize;
-        for id in ids { let d = format!(r"{p}\{id}"); let s = note_in(&d); torn += s.as_ref().is_err_and(torn_code) as usize; if let Some(mut b) = s.ok().and_then(|s| read_note(&id, &p, &s)) { b.sum = fs::read_to_string(format!(r"{d}\count.txt")).ok().and_then(|s| two(&s)); v.push(b); } }
+        for id in ids { let d = format!(r"{p}\{id}"); let s = note_in(&d); torn += s.as_ref().is_err_and(torn_code) as usize; if let Some(mut b) = s.ok().and_then(|s| read_note(&id, &p, &s)) { /* A bin belongs to its own drive, and that can have another letter by now. */ if b.from.as_bytes().get(1) == Some(&b':') && p.as_bytes().get(1) == Some(&b':') { b.from.replace_range(..1, &p[..1]); } b.sum = fs::read_to_string(format!(r"{d}\count.txt")).ok().and_then(|s| two(&s)); v.push(b); } }
     }
     let mut old: Vec<Batch> = fs::read_dir(past()).into_iter().flatten().flatten().filter_map(|e| { let n = e.file_name().into_string().ok()?; let id = n.strip_suffix(".txt").filter(|i| is_id(i))?; read_note(id, "", &fs::read_to_string(e.path()).ok()?) }).collect();
     old.sort_by(|a, b| b.id.cmp(&a.id));

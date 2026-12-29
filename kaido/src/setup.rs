@@ -99,6 +99,8 @@ fn older(it: &Path, p: &Place, me: &Path) -> bool {
     let low = |p: &Path| p.to_string_lossy().to_lowercase(); let name = it.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default(); if !name.starts_with("kaido") || name.contains("setup") || low(it) == low(&p.exe()) && low(me) != low(&p.exe()) { return false; }
     /* A drive that isn't there says nothing about the file. */ if !it.exists() { return it.ancestors().last().is_some_and(|d| d.exists()); } matches!((made_as(it), made_as(me)), (Some((a, v)), Some((b, w))) if a == b && a.starts_with("Kaid") && v < w)
 }
+/// Another program is a Kaidō too, and from after this one.
+pub fn newer(it: &Path, me: &Path) -> bool { matches!((made_as(it), made_as(me)), (Some((a, v)), Some((b, w))) if a == b && a.starts_with("Kaid") && v > w) }
 /// What a program calls itself, and its version.
 fn made_as(at: &Path) -> Option<(String, [u16; 4])> { use windows_sys::Win32::Storage::FileSystem::*; unsafe {
     let f = wide(&at.to_string_lossy()); let n = GetFileVersionInfoSizeW(f.as_ptr(), null_mut()); if n == 0 || n > 1 << 20 { return None; } let mut b = vec![0u8; n as usize]; if GetFileVersionInfoW(f.as_ptr(), 0, n, b.as_mut_ptr() as _) == 0 { return None; }
@@ -180,6 +182,8 @@ pub fn install(p: &Place, me: &Path, desktop: Option<bool>) -> Result<Installed,
 #[derive(Debug, Default, PartialEq, Clone, Copy)]
 pub struct Kept { pub bin: usize, pub copies: usize, pub going: usize }
 pub fn kept(p: &Place) -> Kept { Kept { bin: bin::all().iter().filter(|b| b.state == bin::State::Here).map(|b| b.items.len()).sum(), copies: fs::read_dir(p.home.join("Transfers")).map_or(0, |d| d.flatten().count()), going: bin::waiting().len() } }
+/// Every file of settings Kaidō writes beside its folders. Some of them hold paths, so whoever wants them forgotten gets rid of all.
+pub(crate) const OURS: [&str; 21] = ["theme.txt", "accents.txt", "language.txt", "settings.txt", "views.txt", "views.new", "lists.txt", "folder views.txt", "folder order.txt", "columns.txt", "widths.txt", "menu hidden.txt", "side.txt", "often.txt", "open folders.txt", "save key.txt", "place.txt", "place before.txt", "gave back.txt", "last look.txt", "Licences.txt"];
 /// Takes the program away, and the list of names, which is made anew any time. `everything`: the settings too.
 pub fn remove(p: &Place, everything: bool) -> Result<(), Stop> {
     if !p.plain() { return Err(Stop::Link); } close_open(&p.exe())?;
@@ -187,7 +191,7 @@ pub fn remove(p: &Place, everything: bool) -> Result<(), Stop> {
     if !cfg!(test) { let _ = place::turn(false); } aside(p).map_err(|e| Stop::Held(e.raw_os_error().unwrap_or(0)))?; if !cfg!(test) { unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(LISTED).as_ptr()); } }
     unlink(p, &p.menu); if let Some(d) = &p.desktop { unlink(p, d); } let _ = gone(&p.fresh()); let _ = gone(&p.program.join(BACK)); let _ = fs::remove_dir(&p.program);
     for d in ["Names", "Opening", LOGO].iter().chain(everything.then_some(&"Problems")) { clear(&p.home.join(d)); }
-    if everything { for f in ["theme.txt", "language.txt", "views.txt", "views.new", "folder views.txt", "folder order.txt", "columns.txt", "save key.txt", "place.txt", "place before.txt", "gave back.txt"] { let _ = gone(&p.home.join(f)); } }
+    if everything { for f in OURS { let _ = gone(&p.home.join(f)); } }
     // These two go only when they are empty.
     for d in ["Bin", "History", "Transfers"] { let _ = fs::remove_dir(p.home.join(d)); } let _ = fs::remove_dir(&p.home); Ok(())
 }

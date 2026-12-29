@@ -4,7 +4,7 @@
 //! changed since. An ordinary program gets no names from the journal, only the number of the folder, and that folder is read again.
 //! The list is kept in Kaidō's own folder and never leaves this PC. Only names, sizes and dates are read, no file is ever opened.
 use crate::{list::{self, Sort}, safe::{self, Handle, Why, DIR}};
-use std::{collections::{HashMap, HashSet}, ffi::c_void, fs, io::Write, path::PathBuf, ptr::{null, null_mut}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::*}, Mutex, RwLock}, thread, time::Duration};
+use std::{collections::{HashMap, HashSet}, ffi::c_void, fs, io::{Read, Write}, path::PathBuf, ptr::{null, null_mut}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::*}, Mutex, RwLock}, thread, time::Duration};
 use windows_sys::Win32::{Foundation::*, Storage::FileSystem::*, System::{Ioctl::*, IO::DeviceIoControl}};
 
 pub const NONE: u32 = u32::MAX;
@@ -23,10 +23,14 @@ pub struct Names {
     // The folders. 0 is the top.
     id: Vec<u64>, up: Vec<u32>, /** Its own line among the things. */ own: Vec<u32>, first: Vec<u32>, count: Vec<u32>, gone: Vec<bool>,
     // Made from the rest.
-    of: HashMap<u64, u32>, void: Vec<u64>, voids: usize, slow: Vec<u32>, /** Not there any more, or above it something isn't. */ dead: Vec<bool>, /** Belongs to Windows or a program: comes last. */ quiet: Vec<bool>, /** Folders came, went or moved. */ shaken: bool, /** Not kept yet. */ pub changed: AtomicBool,
+    of: HashMap<u64, u32, std::hash::BuildHasherDefault<Quick>>, void: Vec<u64>, voids: usize, slow: Vec<u32>, /** Not there any more, or above it something isn't. */ dead: Vec<bool>, /** Belongs to Windows or a program: comes last. */ quiet: Vec<bool>, /** Folders came, went or moved. */ shaken: bool, /** Not kept yet. */ pub changed: AtomicBool,
     /** Folders that were damaged when the drive was walked: what is in them is missing here. Kept in a small file of its own beside the list. */ pub torn: Vec<String>,
 }
 
+/// Puts the numbers of folders in order. They come from the drive itself, so nobody has to be kept out by a slower way.
+#[derive(Default)]
+struct Quick(u64);
+impl std::hash::Hasher for Quick { fn finish(&self) -> u64 { self.0 } fn write(&mut self, b: &[u8]) { for c in b { self.write_u64(*c as u64); } } fn write_u64(&mut self, n: u64) { let x = (self.0 ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15); self.0 = x ^ x >> 32; } }
 const EPOCH: i64 = 119_600_064_000_000_000;
 fn short(t: i64) -> u32 { ((t - EPOCH) / 10_000_000).clamp(0, u32::MAX as i64) as u32 }
 fn long(t: u32) -> i64 { if t == 0 { 0 } else { t as i64 * 10_000_000 + EPOCH } }
@@ -70,12 +74,12 @@ impl Things {
 
 // ---- the journal ----
 
-fn top_of(letter: char) -> Result<Handle, u32> { unsafe { let h = CreateFileW(safe::wide(&format!(r"\\?\{letter}:\")).as_ptr(), FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, null_mut()); if h == INVALID_HANDLE_VALUE { Err(GetLastError()) } else { Ok(Handle::new(h)) } } }
-fn journal(h: &Handle) -> Option<USN_JOURNAL_DATA_V0> { unsafe { let mut j: USN_JOURNAL_DATA_V0 = std::mem::zeroed(); let mut n = 0; (DeviceIoControl(h.get(), FSCTL_QUERY_USN_JOURNAL, null(), 0, &mut j as *mut _ as _, size_of::<USN_JOURNAL_DATA_V0>() as u32, &mut n, null_mut()) != 0).then_some(j) } }
+pub(crate) fn top_of(letter: char) -> Result<Handle, u32> { unsafe { let h = CreateFileW(safe::wide(&format!(r"\\?\{letter}:\")).as_ptr(), FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, null_mut()); if h == INVALID_HANDLE_VALUE { Err(GetLastError()) } else { Ok(Handle::new(h)) } } }
+pub(crate) fn journal(h: &Handle) -> Option<USN_JOURNAL_DATA_V0> { unsafe { let mut j: USN_JOURNAL_DATA_V0 = std::mem::zeroed(); let mut n = 0; (DeviceIoControl(h.get(), FSCTL_QUERY_USN_JOURNAL, null(), 0, &mut j as *mut _ as _, size_of::<USN_JOURNAL_DATA_V0>() as u32, &mut n, null_mut()) != 0).then_some(j) } }
 const NAMES: u32 = USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE | USN_REASON_RENAME_OLD_NAME | USN_REASON_RENAME_NEW_NAME | USN_REASON_HARD_LINK_CHANGE;
 const SIZES: u32 = USN_REASON_DATA_EXTEND | USN_REASON_DATA_TRUNCATION | USN_REASON_DATA_OVERWRITE;
 /// The folders in which something changed since `at`. None: the journal doesn't reach back that far any more.
-fn since(h: &Handle, id: u64, at: &mut i64) -> Option<HashSet<u64>> { unsafe {
+pub(crate) fn since(h: &Handle, id: u64, at: &mut i64) -> Option<HashSet<u64>> { unsafe {
     let mut v = HashSet::new(); let mut b = vec![0u64; 32768];
     loop {
         let r = READ_USN_JOURNAL_DATA_V0 { StartUsn: *at, ReasonMask: NAMES | SIZES, ReturnOnlyOnClose: 0, Timeout: 0, BytesToWaitFor: 0, UsnJournalID: id }; let mut n = 0;
@@ -162,6 +166,8 @@ impl Names {
     pub fn has_journal(&self) -> bool { self.journal != 0 }
     /// Whether what happened since can still be learned.
     pub fn follows(&self) -> bool { self.journal != 0 && top_of(self.letter).ok().as_ref().and_then(journal).is_some_and(|j| j.UsnJournalID == self.journal && self.at >= j.FirstUsn && self.at <= j.NextUsn) }
+    /// Takes over what was heard while nobody searched, so it goes on from there.
+    pub fn hear(&mut self) { if let Some((v, at)) = crate::ear::heard(self.letter, self.journal, self.at) { self.due.extend(v); self.at = at; } }
     // ---- kept on the drive ----
 
     /// Without what is gone. Numbers of things and folders change.
@@ -176,7 +182,7 @@ impl Names {
     /// A fresh copy, once too much in this one is only left over from before.
     pub fn tidied(&self, most: usize) -> Option<Names> { if self.voids < self.len() / 3 + most { return None; } let mut n = self.tidy(); n.made(); n.changed.store(true, Relaxed); Some(n) }
     pub fn save(&self, home: &std::path::Path) -> std::io::Result<()> {
-        if self.voids > 0 || self.gone.iter().any(|g| *g) { let n = self.tidy(); n.write(home)?; } else { self.write(home)?; } self.changed.store(false, Relaxed);
+        if self.voids > 0 || self.gone.iter().any(|g| *g) { let n = self.tidy(); n.write(home)?; } else { self.write(home)?; } self.changed.store(false, Relaxed); crate::ear::anew(self.letter, self.journal, if self.due.is_empty() { self.at } else { 0 });
         let p = file(home, self.letter).with_extension("torn"); if self.torn.is_empty() { let _ = fs::remove_file(p); } else { let _ = fs::write(p, self.torn.join("\n")); } Ok(())
     }
     fn write(&self, home: &std::path::Path) -> std::io::Result<()> {
@@ -187,10 +193,12 @@ impl Names {
     }
     /// The kept list. None if there is none, or if anything about it is wrong: then the drive is walked again.
     pub fn load(home: &std::path::Path, letter: char) -> Option<Names> {
-        let b = fs::read(file(home, letter)).ok()?; let (b, s) = b.split_at_checked(b.len().checked_sub(8)?)?; let mut sum = Sum::new(); 
-        let mut b = b.strip_prefix(MAGIC)?; sum.add(MAGIC); let mut cut = |n: usize| -> Option<&[u8]> { let (x, y) = b.split_at_checked(n)?; b = y; sum.add(x); Some(x) };
-        let h: Vec<u64> = back(cut(48)?); if h[0] != letter as u64 { return None; } let (text, n, d) = (h[3] as usize, h[4] as usize, h[5] as usize); if text > u32::MAX as usize || n > 2 * MOST || d > n + 1 || d == 0 { return None; }
-        let size = back(cut(n * 8)?); let id = back(cut(d * 8)?); let mut four = |k: usize| -> Option<Vec<u32>> { Some(back(cut(k * 4)?)) }; let (off, dir, time, attr, up, own, first, count) = (four(n)?, four(n)?, four(n)?, four(n)?, four(d)?, four(d)?, four(d)?, four(d)?); let text = cut(text)?.to_vec(); if !b.is_empty() || sum.0.to_le_bytes() != s { return None; }
+        let mut f = fs::File::open(file(home, letter)).ok()?; let all = f.metadata().ok()?.len(); let mut sum = Sum::new(); let mut m = [0u8; MAGIC.len()]; f.read_exact(&mut m).ok()?; if m != *MAGIC { return None; } sum.add(&m);
+        // Straight to where it belongs, so it never lies in the memory twice.
+        fn part<T: Copy + Default>(f: &mut fs::File, sum: &mut Sum, n: usize) -> Option<Vec<T>> { let mut v = vec![T::default(); n]; let b = unsafe { std::slice::from_raw_parts_mut(v.as_mut_ptr() as *mut u8, std::mem::size_of_val(&v[..])) }; f.read_exact(b).ok()?; sum.add(b); Some(v) }
+        let h: Vec<u64> = part(&mut f, &mut sum, 6)?; if h[0] != letter as u64 { return None; } let (text, n, d) = (h[3] as usize, h[4] as usize, h[5] as usize); if text > u32::MAX as usize || n > 2 * MOST || d > n + 1 || d == 0 { return None; }
+        if all != (MAGIC.len() + 48 + n * 24 + d * 24 + text + 8) as u64 { return None; }
+        let size = part(&mut f, &mut sum, n)?; let id = part(&mut f, &mut sum, d)?; let mut four = |k: usize| part::<u32>(&mut f, &mut sum, k); let (off, dir, time, attr, up, own, first, count) = (four(n)?, four(n)?, four(n)?, four(n)?, four(d)?, four(d)?, four(d)?, four(d)?); let text: Vec<u8> = part(&mut f, &mut sum, text)?; let mut s = [0u8; 8]; f.read_exact(&mut s).ok()?; if sum.0.to_le_bytes() != s { return None; }
         // The sum was right, so this is what was written. Still nothing may lead outside, whatever wrote it.
         let good = off.windows(2).all(|w| w[0] < w[1]) && off.last().is_none_or(|o| (*o as usize) < text.len()) && (n == 0) == text.is_empty() && text.last().is_none_or(|x| *x == 0) && off.iter().skip(1).all(|o| text[*o as usize - 1] == 0) && dir.iter().all(|x| (*x as usize) < d) && up.iter().enumerate().all(|(i, x)| (*x as usize) < d && (i == 0) == (*x as usize == i)) && own.iter().all(|x| *x == NONE || (*x as usize) < n) && first.iter().zip(&count).all(|(a, c)| *a as usize + *c as usize <= n) && std::str::from_utf8(&text).is_ok();
         if !good { return None; } let mut s = Names { letter, journal: h[1], at: h[2] as i64, t: Things { text, off, dir, size, time, attr }, id, up, own, first, count, gone: vec![false; d], ..Default::default() }; if !s.whole() { return None; } s.made(); s.torn = fs::read_to_string(file(home, letter).with_extension("torn")).map_or(vec![], |t| t.lines().map(String::from).collect()); Some(s)
@@ -224,13 +232,13 @@ pub fn follow(l: &RwLock<Names>) -> Option<bool> {
 fn number(h: &Handle) -> u64 { unsafe { let mut i: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed(); if GetFileInformationByHandle(h.get(), &mut i) == 0 { 0 } else { (i.nFileIndexHigh as u64) << 32 | i.nFileIndexLow as u64 } } }
 /// Folders whose contents people rarely look for.
 fn still(n: &[u8], top: bool) -> bool { let is = |s: &str| n.eq_ignore_ascii_case(s.as_bytes()); if top && ["Windows", "Program Files", "Program Files (x86)", "ProgramData", "Windows.old", "$WinREAgent", "Recovery"].iter().any(|s| is(s)) { return true; } n.first() == Some(&b'.') || ["AppData", "node_modules", "__pycache__", "target"].iter().any(|s| is(s)) }
-const MAGIC: &[u8] = b"Kaido names 1\n\0\0";
+pub(crate) const MAGIC: &[u8] = b"Kaido names 1\n\0\0";
 pub fn file(home: &std::path::Path, c: char) -> PathBuf { home.join("Names").join(format!("{c}.names")) }
-fn raw<T: Copy>(v: &[T]) -> &[u8] { unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) } }
-fn back<T: Copy + Default>(b: &[u8]) -> Vec<T> { let n = b.len() / size_of::<T>(); let mut v = vec![T::default(); n]; unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), v.as_mut_ptr() as *mut u8, n * size_of::<T>()); } v }
+pub(crate) fn raw<T: Copy>(v: &[T]) -> &[u8] { unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) } }
+pub(crate) fn back<T: Copy + Default>(b: &[u8]) -> Vec<T> { let n = b.len() / size_of::<T>(); let mut v = vec![T::default(); n]; unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), v.as_mut_ptr() as *mut u8, n * size_of::<T>()); } v }
 /// Tells a damaged file. Not a lock against anybody.
-struct Sum(u64);
-impl Sum { fn new() -> Sum { Sum(0x9e37_79b9_7f4a_7c15) } fn add(&mut self, b: &[u8]) { let mut s = self.0 ^ b.len() as u64; let (w, r) = b.as_chunks::<8>(); for x in w { s = (s ^ u64::from_le_bytes(*x)).wrapping_mul(0x9fb2_1c65_1e98_df25).rotate_left(29); } for x in r { s = (s ^ *x as u64).wrapping_mul(0x9fb2_1c65_1e98_df25).rotate_left(29); } self.0 = s; } }
+pub(crate) struct Sum(pub u64);
+impl Sum { pub fn new() -> Sum { Sum(0x9e37_79b9_7f4a_7c15) } pub fn add(&mut self, b: &[u8]) { let mut s = self.0 ^ b.len() as u64; let (w, r) = b.as_chunks::<8>(); for x in w { s = (s ^ u64::from_le_bytes(*x)).wrapping_mul(0x9fb2_1c65_1e98_df25).rotate_left(29); } for x in r { s = (s ^ *x as u64).wrapping_mul(0x9fb2_1c65_1e98_df25).rotate_left(29); } self.0 = s; } }
 
 // ---- finding ----
 

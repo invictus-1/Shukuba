@@ -115,6 +115,12 @@ fn back_again() {
     // Interrupted while deleting for good: the rest goes the next time.
     let r = away(s(&d), &v, &Tally::default()); let b = find(&r.id); give_up(&b).unwrap(); assert!(back(&b).moved == 0); let t = Tally::default(); t.stop.store(true, std::sync::atomic::Ordering::Relaxed); assert!(!finish(&b.bin, &format!("{}.going", b.id), &t));
     assert!(matches!(find(&r.id).state, State::Going)); let w = waiting(); assert_eq!(w.len(), 1); assert!(finish(&w[0].0, &w[0].1, &Tally::default())); assert!(matches!(find(&r.id).state, State::Gone(_))); assert!(waiting().is_empty());
+    // The folder it was in has gone meanwhile: that comes back too, with what is above it. Never over a file of that name.
+    let deep = d.join("gone").join("deep"); fs::create_dir_all(&deep).unwrap(); fs::write(deep.join("kept.txt"), "kept").unwrap(); let r = away(s(&deep), &[item("kept.txt", false)], &Tally::default()); fs::remove_dir_all(d.join("gone")).unwrap();
+    fs::write(d.join("gone"), "a file").unwrap(); let q = back(&find(&r.id)); assert_eq!((q.moved, q.failed.len(), q.made), (0, 1, false)); assert_eq!(fs::read_to_string(d.join("gone")).unwrap(), "a file"); fs::remove_file(d.join("gone")).unwrap();
+    // The drive had another letter when it was deleted.
+    let note = PathBuf::from(&find(&r.id).bin).join(&r.id).join("note.txt"); let t = fs::read_to_string(&note).unwrap(); let other = t.replace(&format!("from={}", &s(&d)[..2]), "from=Q:"); assert_ne!(t, other); fs::write(&note, other).unwrap(); assert_eq!(find(&r.id).from, s(&deep));
+    let q = back(&find(&r.id)); assert_eq!((q.moved, q.failed.len(), q.made), (1, 0, true)); assert_eq!(fs::read_to_string(deep.join("kept.txt")).unwrap(), "kept"); assert!(matches!(find(&r.id).state, State::Back(_)));
 }
 
 /// What is damaged is said to be damaged: never empty, never gone, never something Windows doesn't allow.
@@ -140,4 +146,15 @@ fn large_ones_first() {
     let (_g, d) = ground("large"); let out = d.join("outside"); fs::create_dir(&out).unwrap(); fs::write(out.join("big.bin"), vec![1u8; 3 << 20]).unwrap(); let x = d.join("gone");
     for i in 0..20 { let p = x.join(format!("f{i}")).join("in"); fs::create_dir_all(&p).unwrap(); fs::write(p.join("big.bin"), vec![1u8; (1 << 20) + i * 1000]).unwrap(); for k in 0..20 { fs::write(p.join(format!("s{k}")), "x").unwrap(); } } junction(&x.join("way"), &out);
     let r = away(s(&d), &[item("gone", true)], &Tally::default()); assert_eq!(r.moved, 1); let t = for_good(&r.id); assert_eq!((n(&t.files), n(&t.links), n(&t.failed)), (20 * 21 + 1, 1, 0)); assert_eq!(fs::metadata(out.join("big.bin")).unwrap().len(), 3 << 20);
+}
+
+/// Things that lie only in a cloud go into the bin and come back. By hand, with the made-up cloud of `cloud-test.ps1`.
+#[test]
+#[ignore]
+fn from_a_cloud() {
+    let d = PathBuf::from(std::env::var("KAIDO_CLOUD").unwrap()); let _g = ground("Cloud"); use std::os::windows::fs::MetadataExt; let look = |p: &Path| fs::symlink_metadata(p).map_or_else(|e| format!("{e}"), |m| format!("{} bytes, attributes {:x}", m.len(), m.file_attributes()));
+    for (n, dir) in [("near.txt", false), ("folder", true)] {
+        let inner = |p: PathBuf| if dir { p.join("inside.txt") } else { p }; let there = inner(d.join(n)); println!("{n}: {}", look(&there)); let t = std::time::Instant::now(); let r = away(s(&d), &[item(n, dir)], &Tally::default()); println!("  away: {} moved, {:?}, {:?}; still there: {}", r.moved, r.failed, t.elapsed(), there.exists()); if r.moved == 0 { continue; }
+        let b = find(&r.id); let kept = inner(PathBuf::from(&b.bin).join(&b.id).join("0")); println!("  in the bin: {}", look(&kept)); println!("  read there: {:?}", fs::read_to_string(&kept).map(|s| s.len())); let q = back(&b); println!("  back: {} moved, {:?}; {}; read: {:?}", q.moved, q.failed, look(&there), fs::read_to_string(&there).map(|s| s.len()));
+    }
 }

@@ -2,23 +2,26 @@
 use crate::{like::{self, K}, safe::{self, Res, Why, DIR}, words::{self, tr, Lang}};
 use windows_sys::Win32::{Foundation::*, Storage::FileSystem::*, System::Time::*};
 
-pub struct Row { pub name: String, pub low: String, key: Vec<u32>, pub size: u64, pub time: i64, /** Made, and opened last. Nothing if that isn't known. */ pub made: i64, pub seen: i64, pub attr: u32, pub link: bool, /** Its name isn't proper text, so it can be seen but not touched. */ pub odd: bool }
+pub struct Row { pub name: String, pub low: String, /** Where the ending begins in `low`, or its length: asked for so often that it is looked up once. */ dot: u32, key: Vec<u32>, pub size: u64, pub time: i64, /** Made, and opened last. Nothing if that isn't known. */ pub made: i64, pub seen: i64, pub attr: u32, pub link: bool, /** Its name isn't proper text, so it can be seen but not touched. */ pub odd: bool }
 impl Row {
     pub fn new(e: &safe::Entry) -> Row {
+        // Nearly every name is plain, and that goes far quicker.
+        if e.name.iter().all(|c| (32..128).contains(c)) { let name: String = e.name.iter().map(|c| *c as u8 as char).collect(); let mut low = name.clone(); low.make_ascii_lowercase(); return Row { dot: dot(&low), key: plain(low.as_bytes()), low, name, size: e.size, time: e.time, made: e.made, seen: e.seen, attr: e.attr, link: safe::is_link(e.attr, e.tag), odd: false }; }
         let t = String::from_utf16(e.name); let odd = t.is_err() || e.name.iter().any(|c| *c < 32);
         let name = t.unwrap_or_else(|_| String::from_utf16_lossy(e.name));
-        Row { low: name.to_lowercase(), key: key(&name), name, size: e.size, time: e.time, made: e.made, seen: e.seen, attr: e.attr, link: safe::is_link(e.attr, e.tag), odd }
+        let low = name.to_lowercase(); Row { dot: dot(&low), low, key: key(&name), name, size: e.size, time: e.time, made: e.made, seen: e.seen, attr: e.attr, link: safe::is_link(e.attr, e.tag), odd }
     }
     /// Something further below: its name holds the way to it, and it is sorted by what it is called itself.
-    pub fn below(dir: &str, name: &str, size: u64, time: i64, attr: u32, tag: u32, odd: bool) -> Row { let all = if dir.is_empty() { name.to_string() } else { format!(r"{dir}\{name}") }; Row { low: all.to_lowercase(), key: key(name), name: all, size, time, made: 0, seen: 0, attr, link: safe::is_link(attr, tag), odd } }
+    pub fn below(dir: &str, name: &str, size: u64, time: i64, attr: u32, tag: u32, odd: bool) -> Row { let all = if dir.is_empty() { name.to_string() } else { format!(r"{dir}\{name}") }; let low = all.to_lowercase(); Row { dot: dot(&low), low, key: key(name), name: all, size, time, made: 0, seen: 0, attr, link: safe::is_link(attr, tag), odd } }
     pub fn dir(&self) -> bool { self.attr & DIR != 0 }
     /// Hidden by Windows itself, such as its own bin on each drive.
     pub fn system(&self) -> bool { self.attr & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) == FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM }
     pub fn hidden(&self) -> bool { self.attr & FILE_ATTRIBUTE_HIDDEN != 0 }
     /// The name as it is shown: without its ending, if somebody wants that. A name being typed is always whole.
     pub fn called(&self) -> &str { if self.dir() || like::get(K::Ends) == 0 { return &self.name; } let from = self.name.rfind('\\').map_or(0, |i| i + 1); match self.name.rfind('.') { Some(i) if i > from => &self.name[..i], _ => &self.name } }
-    pub fn ext(&self) -> &str { if self.dir() { "" } else { self.low.rsplit('\\').next().unwrap_or("").rsplit_once('.').filter(|x| !x.0.is_empty()).map_or("", |x| x.1) } }
+    pub fn ext(&self) -> &str { if self.dir() { "" } else { &self.low[self.dot as usize..] } }
 }
+fn dot(low: &str) -> u32 { (low.len() - end(low).len()) as u32 }
 /// For sorting the way people count: item 9 comes before item 10.
 fn key(s: &str) -> Vec<u32> {
     let (mut o, mut c) = (Vec::with_capacity(s.len() + 2), s.chars().peekable());
@@ -27,6 +30,11 @@ fn key(s: &str) -> Vec<u32> {
         else { o.extend(x.to_lowercase().map(|c| c as u32)); }
     }
     o
+}
+/// The same for plain small letters.
+fn plain(b: &[u8]) -> Vec<u32> {
+    let (mut o, mut i) = (Vec::with_capacity(b.len() + 4), 0);
+    while i < b.len() { let c = b[i]; i += 1; if c.is_ascii_digit() { let mut v = (c - b'0') as u64; while i < b.len() && b[i].is_ascii_digit() { v = v.saturating_mul(10).saturating_add((b[i] - b'0') as u64); i += 1; } o.extend_from_slice(&['0' as u32, (v >> 32) as u32, v as u32]); } else { o.push(c as u32); } } o
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum By { Name, Kind, Time, Size, /** When it was made and opened last, its ending, and what Windows notes about it. */ Made, Seen, End, Marks }
@@ -121,5 +129,7 @@ mod tests {
         assert_eq!((size(999), size(1000), size(296_200_000_000), size(999_600), number(405421), files(1)), ("999 B".into(), "1.0 KB".into(), "296 GB".into(), "1.0 MB".into(), "405,421".into(), "1 file".to_string()));
         let now = from_unix(1_798_200_000); assert!(day(now, now).starts_with("Today") && day(now - 864_000_000_000, now).starts_with("Yesterday") && day(0, now).is_empty());
         assert!(key("99999999999999999999999999") > key("5"));
+        // The quick way for plain names says the same as the other one.
+        let mut x = 88172645463325252u64; let mut r = |n: u64| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x % n }; for _ in 0..5000 { let n: String = (0..1 + r(30)).map(|_| b"aZ. 0123456789_-~"[r(17) as usize] as char).collect(); let w = row(&n, 0, 1); assert!(w.key == key(&n) && w.low == n.to_lowercase() && w.name == n && w.ext() == end(&n.to_lowercase()), "{n}"); }
     }
 }

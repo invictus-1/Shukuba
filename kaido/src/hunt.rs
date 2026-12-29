@@ -1,5 +1,5 @@
 //! Finding on all drives. Keeps the lists of names (see `names.rs`), and looks through them behind the window, so typing never waits.
-use crate::{bin, names::{self, Ask, Names, Walk}, problem_list::Problem, problems::{note, Detail}, safe, work::Wake};
+use crate::{bin, ear, names::{self, Ask, Names, Walk}, problem_list::Problem, problems::{note, Detail}, safe, work::Wake};
 use std::{sync::{atomic::{AtomicBool, AtomicU64, Ordering::*}, mpsc::*, Arc, Mutex, RwLock}, thread, time::{Duration, Instant}};
 
 /// What is known about a drive.
@@ -50,15 +50,17 @@ impl Hunt {
 impl Drop for Hunt { fn drop(&mut self) { self.s.over.store(true, Release); for p in self.s.places.lock().unwrap().iter() { p.walk.stop.store(true, Release); } } }
 const AGE: Duration = Duration::from_secs(600);
 /// The kept list is worth writing again. Not after every search: it is large.
-fn old(home: &std::path::Path, c: char) -> bool { std::fs::metadata(names::file(home, c)).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|t| t > AGE) }
+fn old(home: &std::path::Path, c: char, age: Duration) -> bool { std::fs::metadata(names::file(home, c)).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|t| t > age) }
+/// While Kaidō listens (see `ear.rs`), the kept list stays good with the folders it noted beside it, so it is written again only when those are many.
+fn worth(home: &std::path::Path, c: char) -> bool { match ear::behind(c) { Some(n) => n >= ear::MANY || old(home, c, Duration::from_secs(86_400)), None => old(home, c, AGE) } }
 fn l_of(s: &Shared, i: usize) -> char { s.places.lock().unwrap()[i].letter }
 
 /// One drive, for as long as the search is open: its list from last time, what changed since, and then what changes.
 /// A drive that can't say what changed on it (some USB drives keep no journal) is read once, and again only when somebody comes back to the page later or presses F5.
 fn keep(s: &Shared, i: usize, c: char) {
     let set = |how: How, n: Option<Arc<RwLock<Names>>>| { let mut p = s.places.lock().unwrap(); p[i].how = how; if n.is_some() { p[i].names = n; } drop(p); s.turn.fetch_add(1, AcqRel); (s.wake)(); };
-    let home = bin::home(); let mut list = Names::load(home, c).map(|n| Arc::new(RwLock::new(n))); let (mut fresh, mut still, mut left) = (false, false, false); let mut walked: Option<Instant> = None; let mut again = s.again.load(Acquire);
-    if let Some(l) = &list { let n = l.read().unwrap(); fresh = n.follows(); if !fresh && !n.has_journal() && !old(home, c) { fresh = true; still = true; walked = Some(Instant::now()); } drop(n); set(if still { How::Still } else if fresh { How::Ready } else { How::Older }, Some(l.clone())); }
+    let home = bin::home(); let mut list = Names::load(home, c).map(|mut n| { n.hear(); Arc::new(RwLock::new(n)) }); let (mut fresh, mut still, mut left) = (false, false, false); let mut walked: Option<Instant> = None; let mut again = s.again.load(Acquire);
+    if let Some(l) = &list { let n = l.read().unwrap(); fresh = n.follows(); if !fresh && !n.has_journal() && !old(home, c, AGE) { fresh = true; still = true; walked = Some(Instant::now()); } drop(n); set(if still { How::Still } else if fresh { How::Ready } else { How::Older }, Some(l.clone())); }
     while !s.over.load(Acquire) {
         let a = s.again.load(Acquire); if a != again { again = a; fresh = false; }
         if !fresh {
@@ -71,7 +73,7 @@ fn keep(s: &Shared, i: usize, c: char) {
         }
         let Some(l) = &list else { return };
         if !s.seen.load(Acquire) {
-            left = true; if !still && l.read().unwrap().changed.load(Relaxed) && old(home, c) { let n = l.read().unwrap(); if n.save(home).is_err() { note(Problem::Names, Detail::None); n.changed.store(false, Relaxed); } }
+            left = true; if !still && l.read().unwrap().changed.load(Relaxed) && worth(home, c) { let n = l.read().unwrap(); if n.save(home).is_err() { note(Problem::Names, Detail::None); n.changed.store(false, Relaxed); } }
         } else if still { if left && walked.is_none_or(|t| t.elapsed() > AGE) { fresh = false; continue; } }
         else {
             let less = l.read().unwrap().tidied(300_000); if let Some(n) = less { let n = Arc::new(RwLock::new(n)); list = Some(n.clone()); set(How::Ready, Some(n)); continue; }

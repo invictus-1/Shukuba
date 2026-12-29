@@ -2,10 +2,10 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 #![allow(dead_code)] // gfx.rs and path.rs come from Zakki whole
 #[macro_use] mod words;
-mod app; mod bin; mod cards; mod catch; mod clip; mod counts; mod courier; mod deep; mod doorway; mod drag; mod early; mod veil; mod theme; mod saveas; mod savebar; mod setup; mod access; mod draw; mod gfx; mod helper; mod hunt; mod journey; mod known; mod like; mod list; mod look; mod names; mod ntfs; mod path; mod pics; mod place; mod others; mod snaps; mod logos; mod mark; mod kin; mod rise; mod problem_list; mod problems; mod safe; mod shift; mod space; mod update; mod work;
+mod app; mod bin; mod cards; mod catch; mod clip; mod counts; mod courier; mod deep; mod doorway; mod drag; mod ear; mod early; mod veil; mod theme; mod saveas; mod savebar; mod setup; mod access; mod draw; mod gfx; mod helper; mod hunt; mod journey; mod known; mod like; mod list; mod look; mod names; mod ntfs; mod path; mod pics; mod place; mod others; mod snaps; mod logos; mod mark; mod kin; mod rise; mod problem_list; mod problems; mod safe; mod shift; mod space; mod update; mod work;
 #[cfg(test)] mod courier_test;
 #[cfg(test)] mod safe_test;
-#[cfg(test)] mod shots;
+#[cfg(test)] mod shots; #[cfg(test)] mod speed_test;
 #[cfg(test)] mod menu_test; #[cfg(test)] mod pair_test; #[cfg(test)] mod round_test;
 #[cfg(test)] mod words_list;
 use app::{App, Key, Mods, Page};
@@ -97,11 +97,11 @@ fn main() {
         clipboard(h); catch::turn(h, place::HERE && place::is_on());
         if quiet { with(|a| a.rest()); catch::wait(h); } else { catch::appear(h, SW_SHOWDEFAULT); SetTimer(h, 1, 120, None); }
         let all = windows_sys::Win32::UI::Shell::SHChangeNotifyEntry { pidl: null_mut(), fRecursive: 1 }; let heard = windows_sys::Win32::UI::Shell::SHChangeNotifyRegister(h, windows_sys::Win32::UI::Shell::SHCNRF_ShellLevel, windows_sys::Win32::UI::Shell::SHCNE_ASSOCCHANGED as i32, OPENERS, 1, &all);
-        clip::listen(h); drag::open(h as isize, over, drop_here, gone);
+        ear::start(bin::home()); clip::listen(h); drag::open(h as isize, over, drop_here, gone);
         let mut m = std::mem::zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 { TranslateMessage(&m); DispatchMessageW(&m); }
         if heard != 0 { windows_sys::Win32::UI::Shell::SHChangeNotifyDeregister(heard); }
-        known::end(); savebar::end();
+        known::end(); savebar::end(); ear::end();
         if let Some(mut a) = APP.with(|x| x.borrow_mut().take()) { a.leaves(); a.work.end(); a.pics.end(); } app::side::written();
         problems::finish(); place::ended();
     }
@@ -123,7 +123,7 @@ unsafe fn took_over(class: &[u16]) -> bool { unsafe {
     use windows_sys::Win32::System::Threading::*; let mut h = null_mut(); for _ in 0..60 { h = FindWindowW(class.as_ptr(), null()); if !h.is_null() { break; } std::thread::sleep(std::time::Duration::from_millis(50)); } if h.is_null() { return false; }
     let mut id = 0; GetWindowThreadProcessId(h, &mut id); let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, id); if p.is_null() { return false; }
     let (mut b, mut n) = ([0u16; 2048], 2048); let theirs = if QueryFullProcessImageNameW(p, 0, b.as_mut_ptr(), &mut n) != 0 { String::from_utf16_lossy(&b[..n as usize]) } else { String::new() }; let mine = std::env::current_exe().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let gone = !theirs.is_empty() && !mine.is_empty() && theirs.to_lowercase() != mine && { PostMessageW(h, WM_CLOSE, 0, 0); WaitForSingleObject(p, 6000) == WAIT_OBJECT_0 }; CloseHandle(p); gone
+    let gone = !theirs.is_empty() && !mine.is_empty() && theirs.to_lowercase() != mine && /* An old trial, opened from an old shortcut, never pushes a newer one aside. */ !setup::newer(std::path::Path::new(&theirs), std::path::Path::new(&mine)) && { PostMessageW(h, WM_CLOSE, 0, 0); WaitForSingleObject(p, 6000) == WAIT_OBJECT_0 }; CloseHandle(p); gone
 } }
 /// Gives a folder to the Kaidō that already runs, and brings it to the front. False if it doesn't answer.
 unsafe fn hand_over(class: &[u16], p: &str) -> bool { unsafe {
@@ -228,7 +228,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         OPENERS => { with(|a| a.logos.again()); after(h, true); return 0; }
         CHOSEN => { let v = known::chosen(); if v.is_empty() { return 0; } with(|a| a.told_these(&v)); /* The folder can have been open already, behind the other program. */ if GetForegroundWindow() != h { if catch::is_on() { catch::insist(h); } else { catch::show(h); } } after(h, true); return 0; }
         NEWS => { let d = with(|a| a.news()).unwrap_or(false); after(h, d); return 0; }
-        WM_TIMER => { catch::kept(h); if with(|a| a.alive()).unwrap_or(false) { InvalidateRect(h, null(), 0); } return 0; }
+        WM_TIMER => { catch::kept(h); static AWAY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); if IsWindowVisible(h) != 0 { AWAY.store(0, Relaxed); } else if AWAY.fetch_add(1, Relaxed) == 60 { with(|a| a.lighten()); } if with(|a| a.alive()).unwrap_or(false) { InvalidateRect(h, null(), 0); } return 0; }
         // Somebody may have changed something in the meantime.
         WM_SHOWWINDOW if w == 0 => { with(|a| a.heed.rest()); }
         WM_ACTIVATE => { /* A menu goes when another program is in front, as everywhere. */ if w & 0xffff == 0 && with(|a| a.menu.take().is_some()) == Some(true) { after(h, true); } if w & 0xffff != 0 { clipboard(h); if setup::pinned_anew() { setup::follow(); } with(|a| if a.page == Page::Folder { a.again(); }); } return 0; }
@@ -268,7 +268,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         }
         WM_SYSCHAR if matches!(w, 13 | 0x44 | 0x64 | 0x50 | 0x70) => return 0, // Windows would beep at Alt + Enter, Alt + D and Alt + P
         WM_CHAR => { let md = mods(); if !(md.ctrl ^ md.alt) { with(|a| a.letter(w as u16)); after(h, true); } return 0; }
-        WM_ENDSESSION if w != 0 => { with(|a| { a.leaves(); a.work.end() }); app::side::written(); problems::finish(); place::ended(); return 0; }
+        WM_ENDSESSION if w != 0 => { with(|a| { a.leaves(); a.work.end() }); app::side::written(); ear::end(); problems::finish(); place::ended(); return 0; }
         WM_DESTROY => { catch::end(h); access::close(h); drag::close(h as isize); PostQuitMessage(0); return 0; }
         _ => {}
     }

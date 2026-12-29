@@ -5,6 +5,7 @@
  "A click on the heading folds them away or opens them.": "点击标题可以折叠或展开。",
  "A click, and it goes faster": "点一下，走得更快",
  "A copy isn't finished yet. What is there of it stays, and so does the original.": "有一次复制尚未完成。已复制的部分会保留，原件也会保留。",
+ "A copy that was finished earlier isn't the same as its original any more.": "之前完成的一个副本与原文件不再一致。",
  "A folder can't go into itself.": "文件夹不能放进它自己里面。",
  "A folder goes into the bin": "把文件夹放进回收站",
  "A newer Kaidō is installed already. Remove it first if you really want this older one.": "已经安装了更新的 Kaidō。如果确实想用这个旧版本，请先移除新的。",
@@ -604,6 +605,7 @@
  "They are still there, and Windows can often repair the drive.": "它们仍然存在，Windows 通常可以修复该驱动器。",
  "Things you deleted for good are still being taken off the drive. What is left stays there. To finish that, open Kaidō first.": "彻底删除的内容仍在从驱动器中清除。剩余部分会留在那里。要完成清除，请先打开 Kaidō。",
  "This can't be undone.": "此操作无法撤销。",
+ "This copy can't be taken back by itself, because other things are in that folder too. Next would come what was done before it.": "无法单独撤销这次复制，因为该文件夹中还有其他内容。接下来会撤销在它之前的操作。",
  "This drive can't be read directly, so Kaidō goes through the folders.": "无法直接读取此驱动器，所以 Kaidō 逐个查看文件夹。",
  "This file is empty": "此文件是空的",
  "This folder couldn't be read": "无法读取此文件夹",
@@ -748,6 +750,8 @@
  "under 0.01 seconds": "不到 0.01 秒",
  "write-protected||a file": "只读",
  "{a} back, {k} still in the bin. {why}": "{a}已还原，{k} 个仍在回收站。{why}",
+ "{a} deleted for good, {k} stayed. {why}": "{a}已永久删除，{k} 个留在原处。{why}",
+ "{a} in the bin, but the space isn't free yet. {why}": "{a}进了回收站，但空间尚未释放。{why}",
  "{a} in the bin, {k} stayed. {why}": "{a}进了回收站，{k} 个留在原处。{why}",
  "{a} of {n} files": [
   "{n} 个文件中的 {a} 个"
@@ -867,6 +871,7 @@
  "{s}. Paused": "{s}。已暂停",
  "{t} ms": "{t} 毫秒",
  "{t} seconds||how long it took": "{t} 秒",
+ "{what} back where it was. Its folder had gone, and is there again too.": "{what}已回到原来的位置。原文件夹已不存在，也已重新建立。",
  "{what} is in “{to}” already": "{what}已在“{to}”中",
  "{what} went into the bin {long}.": "{what}已放入回收站，{long}。",
  "{what}, counted in {t}": "{what}，统计用时 {t}",

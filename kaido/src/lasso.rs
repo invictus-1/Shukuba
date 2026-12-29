@@ -16,6 +16,9 @@ impl Cells {
 }
 
 impl App {
+    /// What a box that is being drawn remembers of the rows, by name: they are about to be read again.
+    pub(super) fn lasso_names(&self) -> Option<(HashSet<String>, Option<String>)> { self.lasso.as_ref().map(|l| (l.base.iter().filter_map(|i| self.rows.get(*i as usize)).map(|r| r.name.clone()).collect(), l.row.and_then(|i| self.shown.get(i)).map(|i| self.rows[*i as usize].name.clone()))) }
+    pub(super) fn lasso_again(&mut self, was: Option<(HashSet<String>, Option<String>)>) { let (Some(l), Some((base, row))) = (&mut self.lasso, was) else { self.lasso = None; return }; l.last = None; l.base = self.rows.iter().enumerate().filter(|(_, r)| base.contains(&r.name)).map(|(i, _)| i as u32).collect(); l.row = row.and_then(|n| self.shown.iter().position(|i| self.rows[*i as usize].name == n)); }
     fn inside(&self, x: i32, y: i32) -> (i32, i32) { let (a, b) = self.rolled_by(); (x - self.cells.r.x + a, y - self.cells.r.y + b) }
     /// How far the list is rolled, to the right and down.
     fn rolled_by(&self) -> (i32, i32) { let c = &self.cells; if c.down { (self.scroll * c.w, 0) } else { (0, self.scroll * c.h) } }

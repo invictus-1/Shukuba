@@ -18,6 +18,8 @@ pub enum Is { Off, On, /** Switched off in Windows' settings. */ Held }
 fn command(exe: &Path) -> String { format!("\"{}\" {QUIET}", exe.display()) }
 /// Whether an entry is Kaidō's, wherever that Kaidō lies.
 fn ours(c: &str) -> bool { let Some((exe, rest)) = c.strip_prefix('"').and_then(|c| c.split_once('"')) else { return false }; let f = exe.rsplit('\\').next().unwrap_or("").to_lowercase(); f.starts_with("kaid") && f.ends_with(".exe") && rest.trim() == QUIET }
+/// The program in an entry.
+fn leads(c: &str) -> Option<&str> { c.strip_prefix('"')?.split('"').next() }
 /// What Windows notes: an odd first number means switched off.
 fn held(b: &[u8]) -> bool { b.first().is_some_and(|b| b & 1 == 1) }
 fn entry() -> Option<String> { unsafe { let mut b = vec![0u16; 4096]; let mut n = b.len() as u32 * 2; (RegGetValueW(HKEY_CURRENT_USER, wide(RUN).as_ptr(), wide(NAME).as_ptr(), RRF_RT_REG_SZ, null_mut(), b.as_mut_ptr() as _, &mut n) == 0).then(|| String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)])) } }
@@ -31,8 +33,8 @@ pub fn turn(on: bool) -> Result<(), u32> {
     if on { return put(&std::env::current_exe().unwrap_or_default()); } if was.is_none() { return Ok(()); }
     match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(RUN).as_ptr(), wide(NAME).as_ptr()) } { 0 | ERROR_FILE_NOT_FOUND => Ok(()), c => Err(c) }
 }
-/// Kaidō was opened or installed at `exe`: the entry leads to that one from now on, not to an older one that may be thrown away.
-pub fn moved(exe: &Path) { if let Some(c) = entry().filter(|c| ours(c)) { if !place::HERE { let _ = turn(false); } else if !c.eq_ignore_ascii_case(&command(exe)) { let _ = put(exe); } } }
+/// Kaidō was opened or installed at `exe`: the entry leads to that one from now on, not to an older one that may be thrown away. A newer one keeps it.
+pub fn moved(exe: &Path) { if let Some(c) = entry().filter(|c| ours(c)) { if !place::HERE { let _ = turn(false); } else if !c.eq_ignore_ascii_case(&command(exe)) && !leads(&c).is_some_and(|it| crate::setup::newer(Path::new(it), exe)) { let _ = put(exe); } } }
 /// Whether Windows started this one.
 pub fn asked() -> bool { std::env::args_os().nth(1).is_some_and(|a| a == *QUIET) }
 

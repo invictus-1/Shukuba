@@ -5,6 +5,7 @@
  "A click on the heading folds them away or opens them.": "見出しをクリックすると、たたんだり開いたりできます。",
  "A click, and it goes faster": "クリックすると速く進みます",
  "A copy isn't finished yet. What is there of it stays, and so does the original.": "まだ終わっていないコピーがあります。コピー済みの分も元のファイルも、そのまま残ります。",
+ "A copy that was finished earlier isn't the same as its original any more.": "先に終わっていたコピーが、元のファイルと一致しなくなっています。",
  "A folder can't go into itself.": "フォルダーをそれ自身の中に入れることはできません。",
  "A folder goes into the bin": "フォルダーをごみ箱に入れるとき",
  "A newer Kaidō is installed already. Remove it first if you really want this older one.": "より新しいKaidōがすでにインストールされています。この古い版を使う場合は、先に新しいほうを削除してください。",
@@ -604,6 +605,7 @@
  "They are still there, and Windows can often repair the drive.": "まだそこにあります。ドライブはWindowsで直せることがよくあります。",
  "Things you deleted for good are still being taken off the drive. What is left stays there. To finish that, open Kaidō first.": "完全に削除した項目を、まだドライブから消しているところです。残りはそのまま残ります。最後まで消すには、先にKaidōを開いてください。",
  "This can't be undone.": "この操作は元に戻せません。",
+ "This copy can't be taken back by itself, because other things are in that folder too. Next would come what was done before it.": "このフォルダーにはほかの物もあるため、このコピーだけを取り消すことはできません。次は、その前の操作が対象になります。",
  "This drive can't be read directly, so Kaidō goes through the folders.": "このドライブは直接読めないため、Kaidōはフォルダーを順に調べます。",
  "This file is empty": "このファイルは空です",
  "This folder couldn't be read": "このフォルダーを読めませんでした",
@@ -748,6 +750,8 @@
  "under 0.01 seconds": "0.01秒未満",
  "write-protected||a file": "読み取り専用",
  "{a} back, {k} still in the bin. {why}": "{a}を元に戻しました。{k}件はまだごみ箱にあります。{why}",
+ "{a} deleted for good, {k} stayed. {why}": "{a}を完全に削除しました。{k}件は残りました。{why}",
+ "{a} in the bin, but the space isn't free yet. {why}": "{a}をごみ箱に入れましたが、空き容量はまだ増えていません。{why}",
  "{a} in the bin, {k} stayed. {why}": "{a}をごみ箱に入れました。{k}件は残りました。{why}",
  "{a} of {n} files": [
   "{n}個中{a}個のファイル"
@@ -867,6 +871,7 @@
  "{s}. Paused": "{s}。一時停止中",
  "{t} ms": "{t}ミリ秒",
  "{t} seconds||how long it took": "{t}秒",
+ "{what} back where it was. Its folder had gone, and is there again too.": "{what}を元の場所に戻しました。なくなっていたフォルダーも作り直しました。",
  "{what} is in “{to}” already": "{what}はすでに「{to}」にあります",
  "{what} went into the bin {long}.": "{long}{what}をごみ箱に入れました。",
  "{what}, counted in {t}": "{what}、所要時間{t}",

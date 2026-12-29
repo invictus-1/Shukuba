@@ -20,6 +20,8 @@ fn far(p: &str) -> bool { snaps::how(crate::list::end(&p.to_lowercase())).is_som
 pub struct Pics { s: Arc<(Mutex<Shared>, Condvar)>, have: HashMap<Key, (Option<Pic>, u64)>, turn: u64, bytes: usize, wake: Wake }
 /// A hand with nothing to do for so long goes home.
 pub const HOME: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
+/// How long it still waits. By the clock: Windows wakes a waiting one too early now and then, or for nothing, and that is no reason to begin anew.
+pub fn left(idle: Instant) -> Duration { HOME.saturating_sub(idle.elapsed()) }
 /// More than this is forgotten again, what was seen longest ago first.
 const MOST: usize = 90 << 20;
 
@@ -75,7 +77,7 @@ impl Drop for Pics { fn drop(&mut self) { self.end(); } }
 fn hand(s: &(Mutex<Shared>, Condvar), wake: &Wake) {
     let f: Option<IWICImagingFactory> = unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok() };
     loop {
-        let k = { let mut g = s.0.lock().unwrap(); loop { if g.over { return; } if let Some(k) = g.next(false) { break k; } let (a, t) = s.1.wait_timeout(g, HOME).unwrap(); g = a; if t.timed_out() && !g.any(false) { g.hands[0] -= 1; return; } } };
+        let k = { let mut g = s.0.lock().unwrap(); let idle = Instant::now(); loop { if g.over { return; } if let Some(k) = g.next(false) { break k; } g = s.1.wait_timeout(g, left(idle)).unwrap().0; if left(idle).is_zero() && !g.any(false) { g.hands[0] -= 1; return; } } };
         let p = f.as_ref().and_then(|f| read(&k.0).and_then(|b| make(f, &b, k.3).ok()));
         s.0.lock().unwrap().done.push((k, p)); wake();
     }

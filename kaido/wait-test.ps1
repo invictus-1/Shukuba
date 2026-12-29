@@ -101,6 +101,6 @@ public static void Make() { var th = new Thread(() => { keep = (h, m, w, l) => D
 "@
 [Fake]::Make(); Switch-It; Away; Start-Sleep 1; "the stand-in waits: $([Pre]::Hidden())"
 [Eye]::Begin(); [Fake]::Do = 1; while ([Fake]::Do -ne 2) { Start-Sleep -Milliseconds 5 }; [Eye]::End(); Say ([Eye]::There -ge 0 -and [Eye]::Seen -le 20) "a window that waited, its program busy: seen for $([Eye]::Seen) of its first 150 ms (shown after $([Eye]::There))"
-# It belongs to nobody Kaidō knows, so it has to be back in a few seconds, as it was.
-$t = [Diagnostics.Stopwatch]::StartNew(); while ($t.ElapsedMilliseconds -lt 7000 -and !([Eye]::Now()[1] -eq 1 -and [Eye]::Plain())) { Start-Sleep -Milliseconds 20 }; Say ([Eye]::Now()[1] -eq 1 -and [Eye]::Plain()) "Kaidō doesn't take it: seen again after $($t.ElapsedMilliseconds) ms"; [Fake]::Do = 3; Start-Sleep -Milliseconds 300
+# It belongs to nobody Kaidō knows, and doesn't say where it is, so it has to be back after twelve seconds (UNSAID in veil.rs), as it was.
+$t = [Diagnostics.Stopwatch]::StartNew(); while ($t.ElapsedMilliseconds -lt 14000 -and !([Eye]::Now()[1] -eq 1 -and [Eye]::Plain())) { Start-Sleep -Milliseconds 20 }; Say ([Eye]::Now()[1] -eq 1 -and [Eye]::Plain()) "Kaidō doesn't take it: seen again after $($t.ElapsedMilliseconds) ms"; [Fake]::Do = 3; Start-Sleep -Milliseconds 300
 End-All; "$bad bad"

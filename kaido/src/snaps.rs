@@ -38,7 +38,7 @@ fn heard(b: &[u8]) -> Option<Pic> { let mut i = In(b); let (w, h) = (i.n()?, i.n
 pub fn hand(s: &(Mutex<Shared>, Condvar), wake: &Wake) {
     let mut it: Option<Maker> = None;
     loop {
-        let k = { let mut g = s.0.lock().unwrap(); loop { if g.over { if let Some(m) = it { m.end(); } return; } if let Some(k) = g.next(true) { break k; } let (a, t) = s.1.wait_timeout(g, pics::HOME).unwrap(); g = a; if t.timed_out() && g.leaves() { drop(g); if let Some(m) = it { m.end(); } return; } } };
+        let k = { let mut g = s.0.lock().unwrap(); let idle = std::time::Instant::now(); loop { if g.over { if let Some(m) = it { m.end(); } return; } if let Some(k) = g.next(true) { break k; } g = s.1.wait_timeout(g, pics::left(idle)).unwrap().0; if pics::left(idle).is_zero() && g.leaves() { drop(g); if let Some(m) = it { m.end(); } return; } } };
         let p = fetch(&mut it, &k, s); s.0.lock().unwrap().done.push((k, p)); wake();
     }
 }

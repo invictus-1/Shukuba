@@ -59,17 +59,20 @@ fn round(e: &mut Ear, lists: &Path, home: &Path, since: Duration) -> Duration {
     }
     Duration::from_secs_f64(next.max(2.0))
 }
+static WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Whether to listen. From the first yes on, until the menu ends.
 pub fn listen(on: bool) {
-    let mut e = lock(); let first = on && !e.on; e.on = on; if !on { e.v.clear(); } drop(e); TURN.notify_all(); if !first { return; }
-    std::thread::spawn(|| {
-        crate::disk::calm(); let home = crate::home(); let mut e = lock(); let mut last = Instant::now() - Duration::from_secs(20);
-        loop { if e.over || !e.on { return; } let wait = round(&mut e, &crate::find::lists(), &home, last.elapsed()); last = Instant::now(); e = TURN.wait_timeout_while(e, wait, |e| !e.over && e.on).unwrap_or_else(|e| e.into_inner()).0; }
+    // Not on the thread that asks: a round may be waiting for a drive that sleeps, and holds the lock meanwhile.
+    WANTED.store(on, std::sync::atomic::Ordering::SeqCst); std::thread::spawn(|| {
+        let on = WANTED.load(std::sync::atomic::Ordering::SeqCst); let mut e = lock(); let first = on && !e.on; e.on = on; if !on { e.v.clear(); } drop(e); TURN.notify_all(); if !first { return; }
+        crate::disk::calm(); let home = crate::home(); let mut e = lock(); /* As long ago as it takes to count as rested. */ let mut since = Duration::from_secs(20);
+        loop { if e.over || !e.on { return; } let wait = round(&mut e, &crate::find::lists(), &home, since); let last = Instant::now(); e = TURN.wait_timeout_while(e, wait, |e| !e.over && e.on).unwrap_or_else(|e| e.into_inner()).0; since = last.elapsed(); }
     });
 }
 fn lock() -> std::sync::MutexGuard<'static, Ear> { EAR.lock().unwrap_or_else(|e| e.into_inner()) }
-/// The menu ends: what was heard is written down.
-pub fn end() { let mut e = lock(); e.over = true; if e.on { let home = crate::home(); for h in e.v.iter_mut().filter(|h| h.at != i64::MIN) { h.save(&home); } } drop(e); TURN.notify_all(); }
+/// The menu ends: what was heard is written down. If a drive keeps it waiting, the end doesn't.
+pub fn end() { let (t, r) = std::sync::mpsc::channel(); std::thread::spawn(move || { finish(); let _ = t.send(()); }); let _ = r.recv_timeout(Duration::from_millis(1500)); }
+fn finish() { let mut e = lock(); e.over = true; if e.on { let home = crate::home(); for h in e.v.iter_mut().filter(|h| h.at != i64::MIN) { h.save(&home); } } drop(e); TURN.notify_all(); }
 
 /// For the tests: a listener that was just started, one round of it, and one whose journal ran over.
 #[cfg(test)]

@@ -4,7 +4,7 @@
 //! The entry in the list (`door.rs`) stays and is what counts: without it, or if somebody switched it off in Windows' settings, a start by the task ends at once. So
 //! the task can only make Noren come sooner, never keep it. If the task isn't allowed or fails, the entry does it as before; whichever comes second ends by itself.
 //!
-//! The task starts Noren with this person's ordinary rights, only at this person's sign-in, and has no end time. It stands in the Task Scheduler as "Noren".
+//! The task starts Noren with this person's ordinary rights, only at this person's sign-in, and has no end time. It stands in the Task Scheduler as "Noren" with the number of the person's account.
 use crate::{door, home, wide};
 use std::{path::Path, ptr::{null, null_mut}, time::{Duration, Instant}};
 use windows::{core::BSTR, Win32::{System::{Com::*, TaskScheduler::*, Variant::VARIANT}}};
@@ -12,6 +12,8 @@ use windows_sys::Win32::{Foundation::*, Security::{Authorization::ConvertSidToSt
 
 /// How the task starts it, and how it is started to make the task with an administrator's rights.
 pub const FLAG: &str = "--early"; pub const MAKE: &str = "--early-task"; const NAME: &str = "Noren";
+/// Each person at this PC has a task of their own. The first ones, of 0.16.3, were all called the same.
+fn name(sid: &str) -> String { format!("{NAME} {sid}") }
 /// Where Windows notes what somebody switched off in its own list.
 const HELD: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 /// Somebody said no to Windows' question. It isn't asked again by an update, only by the switch.
@@ -31,18 +33,19 @@ fn task(exe: &Path, sid: &str) -> String {
 fn there<T: Send + 'static>(f: impl FnOnce(ITaskFolder) -> windows::core::Result<T> + Send + 'static) -> Result<T, u32> { std::thread::spawn(move || unsafe {
     let c = CoInitializeEx(None, COINIT_MULTITHREADED); let go = || { let s: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?; let e = VARIANT::default(); s.Connect(&e, &e, &e, &e)?; f(s.GetFolder(&BSTR::from("\\"))?) }; let r = go().map_err(|e| e.code().0 as u32); if c.is_ok() { CoUninitialize(); } r
 }).join().unwrap_or(Err(1)) }
-fn kept() -> Option<String> { there(|f| unsafe { f.GetTask(&BSTR::from(NAME))?.Xml().map(|x| x.to_string()) }).ok() }
+fn kept(n: String) -> Option<String> { there(move |f| unsafe { f.GetTask(&BSTR::from(n))?.Xml().map(|x| x.to_string()) }).ok() }
 fn is_ours(xml: &str, exe: &Path) -> bool { let x = xml.to_lowercase(); x.contains(&format!("<command>{}</command>", safe(&exe.to_string_lossy()).to_lowercase())) && x.contains(&format!("<arguments>{FLAG}</arguments>")) }
 /// `open`: made by an administrator, the person it is for may still change it and take it away.
-fn make(exe: &Path, sid: &str, open: bool) -> Result<(), u32> { let x = task(exe, sid); let d = open.then(|| format!("D:(A;;FA;;;BA)(A;;FA;;;SY)(A;;FA;;;{sid})")); there(move |f| unsafe { let e = VARIANT::default(); let d = d.map_or_else(VARIANT::default, |d| VARIANT::from(BSTR::from(d))); f.RegisterTask(&BSTR::from(NAME), &BSTR::from(x), TASK_CREATE_OR_UPDATE.0, &e, &e, TASK_LOGON_INTERACTIVE_TOKEN, &d).map(|_| ()) }) }
-fn away() -> Result<(), u32> { match there(|f| unsafe { f.DeleteTask(&BSTR::from(NAME), 0) }) { Err(0x8007_0002) => Ok(()), r => r } }
+fn make(exe: &Path, sid: &str, open: bool) -> Result<(), u32> { let (x, n) = (task(exe, sid), name(sid)); let d = open.then(|| format!("D:(A;;FA;;;BA)(A;;FA;;;SY)(A;;FA;;;{sid})")); there(move |f| unsafe { let e = VARIANT::default(); let d = d.map_or_else(VARIANT::default, |d| VARIANT::from(BSTR::from(d))); f.RegisterTask(&BSTR::from(n), &BSTR::from(x), TASK_CREATE_OR_UPDATE.0, &e, &e, TASK_LOGON_INTERACTIVE_TOKEN, &d).map(|_| ()) }) }
+fn away(n: String) -> Result<(), u32> { match there(move |f| unsafe { f.DeleteTask(&BSTR::from(n), 0) }) { Err(0x8007_0002) => Ok(()), r => r } }
 
 /// Switches it on or off for the Noren at `exe`. `ask`: Windows may ask for an administrator. True if it is as wanted now.
 pub fn set(exe: &Path, home: &Path, on: bool, ask: Ask) -> bool {
-    if cfg!(test) { return false; } let has = kept(); if !on { let _ = std::fs::remove_file(no_mark(home)); return match has { Some(x) if x.contains(FLAG) => away().is_ok(), _ => true }; }
-    if has.as_deref().is_some_and(|x| is_ours(x, exe)) { return true; } let Some(sid) = who() else { return false }; if make(exe, &sid, false).is_ok() { return true; }
+    if cfg!(test) { return false; } let Some(sid) = who() else { return false }; if kept(NAME.into()).is_some_and(|x| x.contains(FLAG) && x.contains(&sid)) { let _ = away(NAME.into()); }
+    let n = name(&sid); let has = kept(n.clone()); if !on { let _ = std::fs::remove_file(no_mark(home)); return match has { Some(x) if x.contains(FLAG) => away(n).is_ok(), _ => true }; }
+    if has.as_deref().is_some_and(|x| is_ours(x, exe)) { return true; } if make(exe, &sid, false).is_ok() { return true; }
     if ask == Ask::Never || ask == Ask::Once && no_mark(home).exists() { return false; }
-    if raised(exe, &format!("{MAKE} {sid}")) && kept().is_some_and(|x| is_ours(&x, exe)) { let _ = std::fs::remove_file(no_mark(home)); return true; } let _ = std::fs::create_dir_all(home); let _ = std::fs::write(no_mark(home), "1"); false
+    if raised(exe, &format!("{MAKE} {sid}")) && kept(n).is_some_and(|x| is_ours(&x, exe)) { let _ = std::fs::remove_file(no_mark(home)); return true; } let _ = std::fs::create_dir_all(home); let _ = std::fs::write(no_mark(home), "1"); false
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Ask { Never, /** Not if somebody said no before. */ Once, Yes }
@@ -55,9 +58,11 @@ fn raised(exe: &Path, args: &str) -> bool { unsafe {
 pub fn make_for(sid: Option<&String>) -> i32 { let Some(s) = sid.filter(|s| is_sid(s)) else { return 1 }; make(&std::env::current_exe().unwrap_or_default(), s, true).map_or(1, |()| 0) }
 
 /// Whether somebody switched the entry off in Windows' settings: then its first number is odd.
-fn held() -> bool { unsafe { let mut b = [0u8; 64]; let mut n = 64; RegGetValueW(HKEY_CURRENT_USER, wide(HELD).as_ptr(), wide(NAME).as_ptr(), RRF_RT_REG_BINARY, null_mut(), b.as_mut_ptr() as _, &mut n) == 0 && n > 0 && b[0] & 1 == 1 } }
+pub fn held() -> bool { unsafe { let mut b = [0u8; 64]; let mut n = 64; RegGetValueW(HKEY_CURRENT_USER, wide(HELD).as_ptr(), wide(NAME).as_ptr(), RRF_RT_REG_BINARY, null_mut(), b.as_mut_ptr() as _, &mut n) == 0 && n > 0 && b[0] & 1 == 1 } }
+/// Somebody switched it on here: then Windows' note that it was off has had its day.
+pub fn allow() { if !cfg!(test) && held() { unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(HELD).as_ptr(), wide(NAME).as_ptr()); } } }
 /// Started by the task: waits until the desktop and Windows' taskbar are there, for everything of ours leans on them. False: it isn't wanted, or they don't come.
-pub fn wait() -> bool { if !door::with_windows() || held() { return false; } let t = Instant::now(); while unsafe { GetShellWindow().is_null() || FindWindowW(wide("Shell_TrayWnd").as_ptr(), null()).is_null() } { if t.elapsed() > Duration::from_secs(120) { return false; } std::thread::sleep(Duration::from_millis(100)); }
+pub fn wait() -> bool { if !door::with_windows() { return false; } let t = Instant::now(); while unsafe { GetShellWindow().is_null() || FindWindowW(wide("Shell_TrayWnd").as_ptr(), null()).is_null() } { if t.elapsed() > Duration::from_secs(120) { return false; } std::thread::sleep(Duration::from_millis(100)); }
     if let Some(f) = std::env::var_os("NOREN_LOG") { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(f) { let _ = writeln!(f, "early\tafter {} ms", t.elapsed().as_millis()); } } let _ = home(); true }
 
 #[cfg(test)]

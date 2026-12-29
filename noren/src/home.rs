@@ -186,7 +186,7 @@ impl Menu {
             let old = self.cv.clip(t); let w = self.cv.width(TEXT, &name) + if name.ends_with(' ') { self.px(4.0) } else { 0 }; let o = (w - t.w + self.px(4.0)).max(0); self.cv.text(TEXT, R::new(t.x - o, t.y, w + 4, t.h), c::ink(), &name); self.type_line(R::new(t.x - o + w + 1, t.y + self.px(9.0), self.px(1.5), t.h - self.px(18.0))); self.cv.unclip(old); self.caret = (t.x - o + w, t.y + self.px(8.0)); return;
         }
         if let Some(p) = self.sure {
-            let (q, y) = (self.question().unwrap_or_default(), match p { Power::Restart => tr("Restart"), Power::SignOut => tr("Sign out"), _ => tr("Shut down") }); two(self, &mut r, [(y, Act::Yes, false), (tr("Stay here"), Act::No, true)]); self.line(r, c::ink(), q); return;
+            let (q, y) = (self.question().unwrap_or_default(), match p { Power::Restart => tr("Restart"), Power::SignOut => tr("Sign out"), _ => tr("Shut down") }); /* The one that does nothing lies where the click before was. */ two(self, &mut r, [(tr("Stay here"), Act::No, true), (y, Act::Yes, false)]); self.line(r, c::ink(), q); return;
         }
         if self.look != Look::Classic {
             let v = [(POWER, tr("Shut down"), Power::ShutDown), (AGAIN, tr("Restart"), Power::Restart), (OUT, tr("Sign out"), Power::SignOut), (MOON, tr("Sleep"), Power::Sleep), (path::LOCK, tr("Lock"), Power::Lock)];

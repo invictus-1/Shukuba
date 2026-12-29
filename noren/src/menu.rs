@@ -39,6 +39,7 @@ const APPS: usize = 6; const SETTINGS: usize = 4;
 enum Line { Head(char), App(usize) }
 
 pub struct Menu {
+    /** So long a second click counts as part of the first: nobody shuts down with a double click. */ pub calm: std::time::Duration, sure_at: Option<std::time::Instant>, /** When the lines of the little menu became others. */ came: Option<std::time::Instant>,
     pub cv: Canvas, pub view: View, pub apps: Vec<App>, at: HashMap<String, usize>, pub pins: Vec<Pin>, pub places: Vec<(&'static str, String, &'static str)>,
     pub ask: String, found: Vec<Row>, /** The apps that fit, all of them. */ fits: Vec<usize>, wide: bool, sum: Option<(String, String)>, files: Vec<Hit>, all: u64, how: find::How, /** The last question for files, and whether its answer is still to come. */ id: u32, waits: bool, pub files_on: bool, lines: Vec<Line>, pub sel: Option<usize>, scroll: i32, /** How far it can be scrolled. Set while drawing. */ most: i32, fit: usize, pub look: Look, /** How much shines through, 0 to `CLEAR`, and whether Windows lets it. */ pub glass: u8, pub clear: bool, plan: Plan, pub naming: Option<(Naming, String)>, pub recent: Vec<Recent>, later: Option<Vec<Recent>>, pub behind: Option<Arc<Pic>>, ground: Option<((i32, i32, usize, usize), Vec<u32>)>, pub recent_on: bool, pub moves: bool,
     spots: Vec<(R, Act)>, hot: Option<Act>, down: Option<Act>, drag: Option<(usize, i32, i32, bool)>, mouse: (i32, i32), small: Option<Small>, /** What the little menu is about: its path, and our apps for it. */ about: String, pub fresh_: Fresh, /** Looks for an update once a day. */ pub daily: bool, /** Our own taskbar is wanted. */ pub bar_on: bool, pub style: crate::bar::Style, pub veil: u8, pub seconds: bool, kins: Vec<Kin>, /** Its name, what our apps get, and the shortcut Shimatsu gets. */ called: String, target: String, link: Option<String>, /** What was in the little menu before, and what other programs offer. */ had: Vec<Item>, theirs: Vec<Entry>, asked: u32, pub installed: List, /** Our other apps on this PC. */ pub kin: crate::kin::All, sure: Option<Power>,
@@ -47,7 +48,7 @@ pub struct Menu {
 }
 
 impl Menu {
-    pub fn new(scale: f32) -> Menu { Menu { fresh_: Fresh::Quiet, daily: true, bar_on: false, style: crate::bar::Style::Cloths, veil: 0, seconds: false, about: String::new(), called: String::new(), target: String::new(), link: None, had: vec![], theirs: vec![], asked: 0, installed: List::default(), kins: vec![], kin: Default::default(), glass: 5, clear: true, cv: Canvas::new(scale), view: View::Home, apps: vec![], at: HashMap::new(), pins: vec![], places: vec![], ask: String::new(), found: vec![], fits: vec![], wide: false, sum: None, files: vec![], all: 0, how: find::How::Ready, id: 0, waits: false, files_on: true, lines: vec![], sel: None, scroll: 0, most: 0, fit: 1, look: Look::Curtain, plan: Plan::default(), naming: None, recent: vec![], later: None, behind: None, ground: None, recent_on: true, moves: true, spots: vec![], hot: None, down: None, drag: None, mouse: (-1, -1), small: None, sure: None, busy: None, busy_name: String::new(), said: None, jobs: vec![], key_on: true, button_on: true, sign_in: false, tiny: HashMap::new(), caret: (0, 0), ring: None, typed: false, field: R::default(), field_on: false, type_at: None, was: vec![], soft: None, stood: (View::Home, 0, 0), laid: vec![], laying: None, steps: (1, 0) } }
+    pub fn new(scale: f32) -> Menu { Menu { calm: std::time::Duration::ZERO, sure_at: None, came: None, fresh_: Fresh::Quiet, daily: true, bar_on: false, style: crate::bar::Style::Cloths, veil: 0, seconds: false, about: String::new(), called: String::new(), target: String::new(), link: None, had: vec![], theirs: vec![], asked: 0, installed: List::default(), kins: vec![], kin: Default::default(), glass: 5, clear: true, cv: Canvas::new(scale), view: View::Home, apps: vec![], at: HashMap::new(), pins: vec![], places: vec![], ask: String::new(), found: vec![], fits: vec![], wide: false, sum: None, files: vec![], all: 0, how: find::How::Ready, id: 0, waits: false, files_on: true, lines: vec![], sel: None, scroll: 0, most: 0, fit: 1, look: Look::Curtain, plan: Plan::default(), naming: None, recent: vec![], later: None, behind: None, ground: None, recent_on: true, moves: true, spots: vec![], hot: None, down: None, drag: None, mouse: (-1, -1), small: None, sure: None, busy: None, busy_name: String::new(), said: None, jobs: vec![], key_on: true, button_on: true, sign_in: false, tiny: HashMap::new(), caret: (0, 0), ring: None, typed: false, field: R::default(), field_on: false, type_at: None, was: vec![], soft: None, stood: (View::Home, 0, 0), laid: vec![], laying: None, steps: (1, 0) } }
     /// As it looks when it opens.
     pub fn fresh(&mut self) { self.view = View::Home; self.emptied(); self.sel = None; self.scroll = 0; self.hot = None; self.down = None; self.drag = None; self.small = None; self.sure = None; self.busy = None; self.said = None; self.naming = None; self.ring = None; self.typed = false; self.field_on = false; self.mouse = (-1, -1); if let Some(v) = self.later.take() { self.recent = v; } }
     pub fn set_apps(&mut self, v: Vec<App>) {
@@ -79,7 +80,7 @@ impl Menu {
     pub fn set_files(&mut self, r: find::Reply) -> bool {
         if r.id != self.id || self.view != View::Find || !self.asks_files() { return false; }
         let was = self.sel.and_then(|i| self.found.get(i).cloned()); let path = match &was { Some(Row::File(f)) => Some(self.files[*f].path()), _ => None };
-        self.files = r.hits; self.all = r.all; self.how = r.how; self.waits = false; let small = self.small.take(); self.arrange();
+        if matches!(self.down, Some(Act::Row(_))) { self.down = None; } self.files = r.hits; self.all = r.all; self.how = r.how; self.waits = false; let small = self.small.take(); self.arrange();
         // What was chosen stays chosen, wherever it stands now.
         self.sel = match (was, path) { (_, Some(p)) => self.files.iter().position(|h| h.path() == p).and_then(|f| self.found.iter().position(|x| *x == Row::File(f))), (Some(w), _) => self.found.iter().position(|x| *x == w), _ => None }.or_else(|| self.first());
         self.small = small.filter(|s| !matches!(s.on, Row::File(_))); true
@@ -92,7 +93,7 @@ impl Menu {
 
     fn open(&mut self, app: Option<usize>, admin: bool) {
         let Some(a) = app.map(|i| &self.apps[i]) else { self.said = Some((tr("That program isn't there any more. With the right mouse button you can unpin it.").into(), true)); return };
-        let (k, n, h) = (a.key.clone(), a.name.clone(), a.how.clone()); self.start(k, n, h, admin);
+        let (k, n, h) = (a.key.clone(), a.name.clone(), a.how.clone()); /* Windows has no such way for a Store app. */ let admin = admin && !matches!(h, How::Store(_)); self.start(k, n, h, admin);
     }
     fn start(&mut self, key: String, name: String, how: How, admin: bool) {
         if self.busy.is_some() { return; } // a second click while it starts
@@ -122,7 +123,7 @@ impl Menu {
         Act::Go(v) => self.go(v),
         Act::Place(i) => { if let Some(p) = self.places.get(i) { self.jobs.push(Job::Place(p.1.clone())); self.jobs.push(Job::Hide); } }
         Act::Power(p) if matches!(p, Power::Lock | Power::Sleep) => { self.jobs.push(Job::Hide); self.jobs.push(Job::Power(p)); }
-        Act::Power(p) => { self.sure = Some(p); self.said = None; }
+        Act::Power(p) => { self.sure = Some(p); self.sure_at = Some(std::time::Instant::now()); self.said = None; }
         Act::Yes => if let Some(p) = self.sure.take() { self.jobs.push(Job::Hide); self.jobs.push(Job::Power(p)); }
         Act::No => self.sure = None,
         Act::Recent(i) => if let Some(x) = self.recent.get(i).cloned() { self.start(x.path.clone(), x.name, How::Shell(x.path), false); }
@@ -171,7 +172,7 @@ impl Menu {
                 Some(Item::Unpin) => { let k = self.apps.get(app).map(|a| a.key.clone()).unwrap_or_default(); self.pins.retain(|p| p.key != k); self.jobs.push(Job::Pins(self.pins.clone())); if self.look == Look::Classic { self.jobs.push(Job::Look); } if self.view == View::Home { self.sel = None; } }
                 Some(Item::Show) => { self.jobs.push(Job::Show(self.apps[app].how.clone())); self.jobs.push(Job::Hide); } _ => {} },
             on => match it { Some(Item::Open | Item::Admin) => if let Some(i) = self.found.iter().position(|x| *x == on) { self.open_row(i, it == Some(Item::Admin)) },
-                Some(x) => if let Row::File(f) = on { let p = self.files[f].path(); if x == Item::Show { self.jobs.push(Job::Show(How::Shell(p))); self.jobs.push(Job::Hide); } else if x == Item::Behind { self.jobs.push(Job::Behind(Some(p))); } else { self.jobs.push(Job::Copy(p)); } } None => {} } } }
+                Some(x) => if let Row::File(f) = on { let Some(p) = self.files.get(f).map(|f| f.path()) else { return }; if x == Item::Show { self.jobs.push(Job::Show(How::Shell(p))); self.jobs.push(Job::Hide); } else if x == Item::Behind { self.jobs.push(Job::Behind(Some(p))); } else { self.jobs.push(Job::Copy(p)); } } None => {} } } }
         Act::Key => { self.key_on = !self.key_on; self.jobs.push(Job::Key(self.key_on)); }
         Act::Button => { self.button_on = !self.button_on; self.jobs.push(Job::Button(self.button_on)); }
         Act::Files => { self.files_on = !self.files_on; self.jobs.push(Job::Files(self.files_on)); }
@@ -183,7 +184,7 @@ impl Menu {
     }
     /// Typed letters, one or more. Wherever one is, typing looks for an app.
     pub fn word(&mut self, s: &str) { if s == " " && self.small.is_none() && self.ring_press() { return; } self.ring = None; if let Some((_, n)) = &mut self.naming { if n.chars().count() < 28 { n.push_str(s); } return; } if self.busy.is_some() || self.ask.chars().count() > 60 || self.ask.is_empty() && s.trim().is_empty() { return; } self.small = None; self.sure = None; self.said = None; self.view = View::Find; self.ask.push_str(s); self.asked(); }
-    fn asked(&mut self) { self.typed = true; if self.ask.is_empty() { self.jobs.push(Job::Find(self.id, String::new())); self.go(View::Home); self.field_on = true; return; } 
+    fn asked(&mut self) { self.typed = true; /* It may be about a row that goes now. */ self.small = None; if self.ask.is_empty() { self.jobs.push(Job::Find(self.id, String::new())); self.go(View::Home); self.field_on = true; return; } 
         // Until the new answer is there, those of the old ones stay that still fit.
         self.id = self.id.wrapping_add(1); self.wide = false; let w: Vec<String> = self.ask.split_whitespace().map(apps::plain).collect(); if self.asks_files() { self.files.retain(|h| { let n = apps::plain(&h.name); w.iter().all(|w| n.contains(w.as_str())) }); self.waits = true; self.jobs.push(Job::Find(self.id, self.ask.trim().into())); } else { if self.waits || !self.files.is_empty() { self.jobs.push(Job::Find(self.id, String::new())); } self.files.clear(); self.waits = false; self.all = 0; }
         self.look(); self.scroll = 0; self.sel = self.first();
@@ -232,11 +233,11 @@ impl Menu {
         // The steps for transparency follow the mouse while it is held.
         if new { if let (Some(Act::Glass(_)), Some(a @ Act::Glass(_))) | (Some(Act::Veil(_)), Some(a @ Act::Veil(_))) = (&self.down, &self.hot) { let a = a.clone(); self.down = Some(a.clone()); self.act(a); } } new
     }
-    pub fn press(&mut self, x: i32, y: i32) { self.ring = None; self.mouse = (x, y); self.hot = self.under(x, y); if self.small.is_some() && !matches!(self.hot, Some(Act::Item(_))) { self.small = None; self.down = None; return; } self.field_on = self.hot.is_none() && self.sure.is_none() && self.naming.is_none() && self.field.has(x, y); if self.field_on && self.view != View::Find { self.sel = None; } self.down = self.hot.clone(); if let Some(Act::Pin(i)) = self.down { self.drag = Some((i, x, y, false)); } }
+    pub fn press(&mut self, x: i32, y: i32) { self.ring = None; self.mouse = (x, y); self.hot = self.under(x, y); /* Other lines came just under the mouse: that click was meant for the old ones. */ if matches!(self.hot, Some(Act::Item(_))) && self.came.is_some_and(|t| t.elapsed() < self.calm) { self.down = None; return; } if self.small.is_some() && !matches!(self.hot, Some(Act::Item(_))) { self.small = None; self.down = None; return; } self.field_on = self.hot.is_none() && self.sure.is_none() && self.naming.is_none() && self.field.has(x, y); if self.field_on && self.view != View::Find { self.sel = None; } self.down = self.hot.clone(); if let Some(Act::Pin(i)) = self.down { self.drag = Some((i, x, y, false)); } }
     pub fn release(&mut self, x: i32, y: i32) {
         let (d, a) = (self.down.take(), self.under(x, y));
         if let Some((i, _, _, true)) = self.drag.take() { self.land(i, x, y); return; }
-        if let Some(a) = a.filter(|a| Some(a) == d.as_ref()) { self.act(a); }
+        if let Some(a) = a.filter(|a| Some(a) == d.as_ref()) { if a == Act::Yes && self.sure_at.is_some_and(|t| t.elapsed() < self.calm) { return; } self.act(a); }
     }
     pub fn lost(&mut self) { self.down = None; self.drag = None; }
     pub fn right(&mut self, x: i32, y: i32) {
@@ -270,7 +271,7 @@ impl Menu {
         if asked != self.asked { return false; } let Some(s) = self.small.as_mut().filter(|s| s.items.contains(&Item::Waits)) else { return false };
         let has = |i: Item| self.had.contains(&i); let known = |e: &Entry| match e.verb.to_ascii_lowercase().as_str() { "open" | "opennew" | "explore" | "opencontaining" | "openfilelocation" | "refresh" => true, "properties" => has(Item::Props), "runas" => has(Item::Admin), "copyaspath" => has(Item::Path), "copy" => has(Item::Copy), "cut" => has(Item::Cut), "delete" => has(Item::Delete), "link" => has(Item::Desk), "openas" => has(Item::With), "pintostartscreen" | "unpinfromstart" => true, _ => false };
         let near = |e: &Entry| self.kins.iter().any(|k| k.words == e.words || k.name == e.words) || e.verb.eq_ignore_ascii_case("shimatsu") || self.kin.remove.as_ref().is_some_and(|w| w.words == e.words); let mut items: Vec<Item> = v.iter().enumerate().filter(|(_, e)| e.of.is_none() && !known(e) && !near(e)).map(|(i, _)| Item::Their(i)).take(18).collect(); items.push(Item::More);
-        s.pick = s.pick.map(|_| 0); s.items = items; self.theirs = v; true
+        s.pick = s.pick.map(|p| if s.items.get(p) == Some(&Item::More) { items.len() - 1 } else { 0 }); s.items = items; self.theirs = v; self.down = None; self.came = Some(std::time::Instant::now()); true
     }
     fn kindred(&mut self, k: usize, w: usize) { if let Some((e, a)) = self.kins.get(k).and_then(|k| k.ways.get(w)).and_then(|w| Some((w.exe.clone(), crate::kin::words(w, &self.target)?))) { self.jobs.push(Job::Run(e, a)); self.jobs.push(Job::Hide); } }
     pub fn wheel(&mut self, n: i32) { self.small = None; self.scroll = (self.scroll - n).clamp(0, self.most); }

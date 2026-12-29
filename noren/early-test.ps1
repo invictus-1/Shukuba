@@ -3,7 +3,8 @@
 Get-Process Noren -EA 0 | Stop-Process -Force; Start-Sleep 1; $env:NOREN_HOME = $null; $env:NOREN_LOG = $null; $su = 'C:\t\Noren Setup.exe'; Copy-Item C:\mine\noren.exe $su -Force; $exe = "$env:LOCALAPPDATA\Programs\Noren\Noren.exe"; $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'; $held = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
 $log = 'C:\t\early.log'; [Environment]::SetEnvironmentVariable('NOREN_LOG', $log, 'User')
 $s = New-Object -ComObject Schedule.Service; $s.Connect(); $f = $s.GetFolder('\')
-function Task { try { $f.GetTask('Noren') } catch { $null } }
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+function Task { try { $f.GetTask("Noren $me") } catch { $null } }
 function Norens { @(Get-Process Noren -EA 0) }
 function Quietly($e, $a) { $p = Start-Process $e $a -PassThru; $p.WaitForExit(30000) | Out-Null; $p.ExitCode }
 function Stop-All { Norens | Stop-Process -Force -EA 0; Until { !(Norens) } 5 | Out-Null; Start-Sleep 1 }
@@ -25,6 +26,6 @@ Say ([bool](Until { (Get-Process explorer -EA 0) } 3)) 'Explorer runs'; Remove-I
 Stop-All; Remove-ItemProperty $run Noren; Go; Start-Sleep 4; Say (!(Norens)) 'without the entry: it stays away'
 '--- away with it'; Set-ItemProperty $run Noren "`"$exe`" --quiet"; & cmd /c "`"$env:LOCALAPPDATA\Programs\Noren\Back to Windows.cmd`" quiet" | Out-Null; Say (!(Task)) 'Back to Windows takes the task away'
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $r = Quietly $exe "--early-task $sid"; Say ($r -eq 0 -and (Task)) "made with an administrator's rights ($r)"; Say ((Quietly $exe '--early-task S-1-5-21)(A;;FA;;;WD') -ne 0) 'a wrong name is refused'
-runas /trustlevel:0x20000 "$env:WINDIR\System32\schtasks.exe /delete /tn Noren /f" | Out-Null; Say (Until { !(Task) } 8) 'the person can take that one away without an administrator'
+runas /trustlevel:0x20000 "$env:WINDIR\System32\schtasks.exe /delete /tn `"Noren $me`" /f" | Out-Null; Say (Until { !(Task) } 8) 'the person can take that one away without an administrator'
 Set-ItemProperty $run Noren "`"$exe`" --quiet"; Quietly $su '--silent' | Out-Null; $b = [bool](Task); $r = Quietly $exe '--uninstall --silent'; Say ($b -and !(Task) -and !(Get-ItemProperty $run).Noren) "removing Noren takes task and entry away ($r)"
 [Environment]::SetEnvironmentVariable('NOREN_LOG', $null, 'User'); Get-Process Noren -EA 0 | Stop-Process -Force; "$script:bad bad"

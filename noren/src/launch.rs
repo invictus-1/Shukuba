@@ -8,9 +8,11 @@ use windows_sys::Win32::{Foundation::*, Security::*, System::{Environment::*, Th
 static AROUND: Mutex<Option<Vec<u16>>> = Mutex::new(None);
 pub fn around() { unsafe {
     let mut t = null_mut(); if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut t) == 0 { return; }
-    let mut p = null_mut(); if CreateEnvironmentBlock(&mut p, t, 0) != 0 { let q = p as *const u16; let mut n = 0; while n < 1 << 20 && !(*q.add(n) == 0 && *q.add(n + 1) == 0) { n += 1; } *AROUND.lock().unwrap() = Some(std::slice::from_raw_parts(q, n + 2).to_vec()); DestroyEnvironmentBlock(p); }
+    let mut p = null_mut(); if CreateEnvironmentBlock(&mut p, t, 0) != 0 { let q = p as *const u16; let mut n = 0; while n < 1 << 20 && !(*q.add(n) == 0 && *q.add(n + 1) == 0) { n += 1; } let v = std::slice::from_raw_parts(q, n + 2).to_vec(); ours(&v); *AROUND.lock().unwrap() = Some(v); DestroyEnvironmentBlock(p); }
     CloseHandle(t);
 } }
+/// The same for this program itself: what Windows' shell starts, and our helpers, get theirs from here.
+fn ours(v: &[u16]) { for l in v.split(|c| *c == 0).filter(|l| !l.is_empty()) { if let Some(i) = l.iter().skip(1).position(|c| *c == b'=' as u16) { let (n, t) = (l[..i + 1].iter().copied().chain([0]).collect::<Vec<_>>(), l[i + 2..].iter().copied().chain([0]).collect::<Vec<_>>()); if n[0] != b'=' as u16 { unsafe { SetEnvironmentVariableW(n.as_ptr(), t.as_ptr()); } } } } }
 /// Windows' own number for what went wrong.
 pub fn start(h: &How, admin: bool) -> Result<(), u32> { match h {
     _ if admin => shell(match h { How::Direct { link, .. } => link, How::Shell(s) | How::Store(s) => s }, true),
@@ -35,8 +37,11 @@ pub fn shell(what: &str, admin: bool) -> Result<(), u32> { shell_with(what, "", 
 fn shell_with(what: &str, args: &str, admin: bool) -> Result<(), u32> { unsafe {
     use windows_sys::Win32::UI::Shell::*;
     let com = windows_sys::Win32::System::Com::CoInitializeEx(null(), 2 | 4); let (f, v, a) = (wide(what), wide("runas"), wide(args));
-    let mut i: SHELLEXECUTEINFOW = std::mem::zeroed(); i.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32; i.fMask = 0x100 | 0x400; i.lpFile = f.as_ptr(); i.nShow = 1; if !args.is_empty() { i.lpParameters = a.as_ptr(); } if admin { i.lpVerb = v.as_ptr(); }
-    let r = if ShellExecuteExW(&mut i) != 0 { Ok(()) } else { Err(GetLastError()) };
+    let disk = what.as_bytes().get(1) == Some(&b':') || what.starts_with(r"\\");
+    // It begins in the folder it lies in, as with a double click. And a folder, or a file without an ending, is meant itself: by its name alone Windows would take "setup.exe" beside it.
+    let d = wide(&if disk { Path::new(what).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default() } else { String::new() }); let mut id = null_mut(); if disk && (Path::new(what).extension().is_none() || Path::new(what).is_dir()) { SHParseDisplayName(f.as_ptr(), null_mut(), &mut id, 0, null_mut()); }
+    let mut i: SHELLEXECUTEINFOW = std::mem::zeroed(); i.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32; i.fMask = 0x100 | 0x400; if id.is_null() { i.lpFile = f.as_ptr(); } else { i.fMask |= SEE_MASK_IDLIST; i.lpIDList = id as _; } if d.len() > 1 { i.lpDirectory = d.as_ptr(); } i.nShow = 1; if !args.is_empty() { i.lpParameters = a.as_ptr(); } if admin { i.lpVerb = v.as_ptr(); }
+    let r = if ShellExecuteExW(&mut i) != 0 { Ok(()) } else { Err(GetLastError()) }; if !id.is_null() { ILFree(id); }
     if com >= 0 { windows_sys::Win32::System::Com::CoUninitialize(); }
     // Somebody said no to Windows' question. That isn't a failure.
     if r == Err(ERROR_CANCELLED) { Ok(()) } else { r }
@@ -60,12 +65,14 @@ fn may() -> bool { unsafe {
     let mut p: TOKEN_PRIVILEGES = std::mem::zeroed(); p.PrivilegeCount = 1; p.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
     let ok = LookupPrivilegeValueW(null(), wide("SeShutdownPrivilege").as_ptr(), &mut p.Privileges[0].Luid) != 0 && AdjustTokenPrivileges(t, 0, &p, 0, null_mut(), null_mut()) != 0 && GetLastError() == 0; CloseHandle(t); ok
 } }
+/// Somebody else is signed in at this PC too: Windows says no, so that nothing of theirs is lost, and that stays so.
+pub const OTHERS: u32 = 1191;
 /// Programs are asked to close, never forced: what isn't saved can still be saved.
 pub fn power(p: Power) -> Result<(), u32> { unsafe {
     use windows_sys::Win32::System::{Power::SetSuspendState, Shutdown::*};
     if p != Power::Lock && !may() { return Err(ERROR_PRIVILEGE_NOT_HELD); }
     // The way Windows' own `shutdown` goes. `ExitWindowsEx` never came back from shutting down in the throwaway Windows, with any numbers (`box-test.py <name> exits-8`), so it is only the second try.
-    let end = |how: u32, old: u32| { let c = InitiateShutdownW(null(), null(), 0, how, SHTDN_REASON_FLAG_PLANNED); if c == 0 { 1 } else { ExitWindowsEx(old, SHTDN_REASON_FLAG_PLANNED) } };
+    let end = |how: u32, old: u32| { let c = InitiateShutdownW(null(), null(), 0, how, SHTDN_REASON_FLAG_PLANNED); if c == 0 { 1 } else if c == OTHERS { SetLastError(c); 0 } else { ExitWindowsEx(old, SHTDN_REASON_FLAG_PLANNED) } };
     let ok = match p { Power::Lock => LockWorkStation(), Power::Sleep => SetSuspendState(false, false, false) as i32, Power::SignOut => ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_FLAG_PLANNED), Power::Restart => end(SHUTDOWN_RESTART, EWX_REBOOT), Power::ShutDown => end(SHUTDOWN_POWEROFF | SHUTDOWN_HYBRID, EWX_POWEROFF | EWX_HYBRID_SHUTDOWN) };
     if ok == 0 { Err(GetLastError()) } else { Ok(()) }
 } }

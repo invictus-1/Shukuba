@@ -1,0 +1,25 @@
+# What the safety check of 1.0.0 found: starting beside a program of the same name, the folder a program begins in, a program that never stops changing its sign,
+# a pinned one on a server that isn't there. Only in the throwaway Windows.
+. C:\mine\test-tools.ps1
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes; $x = 'C:\t\Noren.exe'; Get-Process Noren, plain -EA 0 | Stop-Process -Force; Start-Sleep 1; Copy-Item C:\mine\noren.exe $x -Force
+$env:NOREN_HOME = 'C:\t\homehard'; md $env:NOREN_HOME, C:\t\two, C:\t\two\qfolder -Force | Out-Null; [IO.File]::WriteAllText("$env:NOREN_HOME\set.txt", "key=1`nbutton=1`nfiles=0`ncolours=Sumi`nlanguage=en`n")
+[IO.File]::WriteAllText('C:\t\two\qwhere.cmd', "@cd > C:\t\where.txt`r`n@echo %QNEW% > C:\t\new.txt`r`n"); [IO.File]::WriteAllText('C:\t\two\qtool', 'only a text'); [IO.File]::WriteAllText('C:\t\two\qtool.cmd', "@echo wrong > C:\t\wrong.txt`r`n")
+[IO.File]::WriteAllText("$env:NOREN_HOME\pins.txt", "qwhere`tC:\t\two\qwhere.cmd`nqtool`tC:\t\two\qtool`n")
+Start-Process $x '--quiet' -WorkingDirectory C:\Windows; Start-Sleep 5
+[K]::SetCursorPos(400, 900) | Out-Null; [K]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 30; [K]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep 1
+function Ask($s) { Key 0x5b; Start-Sleep 1; foreach ($c in $s.ToUpper().ToCharArray()) { Key ([int]$c); Start-Sleep -Milliseconds 40 }; Start-Sleep -Milliseconds 700 }
+Ask 'qwhere'; Shot 'hard 1 found'; Key 0x0d; Say (Until { Test-Path C:\t\where.txt } 6) 'a pinned file that is no shortcut starts'; Start-Sleep 1; $at = "$(Get-Content C:\t\where.txt -EA 0)".Trim(); Say ($at -eq 'C:\t\two') "it begins in its own folder: $at"
+Ask 'qtool'; Key 0x0d; Start-Sleep 4; Shot 'hard 2 no ending'; Say (!(Test-Path C:\t\wrong.txt)) 'a file without an ending never starts the program beside it'; Key 0x1b; Start-Sleep 1; Key 0x1b
+# The bar, with a pinned one on a server that isn't there.
+[IO.File]::WriteAllText("$env:NOREN_HOME\bar pinned.txt", "Far`t\\nobody-here-1\share\far.lnk`tc:\far.exe`nStick`tQ:\tools\stick.exe`tq:\stick.exe`n"); Get-Process Noren -EA 0 | Stop-Process -Force; Start-Sleep 1; Start-Process $x '--quiet'; Start-Sleep 3; Start-Process $x '--bar'
+Say (Until { (Get-CimInstance Win32_Process -Filter "Name='Noren.exe'").CommandLine -match '--bar-run' } 8) "the bar is there after $script:took ms"; Start-Sleep 4; function BarId { @(Get-CimInstance Win32_Process -Filter "Name='Noren.exe'" | Where-Object CommandLine -match '--bar-run')[0].ProcessId }; $was = BarId; Shot 'hard 3 bar'
+$pin = "$env:NOREN_HOME\bar pinned.txt"; $A = [Windows.Automation.AutomationElement]; function Icon($n) { $c = New-Object Windows.Automation.PropertyCondition $A::NameProperty, $n; $true -in @($A::RootElement.FindAll('Children', [Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.ClassName -like 'Noren*' } | ForEach-Object { [bool]$_.FindFirst('Descendants', $c) }) }
+Say ((Icon 'Far') -or (Icon 'Far, pinned')) 'the pinned one whose server is off keeps its place'; Say ("$(Get-Content $pin)" -match 'nobody-here-1' -and "$(Get-Content $pin)" -match 'Q:') 'and stays in the list, as does one on a drive that is not there'
+# A program that changes its sign as fast as it can.
+[IO.File]::WriteAllText('C:\t\flood.ps1', 'Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $n = New-Object Windows.Forms.NotifyIcon; $a = [Drawing.SystemIcons]::Error; $b = [Drawing.SystemIcons]::Information; $n.Icon = $a; $n.Visible = $true; $t = [Diagnostics.Stopwatch]::StartNew(); $i = 0; while ($t.Elapsed.TotalSeconds -lt 25) { $n.Icon = if ($i++ % 2) { $a } else { $b }; [Windows.Forms.Application]::DoEvents() }; $n.Visible = $false; [IO.File]::WriteAllText("C:\t\flood.txt", "$i")')
+$f = Start-Process powershell '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\t\flood.ps1' -PassThru; Start-Sleep 14; Key 0x5b; Say (Until { [K]::Front() -like 'Noren-*' } 3) "during the flood the menu opens after $script:took ms"; Shot 'hard 4 flood'; Key 0x1b; $f.WaitForExit(40000) | Out-Null; Start-Sleep 1
+Say ($was -and (BarId) -eq $was) "the bar is still the same one after $(Get-Content C:\t\flood.txt -EA 0) changes: $was, $(BarId)"
+# The picture for the page: programs every Windows has.
+Get-Process Noren -EA 0 | Stop-Process -Force; Start-Sleep 1; $w = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs"; $v = @('Task Manager', 'C:\Windows\System32\Taskmgr.exe'), @('Control Panel', 'C:\Windows\System32\control.exe'), @('Edge', 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe') | Where-Object { Test-Path $_[1] }
+[IO.File]::WriteAllText($pin, (($v | ForEach-Object { "$($_[0])`t$($_[1])`t`n" }) -join '')); Start-Process $x '--quiet'; Start-Sleep 3; Start-Process $x '--bar'; Start-Process explorer C:\Windows\Media; Start-Sleep 3; Start-Process charmap; Start-Sleep 7; [K]::SetCursorPos(900, 500) | Out-Null; Start-Sleep 2; Shot 'hard 5 picture'; Get-Process charmap -EA 0 | Stop-Process -Force
+Get-Process Noren -EA 0 | Stop-Process -Force; "$script:bad bad"

@@ -23,7 +23,9 @@ pub struct Ears { pub net: Net, /** In hundredths. None: nothing to hear with. *
 static SIGNS: Mutex<Vec<Sign>> = Mutex::new(vec![]); static WAYS: Mutex<Option<HashMap<isize, Way>>> = Mutex::new(None); static NOTES: Mutex<Option<HashMap<isize, Arc<Pic>>>> = Mutex::new(None); static EARS: Mutex<Ears> = Mutex::new(Ears { net: Net::None, loud: None, mute: false });
 static TO: AtomicIsize = AtomicIsize::new(0); static SAYS: AtomicU32 = AtomicU32::new(0); static SIZE: AtomicU32 = AtomicU32::new(16); static SLOW: AtomicI64 = AtomicI64::new(0); static TOLD: AtomicI64 = AtomicI64::new(0); static SECOND: AtomicBool = AtomicBool::new(false);
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
-pub fn news() { unsafe { PostMessageW(TO.load(SeqCst) as HWND, SAYS.load(SeqCst), 0, 0); } }
+/// Said once, however much changes until it is heard: a program that never stops changing must not keep the bar from everything else.
+static SAID: AtomicBool = AtomicBool::new(false); pub fn heard() { SAID.store(false, SeqCst); }
+pub fn news() { unsafe { if !SAID.swap(true, SeqCst) && PostMessageW(TO.load(SeqCst) as HWND, SAYS.load(SeqCst), 0, 0) == 0 { heard(); } } }
 /// All there are, those Windows shows without the arrow last, beside the clock.
 pub fn all() -> Vec<Sign> { let mut v: Vec<Sign> = lock(&SIGNS).iter().filter(|s| !s.hidden && s.pic.is_some()).cloned().collect(); ordered(&mut v, &lock(&MINE)); v }
 /// What somebody put in its place by hand, in that order: its name, and whether it stands beside the clock. Kept in a file of ours, Windows' own list stays as it is.
@@ -57,7 +59,7 @@ fn take(v: &mut Vec<Sign>, what: u32, d: &Note, pic: impl FnOnce(isize) -> Optio
     let guid = (d.flags & 0x20 != 0).then_some(d.guid); if guid.is_some_and(|g| windows_own(&g)) { return (false, false); } let wnd = d.wnd as i32 as isize; let at = v.iter().position(|s| if guid.is_some() { s.guid == guid } else { s.guid.is_none() && s.wnd == wnd && s.id == d.id });
     match what {
         2 => { if let Some(i) = at { v.remove(i); } (at.is_some(), at.is_some()) } 4 => { if let Some(i) = at { v[i].version = d.version; } (at.is_some(), false) } 0 | 1 => {
-            let i = match at { Some(i) => i, None if what == 0 || d.flags & 3 == 3 => { let (exe, shown) = of(wnd); let name = match guid { Some(g) => g.iter().map(|b| format!("{b:02x}")).collect(), None if exe.is_empty() => String::new(), None => format!("{}|{}", exe.replace(['\t', '\n', '\r'], " "), d.id) }; v.push(Sign { name, wnd, id: d.id, guid, call: 0, version: 0, hidden: false, tip: String::new(), pic: None, shown }); v.len() - 1 } None => return (false, false) }; let s = &mut v[i]; let mut new = at.is_none(); if d.wnd != 0 { s.wnd = wnd; }
+            let i = match at { Some(i) => i, None if (what == 0 || d.flags & 3 == 3) && v.len() < 512 && v.iter().filter(|s| s.wnd == wnd).count() < 64 => { let (exe, shown) = of(wnd); let name = match guid { Some(g) => g.iter().map(|b| format!("{b:02x}")).collect(), None if exe.is_empty() => String::new(), None => format!("{}|{}", exe.replace(['\t', '\n', '\r'], " "), d.id) }; v.push(Sign { name, wnd, id: d.id, guid, call: 0, version: 0, hidden: false, tip: String::new(), pic: None, shown }); v.len() - 1 } None => return (false, false) }; let s = &mut v[i]; let mut new = at.is_none(); if d.wnd != 0 { s.wnd = wnd; }
             if d.flags & 1 != 0 { s.call = d.call; } if d.flags & 2 != 0 { let p = pic(d.icon as i32 as isize).map(Arc::new); new |= p != s.pic; s.pic = p; } if d.flags & 4 != 0 { s.tip = String::from_utf16_lossy(&d.tip[..d.tip.iter().position(|c| *c == 0).unwrap_or(128)]); }
             if d.flags & 8 != 0 && d.mask & 1 != 0 { let h = d.state & 1 != 0; new |= h != s.hidden; s.hidden = h; } (true, new)
         } _ => (at.is_some(), false)
@@ -150,6 +152,8 @@ fn words(version: u32, id: u32, hand: Hand, x: i32, y: i32) -> Vec<(usize, isize
     v.iter().map(|m| if version >= 4 { ((x as u16 as usize) | (y as u16 as usize) << 16, (*m | (id & 0xffff) << 16) as i32 as isize) } else { (id as usize, *m as isize) }).collect()
 }
 pub fn click(key: (isize, u32), hand: Hand) { let Some(s) = lock(&SIGNS).iter().find(|s| s.key() == key).cloned() else { return }; unsafe {
+    // The message comes from us, so it must be one Windows lets anybody send: never a command or a close for a window whoever made the sign only named. And none to ourselves.
+    if !(0x400..=0xffff).contains(&s.call) || exe_of(s.wnd) == std::env::current_exe().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default() { return; }
     let mut p = POINT { x: 0, y: 0 }; GetCursorPos(&mut p); if hand != Hand::Over { let mut o = 0; GetWindowThreadProcessId(s.wnd as HWND, &mut o); AllowSetForegroundWindow(o); } for (w, l) in words(s.version, s.id, hand, p.x, p.y) { SendNotifyMessageW(s.wnd as HWND, s.call, w, l); }
 } }
 
@@ -177,6 +181,8 @@ pub fn made(i: usize, pic: Arc<Pic>) -> Sign { Sign { name: format!("s{i}"), wnd
 mod tests {
     use super::*;
     fn note(id: u32, flags: u32) -> Note { let mut n: Note = unsafe { std::mem::zeroed() }; n.wnd = 7; n.id = id; n.flags = flags; n.call = 0x8001; n.icon = 5; n.tip[0] = b'x' as u16; n }
+    #[test]
+    fn never_more_than_so_many() { let mut v = vec![]; for i in 0..200 { take(&mut v, 0, &note(i, 7), |_| None, |_| (String::new(), false)); } assert_eq!(v.len(), 64); for w in 0..20 { for i in 0..64 { let mut n = note(i, 7); n.wnd = 100 + w; take(&mut v, 0, &n, |_| None, |_| (String::new(), false)); } } assert_eq!(v.len(), 512); }
     #[test]
     fn signs_come_change_and_go() {
         let mut v = vec![]; let pic = |i: isize| Some(Pic { w: 1, h: 1, px: vec![i as u32] }); let say = |v: &mut Vec<Sign>, w, n: &Note| take(v, w, n, pic, |_| ("x.exe".into(), true));

@@ -12,13 +12,14 @@ const TRIES: usize = 3; const SOON: u64 = 120; const ANSWER: u32 = 2500; const I
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run"; const NAME: &str = "Noren"; pub const QUIET: &str = "--quiet";
 fn me() -> PathBuf { std::env::current_exe().unwrap_or_default() }
 
-/// Something went wrong just now. True if that was once too often. Both programs write into the same list.
+/// Something went wrong just now. True if that was once too often. Both programs write into the same list; each also counts for itself, in case nothing can be written.
 pub fn failed() -> bool {
+    static MINE: std::sync::Mutex<Vec<Instant>> = std::sync::Mutex::new(vec![]); let mine = { let mut m = MINE.lock().unwrap_or_else(|e| e.into_inner()); m.push(Instant::now()); m.retain(|x| x.elapsed().as_secs() < SOON); m.len() };
     let t = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()); let f = home().join("ended.txt");
     let mut v: Vec<u64> = std::fs::read_to_string(&f).unwrap_or_default().lines().filter_map(|l| l.parse().ok()).filter(|x| *x <= t && t - x < SOON).collect(); v.push(t);
-    let _ = std::fs::write(&f, v.iter().map(|x| format!("{x}\n")).collect::<String>()); v.len() >= TRIES
+    let _ = std::fs::write(&f, v.iter().map(|x| format!("{x}\n")).collect::<String>()); v.len() >= TRIES || mine >= TRIES
 }
-fn give_up() { let _ = std::fs::write(home().join("gave up.txt"), "1"); let _ = std::fs::remove_file(home().join("ended.txt")); crate::button::end(); explorer(); }
+fn give_up() { crate::bar::leave(); let _ = std::fs::write(home().join("gave up.txt"), "1"); let _ = std::fs::remove_file(home().join("ended.txt")); crate::button::end(); explorer(); }
 /// Whether it gave up since the last time somebody was told.
 pub fn gave_up() -> bool { std::fs::remove_file(home().join("gave up.txt")).is_ok() }
 /// Without Explorer there would be no menu and no taskbar at all. So it is started if nobody is the desktop.
@@ -31,13 +32,16 @@ struct Other { id: u32, h: HANDLE, since: Instant }
 impl Drop for Other { fn drop(&mut self) { unsafe { CloseHandle(self.h); } } }
 fn open(id: u32) -> Option<Other> { unsafe {
     let h = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, id); if h.is_null() { return None; } let o = Other { id, h, since: Instant::now() };
-    // Numbers are used again: it has to be this very program.
-    let mut b = vec![0u16; 32768]; let mut n = b.len() as u32; (QueryFullProcessImageNameW(h, 0, b.as_mut_ptr(), &mut n) != 0 && String::from_utf16_lossy(&b[..n as usize]).eq_ignore_ascii_case(&me().to_string_lossy())).then_some(o)
+    // Numbers are used again: it has to be this very program. Both names from Windows, for the way it was started may lead through a folder that lies somewhere else.
+    image(h).is_some_and(|i| image(GetCurrentProcess()).is_some_and(|m| m.eq_ignore_ascii_case(&i))).then_some(o)
 } }
+unsafe fn image(h: HANDLE) -> Option<String> { unsafe { let mut b = vec![0u16; 32768]; let mut n = b.len() as u32; (QueryFullProcessImageNameW(h, 0, b.as_mut_ptr(), &mut n) != 0).then(|| String::from_utf16_lossy(&b[..n as usize])) } }
 fn start(args: &[&str]) -> Option<Other> { let c = Command::new(me()).args(args).creation_flags(ABOVE_NORMAL_PRIORITY_CLASS).spawn().ok()?; open(c.id()) }
 unsafe extern "system" fn its(h: HWND, l: LPARAM) -> i32 { unsafe { let f = &mut *(l as *mut (u32, HWND)); let mut p = 0; GetWindowThreadProcessId(h, &mut p); let mut c = [0u16; 8]; let n = GetClassNameW(h, c.as_mut_ptr(), 8); if p == f.0 && n >= 6 && String::from_utf16_lossy(&c[..6]) == "Noren-" { f.1 = h; 0 } else { 1 } } }
 fn answers(o: &Other) -> bool { unsafe {
-    let mut f: (u32, HWND) = (o.id, null_mut()); EnumWindows(Some(its), &mut f as *mut _ as LPARAM); if f.1.is_null() { return o.since.elapsed() < IN_TIME; }
+    // Right after signing in everything is slow, and it makes its first picture before it listens.
+    if o.since.elapsed() < IN_TIME { return true; }
+    let mut f: (u32, HWND) = (o.id, null_mut()); EnumWindows(Some(its), &mut f as *mut _ as LPARAM); if f.1.is_null() { return false; }
     let mut r = 0; SendMessageTimeoutW(f.1, WM_NULL, 0, 0, SMTO_BLOCK, ANSWER, &mut r) != 0
 } }
 /// Only one doorman and one menu for each home.
@@ -76,10 +80,10 @@ fn line(exe: &Path) -> String { format!("\"{}\" {QUIET}", exe.display()) }
 /// Whether there is one, of any Noren.
 pub fn is_listed() -> bool { entry().is_some() }
 pub fn leads_to(exe: &Path) -> bool { entry().is_some_and(|e| e.eq_ignore_ascii_case(&line(exe))) }
-pub fn with_windows() -> bool { leads_to(&me()) }
+pub fn with_windows() -> bool { leads_to(&me()) && !crate::early::held() }
 pub fn list(exe: &Path, on: bool) -> Result<(), u32> { unsafe {
     let r = if on { let v = wide(&line(exe)); RegSetKeyValueW(HKEY_CURRENT_USER, wide(RUN).as_ptr(), wide(NAME).as_ptr(), REG_SZ, v.as_ptr() as _, v.len() as u32 * 2) } else { RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(RUN).as_ptr(), wide(NAME).as_ptr()) };
     if r == 0 || !on && r == ERROR_FILE_NOT_FOUND { Ok(()) } else { Err(r) }
 } }
 /// Together with the task that lets it come sooner. That one may fail: then the entry does it, only later.
-pub fn set_with_windows(on: bool) -> Result<(), u32> { let r = list(&me(), on); if r.is_ok() { crate::early::set(&me(), &home(), on, crate::early::Ask::Yes); } r }
+pub fn set_with_windows(on: bool) -> Result<(), u32> { let r = list(&me(), on); if r.is_ok() { if on { crate::early::allow(); } crate::early::set(&me(), &home(), on, crate::early::Ask::Yes); } r }

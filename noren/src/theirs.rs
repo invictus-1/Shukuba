@@ -21,6 +21,9 @@ pub fn list(path: &str) -> Option<(Vec<Entry>, std::process::ChildStdin)> {
     use std::{io::BufRead, process::*}; let mut c = Command::new(std::env::current_exe().ok()?).args([FLAG, LIST, "0", "0", path]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?; let to = c.stdin.take()?; let mut v = vec![]; let mut whole = false;
     for l in std::io::BufReader::new(c.stdout.take()?).lines().take(500) { let Ok(l) = l else { break }; if l == "." { whole = true; break; } v.extend(Entry::read(&l)); } whole.then_some((v, to))
 }
+thread_local! { /** The folder it lies in. */ static AT: std::cell::OnceCell<Vec<u16>> = const { std::cell::OnceCell::new() }; }
+/// Another program's part of the menu may never answer. Then the helper ends, so that none are left behind.
+static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); fn done() { DONE.store(true, std::sync::atomic::Ordering::SeqCst); }
 thread_local! { static NOW: RefCell<Option<IContextMenu>> = const { RefCell::new(None) }; }
 
 /// Starts the helper. What is over at once is waited for, and whether it worked is said. `x`, `y`: where on the screen the menu opens.
@@ -33,6 +36,7 @@ struct Id(*mut ITEMIDLIST); impl Drop for Id { fn drop(&mut self) { unsafe { ILF
 /// The helper itself.
 pub fn serve(a: &[String]) { unsafe {
     let listed = a.get(1).is_some_and(|x| x == LIST); let (Some(what), Some(path)) = (if listed { Some(What::Menu) } else { a.get(1).and_then(|n| NAMES.iter().find(|x| x.1 == n)).map(|x| x.0) }, a.get(4).filter(|p| !p.is_empty())) else { return }; let n = |i: usize| a.get(i).and_then(|x| x.parse::<i32>().ok()).unwrap_or(0);
+    std::thread::spawn(|| { std::thread::sleep(Duration::from_secs(15)); if !DONE.load(std::sync::atomic::Ordering::SeqCst) { std::process::exit(1); } }); if path.contains(":\\") || path.starts_with(r"\\") { if let Some(d) = std::path::Path::new(path).parent() { AT.with(|a| { let _ = a.set(wide(&d.to_string_lossy())); }); } }
     // No window of Windows' about a missing drive.
     windows_sys::Win32::System::Diagnostics::Debug::SetErrorMode(0x8003); if OleInitialize(None).is_err() { return; }
     dark();
@@ -41,7 +45,7 @@ pub fn serve(a: &[String]) { unsafe {
     // What is over at once has nothing to show: Noren stays in front and says it.
     if !matches!(what, What::Copy | What::Cut | What::Desktop) { let _ = SetForegroundWindow(h); }
     if what == What::Desktop { let done = shortcut(path, a.get(5).map_or("", |s| s.as_str())).is_some(); std::process::exit(!done as i32); }
-    if what == What::With { let p = HSTRING::from(path.as_str()); let _ = SHOpenWithDialog(None, &OPENASINFO { pcszFile: PCWSTR(p.as_ptr()), pcszClass: PCWSTR::null(), oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_EXEC }); }
+    if what == What::With { done(); let p = HSTRING::from(path.as_str()); let _ = SHOpenWithDialog(None, &OPENASINFO { pcszFile: PCWSTR(p.as_ptr()), pcszClass: PCWSTR::null(), oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_EXEC }); }
     else if !show(h, what, path, n(2), n(3)).unwrap_or(false) { NOW.with(|n| n.take()); std::process::exit(1); }
     if matches!(what, What::Copy | What::Cut) { let _ = windows::Win32::System::Ole::OleFlushClipboard(); NOW.with(|n| n.take()); return; }
     rest(h); NOW.with(|n| n.take());
@@ -49,10 +53,10 @@ pub fn serve(a: &[String]) { unsafe {
 /// Stays as long as what was chosen needs it.
 unsafe fn rest(h: HWND) { unsafe {
     // What was chosen may still have a window, or work on without one for a moment.
-    SetTimer(Some(h), 1, 500, None); let (began, mut there) = (Instant::now(), Instant::now()); let menu = wide(&crate::class()); let mut m = MSG::default();
+    SetTimer(Some(h), 1, 500, None); let (mut seen, mut there) = (Instant::now(), Instant::now()); let menu = wide(&crate::class()); let mut m = MSG::default();
     while GetMessageW(&mut m, None, 0, 0).0 > 0 {
         let _ = TranslateMessage(&m); DispatchMessageW(&m); if m.message != WM_TIMER || m.hwnd != h { continue; }
-        if FindWindowW(PCWSTR(menu.as_ptr()), None).is_ok() { there = Instant::now(); } if there.elapsed() > Duration::from_secs(4) || began.elapsed() > Duration::from_secs(10) && !busy() { break; }
+        if FindWindowW(PCWSTR(menu.as_ptr()), None).is_ok() { there = Instant::now(); } /* With a window it is still at work, a copy for example, also if Noren has ended. */ if busy() { seen = Instant::now(); } else if there.elapsed() > Duration::from_secs(4) || seen.elapsed() > Duration::from_secs(10) { break; }
     }
 } }
 /// Windows' menus in light or dark, as Noren's own colours are. Without that they would always be white. Windows has no name for this, only a number; if it isn't
@@ -69,7 +73,7 @@ fn busy() -> bool { unsafe {
 } }
 /// False: nothing was chosen.
 unsafe fn show(h: HWND, what: What, path: &str, x: i32, y: i32) -> windows::core::Result<bool> { unsafe {
-    let (c, m) = menu_of(h, path)?;
+    let (c, m) = menu_of(h, path)?; if !matches!(what, What::Copy | What::Cut) { done(); }
     let picked = if what == What::Menu { let r = TrackPopupMenuEx(m, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, x, y, h, None).0; let _ = PostMessageW(Some(h), WM_NULL, WPARAM(0), LPARAM(0)); if r < 1 { let _ = DestroyMenu(m); return Ok(false); } Ok(r as usize - 1) } else { Err(match what { What::Copy => (c"copy", w!("copy")), What::Cut => (c"cut", w!("cut")), What::Delete => (c"delete", w!("delete")), _ => (c"properties", w!("properties")) }) };
     let r = invoke(h, &c, picked, x, y); let _ = DestroyMenu(m); r.map(|_| true)
 } }
@@ -80,13 +84,13 @@ unsafe fn menu_of(h: HWND, path: &str) -> windows::core::Result<(IContextMenu, H
 } }
 unsafe fn invoke(h: HWND, c: &IContextMenu, picked: Result<usize, (&std::ffi::CStr, PCWSTR)>, x: i32, y: i32) -> windows::core::Result<()> { unsafe {
     // The words are given twice, the second time in full.
-    let mut i = CMINVOKECOMMANDINFOEX { cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32, fMask: 0x4000 | CMIC_MASK_PTINVOKE, hwnd: h, nShow: SW_SHOWNORMAL.0, ptInvoke: POINT { x, y }, ..Default::default() };
+    let mut i = CMINVOKECOMMANDINFOEX { cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32, fMask: 0x4000 | CMIC_MASK_PTINVOKE, hwnd: h, nShow: SW_SHOWNORMAL.0, ptInvoke: POINT { x, y }, ..Default::default() }; AT.with(|d| if let Some(d) = d.get() { i.lpDirectoryW = PCWSTR(d.as_ptr()); });
     (i.lpVerb, i.lpVerbW) = match picked { Ok(n) => (PCSTR(n as *const u8), PCWSTR(n as *const u16)), Err((a, w)) => (PCSTR(a.as_ptr() as _), w) };
     c.InvokeCommand(&i as *const _ as *const CMINVOKECOMMANDINFO)
 } }
 /// Writes the lines out and waits for the chosen one. False: none was.
 unsafe fn offer(h: HWND, path: &str) -> windows::core::Result<bool> { unsafe {
-    use std::io::Write; let (c, m) = menu_of(h, path)?; let mut v = vec![]; fill(&c, m); lines(&c, m, None, &mut v); let mut s: String = v.iter().map(Entry::line).collect(); s.push_str(".\n"); { let mut o = std::io::stdout().lock(); let _ = o.write_all(s.as_bytes()); let _ = o.flush(); }
+    use std::io::Write; let (c, m) = menu_of(h, path)?; let mut v = vec![]; fill(&c, m); lines(&c, m, None, &mut v); let mut s: String = v.iter().map(Entry::line).collect(); s.push_str(".\n"); { let mut o = std::io::stdout().lock(); let _ = o.write_all(s.as_bytes()); let _ = o.flush(); } done();
     let to = h.0 as isize; std::thread::spawn(move || { let mut s = String::new(); let _ = std::io::stdin().read_line(&mut s); let _ = PostMessageW(Some(HWND(to as _)), CHOSEN, WPARAM(s.trim().parse().unwrap_or(0)), LPARAM(0)); });
     let mut msg = MSG::default(); while GetMessageW(&mut msg, None, 0, 0).0 > 0 { if msg.hwnd == h && msg.message == CHOSEN { if msg.wParam.0 == 0 { break; } let mut p = POINT::default(); let _ = GetCursorPos(&mut p); let _ = SetForegroundWindow(h); return invoke(h, &c, Ok(msg.wParam.0 - 1), p.x, p.y).map(|_| true); } let _ = TranslateMessage(&msg); DispatchMessageW(&msg); } Ok(false)
 } }

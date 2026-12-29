@@ -31,9 +31,9 @@ pub fn calm() { use windows_sys::Win32::System::Threading::*; unsafe { SetThread
 pub enum Sort { Folder, Picture, Film, Sound, Text, Code, Packed, Program, Making, Other }
 /// From its ending, in small letters.
 pub fn sort_of(e: &str) -> Sort { match e {
-    "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "avif" | "heic" | "svg" | "ico" | "psd" | "kra" | "exr" | "tga" | "hdr" => Sort::Picture,
-    "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v" | "wmv" => Sort::Film, "mp3" | "flac" | "wav" | "ogg" | "opus" | "m4a" | "aac" => Sort::Sound,
-    "txt" | "md" | "log" | "pdf" | "doc" | "docx" | "odt" | "rtf" | "epub" | "xlsx" | "xls" | "csv" | "ods" => Sort::Text,
+    "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "avif" | "heic" | "svg" | "ico" | "psd" | "kra" | "exr" | "tga" | "hdr" | "jfif" | "jxl" | "heif" | "dds" | "cr2" | "cr3" | "nef" | "arw" | "dng" | "raf" | "orf" | "rw2" => Sort::Picture,
+    "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v" | "wmv" | "mpg" | "mpeg" | "m2ts" | "mts" | "3gp" | "3g2" | "flv" | "f4v" | "rmvb" | "divx" | "mxf" | "vob" | "ogv" | "m2v" | "asf" => Sort::Film, "mp3" | "flac" | "wav" | "ogg" | "opus" | "m4a" | "aac" | "wma" => Sort::Sound,
+    "txt" | "md" | "log" | "pdf" | "doc" | "docx" | "odt" | "rtf" | "epub" | "xlsx" | "xls" | "csv" | "ods" | "pptx" | "odp" => Sort::Text,
     "rs" | "py" | "js" | "mjs" | "ts" | "tsx" | "jsx" | "cpp" | "c" | "h" | "hpp" | "cs" | "java" | "kt" | "html" | "css" | "sh" | "ps1" | "bat" | "cmd" | "lua" | "json" | "toml" | "yaml" | "yml" | "xml" | "ini" | "cfg" => Sort::Code,
     "zip" | "7z" | "rar" | "gz" | "tar" | "xz" | "zst" | "iso" | "jar" => Sort::Packed, "exe" | "msi" | "dll" | "sys" | "lnk" | "apk" => Sort::Program,
     "uasset" | "umap" | "blend" | "fbx" | "obj" | "glb" | "gltf" | "stl" => Sort::Making, _ => Sort::Other,

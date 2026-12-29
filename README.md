@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | **街道 Kaidō** | A file manager. Opens folders at once, deletes and puts back in a moment, finds every file on every drive while you type. |
-| **暖簾 Noren** | A Start menu. On the screen at once, also when the PC is busy, and finds programs, settings and files while you type. |
+| **暖簾 Noren** | A Start menu, and a taskbar if you want one. On the screen at once, also when the PC is busy, and finds programs, settings and files while you type. |
 
 A *shukuba* (宿場) was a post town: the place on the old highways of Japan where travellers found a bed, fresh horses and a meal. *Kaidō* (街道) is the highway, *Noren* (暖簾) the cloth over the door. Both are part of the free 生活 (Seikatsu) Suite. Each works without the other.
 
@@ -41,7 +41,7 @@ What stays Windows' own: the desktop, the taskbar, and the "Save as" windows of 
 
 - **Fast, above all.** The menu waits ready-made in memory: about 40 thousandths of a second from the Windows key to the screen. It is a program of its own, so it opens even while Explorer hangs.
 - **Type to find** programs, Windows' settings and files on all NTFS drives. Sums too: `200 + 15%`.
-- **The right mouse button on everything:** as administrator, open with, properties, and Windows' own full menu one click away. Other apps of the suite show up where they fit, if you have them: Shimatsu uninstalls, Zakki edits, Shoko packs, Saihai says what is locking a file.
+- **The right mouse button on everything:** as administrator, open with, copy, delete, send to, properties, and what other programs offer, all in Noren's own menu. It knows an installed program from a file that just lies there. Other apps of the suite show up where they fit, if you have them: Shimatsu uninstalls, Zakki edits, Shoko packs, Saihai says what is locking a file.
 - **Three looks:** a curtain, a wide hall, and the classic one with two columns. Pinned programs can be put into groups.
 - **See-through** in ten steps, or not at all. Words stay readable at every step.
 - **Eight themes,** a picture of your own behind the menu, small movements that never make you wait, and the same seven languages as Kaidō.
@@ -53,15 +53,29 @@ What stays Windows' own: the desktop, the taskbar, and the "Save as" windows of 
 
 ![The look Hall, with pinned programs in groups](docs/noren-hall.png)
 
+### A taskbar of its own
+
+![Noren's taskbar, with thin lines under the programs that run](docs/noren-taskbar.png)
+
+Off at first, one switch in the settings. Then Noren's taskbar lies in the place of Windows' own, on every screen.
+
+- **Programs in one row,** pinned or running, with previews of their windows. Drag them into the order you like.
+- **The right mouse button** shows what a program offers itself, such as "New window" or the pages you visit often, and Noren's own lines below.
+- **The signs beside the clock** in a box that you sort by dragging, sound with the mouse wheel, network, the language you type in, and a clock with seconds if you like.
+- **Its look:** cloths that come down over the program in front, as see-through as you want, with an accent colour of your choice.
+- It steps aside for films and games in full screen.
+
+If it ever fails three times in two minutes, or as soon as you switch it off, Windows' own taskbar is back. Only if every part of Noren is ended by hand at the same moment, in Task Manager for example, nobody is left to bring it back: then start Noren again, or run **Back to Windows.cmd**.
+
 ### In the Start menu's place
 
-Noren answers the Windows key and lays its own sign over the Start button. Both can be switched off, each by itself. No file of Windows is changed and nothing is loaded into Explorer. Windows' own menu is always there with Ctrl + Esc. If Noren fails three times in two minutes, it leaves the key to Windows, and **Back to Windows.cmd** does that at any time. It starts with Windows only if you tick that.
+Noren answers the Windows key and lays its own sign over the Start button. Both can be switched off, each by itself. No file of Windows is changed and nothing is loaded into Explorer. Windows' own menu is always there with Ctrl + Esc. If Noren fails three times in two minutes, it leaves the key to Windows, and **Back to Windows.cmd** does that at any time. It starts with Windows only if you tick that; then it comes right after you sign in, before the other programs.
 
 ## Installing
 
 ![Kaidō's setup, with a courier under the moon](docs/kaido-setup.png)
 
-Take `Kaido-Setup-….exe` or `Noren-Setup-….exe` from the [newest release](https://github.com/invictus-1/Shukuba/releases/latest). Neither needs an administrator. Removing works like with every program, under Windows' settings. Kaidō leaves its bin where it is and tells you.
+Take `Kaido-Setup-….exe` or `Noren-Setup-….exe` from the [newest release](https://github.com/invictus-1/Shukuba/releases/latest). Both are only for your own account and need no administrator; if you let Noren start with Windows, Windows may ask for one once. Removing works like with every program, under Windows' settings. Kaidō leaves its bin where it is and tells you.
 
 The setups aren't signed for Windows, so SmartScreen may warn you the first time. Every setup has a `.sig` beside it, made with the suite's key; the programs check it before they offer an update.
 
@@ -71,7 +85,7 @@ Nothing is counted, sent or collected. The programs go online for one thing only
 
 ## Building it
 
-Rust, and Hikyaku's source in a folder `飛脚` beside this one: Kaidō uses its engine for copying. Then `pwsh -File build.ps1` in `kaido`, which puts the setup into `kaido/dist`, and `cargo build --release` in `noren`.
+Rust, and Hikyaku's source in a folder `飛脚` beside this one: Kaidō uses its engine for copying. Then `pwsh -File build.ps1` in `kaido`, which puts the setup into `kaido/dist`, and the same in `noren`, which needs nothing else.
 
 ## Licence
 

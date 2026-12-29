@@ -23,7 +23,7 @@ pub fn read(d: &Path, k: &mut Known) -> Vec<Recent> {
     k.links = new; out
 }
 /// Only looked up on drives in this PC: one in the network could take long to say that it isn't there.
-fn there(p: &str) -> bool { let b = p.as_bytes(); if b.len() < 3 || b[1] != b':' { return true; } if unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(wide(&p[..3]).as_ptr()) } != 3 { return true; } Path::new(p).exists() }
+fn there(p: &str) -> bool { let b = p.as_bytes(); if b.len() < 3 || b[1] != b':' { return true; } if unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(wide(p.get(..3).unwrap_or("")).as_ptr()) } != 3 { return true; } Path::new(p).exists() }
 fn target(p: &Path) -> Option<(String, bool)> { unsafe {
     let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?; l.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(p.as_os_str()), STGM_READ).ok()?;
     let mut b = vec![0u16; 4096]; let mut f = WIN32_FIND_DATAW::default(); l.GetPath(&mut b, &mut f, 0).ok()?; let s = String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0)?]); (s.len() > 2).then_some((s, f.dwFileAttributes & 16 != 0))

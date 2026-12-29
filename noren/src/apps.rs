@@ -52,6 +52,10 @@ fn w(s: &str) -> HSTRING { HSTRING::from(s) }
 unsafe fn taken(p: windows::core::Result<PWSTR>) -> Option<String> { unsafe { let p = p.ok()?; let s = p.to_string().ok(); CoTaskMemFree(Some(p.0 as _)); s } }
 fn expand(s: &str) -> String { if !s.contains('%') { return s.into(); } unsafe { let i = crate::wide(s); let mut b = vec![0u16; 32768]; let n = windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW(i.as_ptr(), b.as_mut_ptr(), b.len() as u32) as usize; if n == 0 || n > b.len() { s.into() } else { String::from_utf16_lossy(&b[..n - 1]) } } }
 /// Reads a shortcut. Never searches for a target that has moved, and never asks anything.
+/// Whether it lies on a drive of this PC. A server that is off would let everybody wait who only asks whether something is there.
+pub fn near(p: &str) -> bool { p.get(..3).is_none_or(|r| !r.starts_with(r"\\") && unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(crate::wide(r).as_ptr()) } != 4) }
+/// On a server, or on a drive that isn't plugged in just now: nobody can say that it is gone.
+pub fn away(p: &str) -> bool { !near(p) || p.as_bytes().get(1) == Some(&b':') && p.get(..3).is_some_and(|r| unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(crate::wide(r).as_ptr()) } == 1) }
 pub fn link(path: &str) -> Option<How> { unsafe {
     let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
     l.cast::<IPersistFile>().ok()?.Load(&w(path), STGM_READ).ok()?;
@@ -59,7 +63,7 @@ pub fn link(path: &str) -> Option<How> { unsafe {
     let mut b = vec![0u16; 4096]; let text = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)]);
     let _ = l.GetPath(&mut b, &mut WIN32_FIND_DATAW::default(), 0); let exe = expand(&text(&b));
     // Asks for administrator rights, belongs to an installer, or isn't a program: the shell knows how.
-    if flags & (0x2000 | 0x1000) != 0 || !exe.to_lowercase().ends_with(".exe") || !Path::new(&exe).is_file() { return Some(How::Shell(path.into())); }
+    if flags & (0x2000 | 0x1000) != 0 || !exe.to_lowercase().ends_with(".exe") || !away(&exe) && !Path::new(&exe).is_file() { return Some(How::Shell(path.into())); }
     b.fill(0); let _ = l.GetArguments(&mut b); let args = expand(&text(&b)); b.fill(0); let _ = l.GetWorkingDirectory(&mut b); let dir = expand(&text(&b));
     let show = l.GetShowCmd().map_or(1, |s| s.0 as u16);
     Some(How::Direct { exe, args, dir, show, link: path.into() })
@@ -190,12 +194,16 @@ pub fn read(b: &[u8]) -> Option<Vec<App>> {
     i.0.is_empty().then_some(v)
 }
 /// Written beside it first, so that there is always a whole one.
-pub fn write(p: &Path, b: &[u8]) -> bool { let t = p.with_extension("new"); std::fs::write(&t, b).and_then(|_| std::fs::rename(&t, p)).is_ok() }
+/// And on the drive for good before it takes the old one's place: after a power cut there is one or the other.
+pub fn write(p: &Path, b: &[u8]) -> bool { let t = p.with_extension("new"); let put = || -> std::io::Result<()> { let mut f = std::fs::File::create(&t)?; std::io::Write::write_all(&mut f, b)?; f.sync_all()?; drop(f); std::fs::rename(&t, p) }; put().is_ok() }
 
 // ---- pinned ----
 
-pub fn pins(home: &Path) -> Option<Vec<Pin>> { Some(std::fs::read_to_string(home.join("pins.txt")).ok()?.lines().filter_map(|l| { let mut p = l.split('\t'); let (n, k) = (p.next()?, p.next()?); Some(Pin { key: k.into(), name: n.into(), group: p.next().unwrap_or_default().into() }) }).collect()) }
-pub fn keep_pins(home: &Path, v: &[Pin]) -> bool { write(&home.join("pins.txt"), v.iter().map(|p| if p.group.is_empty() { format!("{}\t{}\n", p.name, p.key) } else { format!("{}\t{}\t{}\n", p.name, p.key, p.group) }).collect::<String>().as_bytes()) }
+/// None only if there never were any. A list that can't be read just now (somebody holds it) is not the first start: it is put aside before a new one is written.
+pub fn pins(home: &Path) -> Option<Vec<Pin>> { let f = home.join("pins.txt"); let mut n = 0; let b = loop { match std::fs::read(&f) { Ok(b) => break b, Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None, Err(_) if n < 20 => { n += 1; std::thread::sleep(std::time::Duration::from_millis(100)); } Err(_) => { UNREAD.store(true, std::sync::atomic::Ordering::SeqCst); return Some(vec![]); } } };
+    Some(String::from_utf8_lossy(&b).lines().filter_map(|l| { let mut p = l.split('\t'); let (n, k) = (p.next()?, p.next()?); Some(Pin { key: k.into(), name: n.into(), group: p.next().unwrap_or_default().into() }) }).collect()) }
+static UNREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn keep_pins(home: &Path, v: &[Pin]) -> bool { if UNREAD.load(std::sync::atomic::Ordering::SeqCst) { if std::fs::rename(home.join("pins.txt"), home.join("pins.old")).is_err() { return false; } UNREAD.store(false, std::sync::atomic::Ordering::SeqCst); } write(&home.join("pins.txt"), v.iter().map(|p| if p.group.is_empty() { format!("{}\t{}\n", p.name, p.key) } else { format!("{}\t{}\t{}\n", p.name, p.key, p.group) }).collect::<String>().as_bytes()) }
 /// The first start. What Start11 has pinned, in its order. Only read, once. Shortcuts that lie in no Start menu are copied to us, so they stay if Start11 goes.
 pub fn first_pins(home: &Path, apps: &[App]) -> Vec<Pin> {
     let mut v: Vec<Pin> = vec![];
@@ -203,7 +211,9 @@ pub fn first_pins(home: &Path, apps: &[App]) -> Vec<Pin> {
         let p = Path::new(&p); let Some(a) = from_link(p, true) else { continue };
         let same = |b: &&App| !b.loose && (matches!((&a.how, &b.how), (How::Direct { exe: x, args: y, .. }, How::Direct { exe: r, args: s, .. }) if x.eq_ignore_ascii_case(r) && y == s));
         let key = match apps.iter().filter(same).min_by_key(|b| b.plain != a.plain) { Some(b) => b.key.clone(), None => {
-            let to = home.join("Pinned").join(p.file_name().unwrap_or_default()); let _ = std::fs::create_dir_all(home.join("Pinned")); if std::fs::copy(p, &to).is_err() { continue; } to.to_string_lossy().into_owned() } };
+            let d = home.join("Pinned"); let _ = std::fs::create_dir_all(&d); let Ok(b) = std::fs::read(p) else { continue }; let n = p.file_stem().unwrap_or_default().to_string_lossy(); let e = p.extension().unwrap_or_default().to_string_lossy();
+            // Two of the same name from different folders are two.
+            let Some(to) = (1..100).map(|i| d.join(if i == 1 { format!("{n}.{e}") } else { format!("{n} {i}.{e}") })).find(|t| std::fs::read(t).map_or(true, |o| o == b)) else { continue }; if std::fs::write(&to, &b).is_err() { continue; } to.to_string_lossy().into_owned() } };
         if v.iter().all(|x| x.key != key) { v.push(Pin { key, name: a.name, group: String::new() }); }
     }
     if v.is_empty() { for n in ["Seikatsu", "Kaidō", "Zakki", "Shorui", "Tasogare", "Ongaku", "Dōga", "Hizou", "Hikyaku", "Saihai", "Calculator", "Notepad", "Paint", "Settings"] { if let Some(a) = apps.iter().find(|a| a.plain == plain(n)) { v.push(Pin { key: a.key.clone(), name: a.name.clone(), group: String::new() }); } } }
@@ -234,6 +244,14 @@ mod tests {
         assert_eq!(f("studio"), ["Studio", "Visual Studio Code"]); assert_eq!(f("code vis"), ["Visual Studio Code"]); assert_eq!(f(" GAME "), ["Harbor game"]); assert!(f("").is_empty() && f("  ").is_empty() && f("zzz").is_empty());
         let one = HashSet::from([v[5].key.as_str()]); assert_eq!(find(&v, &one, "p")[0], 0);
     }
+    #[test]
+    fn pins_somebody_holds_are_never_written_over() {
+        use std::os::windows::fs::OpenOptionsExt; let h = crate::home(); std::fs::create_dir_all(&h).unwrap(); let f = h.join("pins.txt"); let _ = std::fs::remove_file(&f); assert!(pins(&h).is_none()); let one = |n: &str| vec![Pin { key: format!("k{n}"), name: n.into(), group: String::new() }]; assert!(keep_pins(&h, &one("a"))); assert_eq!(pins(&h).unwrap().len(), 1);
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap(); assert_eq!(pins(&h).map(|v| v.len()), Some(0), "not the first start"); assert!(!keep_pins(&h, &one("b"))); drop(held);
+        assert!(keep_pins(&h, &one("b"))); assert_eq!(pins(&h).unwrap()[0].name, "b"); assert!(std::fs::read_to_string(h.join("pins.old")).unwrap().contains("ka"));
+    }
+    #[test]
+    fn a_server_is_never_asked() { assert!(away(r"\\nobody\share\a.exe") && !away(r"C:\nothing here.exe") && !away("") && !away("Some.App_x!App")); assert!(!near(r"\\nobody\share\a.exe") && near(r"C:\Windows\explorer.exe") && near("") && near("a")); }
     #[test]
     fn the_kept_list_comes_back_and_a_damaged_one_is_refused() {
         let mut v: Vec<App> = ["A", "Ōsaka 地図"].map(app).into(); v[0].pic = Some(Arc::new(Pic { w: 2, h: 1, px: vec![0xff010203, 0] })); v[1].how = How::Direct { exe: "e".into(), args: "a b".into(), dir: "".into(), show: 3, link: "l".into() }; v[1].loose = true;

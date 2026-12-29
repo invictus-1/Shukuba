@@ -38,7 +38,19 @@ fn tell(n: News) { let first = { let mut p = POST.lock().unwrap_or_else(|e| e.in
 /// Work for the thread that may wait for the drive.
 enum Work { Look, Pins(Vec<Pin>), /** What `set.txt` says from now on. */ Set(String), SignIn(bool), /** The files opened last. */ Recent, Behind(Option<String>) }
 static WORK: OnceLock<mpsc::Sender<Work>> = OnceLock::new();
-fn work(w: Work) { if let Some(t) = WORK.get() { let _ = t.send(w); } }
+/// Everything of the working thread. What is to be kept is written by a thread of its own: looking through all programs may take long, if one lies on a server that is off.
+fn work(w: Work) {
+    static LOOKS: OnceLock<mpsc::Sender<(Work, PathBuf)>> = OnceLock::new();
+    if matches!(w, Work::Pins(_) | Work::Set(_)) { SAVES.fetch_add(1, SeqCst); let t = LOOKS.get_or_init(|| { let (t, r) = mpsc::channel(); std::thread::spawn(move || saver(r)); t }); let w = match &w { Work::Pins(v) => Work::Pins(v.clone()), Work::Set(s) => Work::Set(s.clone()), _ => unreachable!() }; if t.send((w, home())).is_err() { SAVES.fetch_sub(1, SeqCst); } }
+    if matches!(w, Work::Set(_)) { return; } if matches!(w, Work::Look) && DUE.swap(true, SeqCst) { return; } if let Some(t) = WORK.get() { let _ = t.send(w); }
+}
+/// How much isn't written yet, and whether a look at all programs is waiting already.
+static SAVES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0); static DUE: AtomicBool = AtomicBool::new(false);
+fn saver(r: mpsc::Receiver<(Work, PathBuf)>) { while let Ok((w, home)) = r.recv() { match w {
+    Work::Pins(v) => if !apps::keep_pins(&home, &v) { problems::note(Problem::Pins, Detail::None); tell(News::Say(key("The pinned programs couldn't be saved."))); },
+    Work::Set(s) => if !apps::write(&home.join("set.txt"), s.as_bytes()) { tell(News::Say(key("The settings couldn't be saved."))); }, _ => {} } SAVES.fetch_sub(1, SeqCst); } }
+/// Before the end: what was changed last is written, two seconds at most.
+fn settle() { let t = Instant::now(); while SAVES.load(SeqCst) > 0 && t.elapsed() < Duration::from_secs(2) { std::thread::sleep(Duration::from_millis(5)); } }
 /// Moments for the measuring thread: asked, drawn, in front or not.
 static CLOCK: OnceLock<mpsc::Sender<(&'static str, i64, i64, i64)>> = OnceLock::new();
 
@@ -87,14 +99,14 @@ fn run(door: Option<u32>, quiet: bool) { unsafe {
     if h.is_null() { problems::note(Problem::Page, Detail::System(GetLastError() as i32)); problems::finish(); std::process::exit(3); }
     WINDOW.store(h as isize, SeqCst); for (k, v) in [(DWMWA_TRANSITIONS_FORCEDISABLED, 1u32), (DWMWA_WINDOW_CORNER_PREFERENCE, 2), (DWMWA_CLOAK, 1)] { DwmSetWindowAttribute(h, k as u32, &v as *const _ as _, 4); }
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-    let mut m = Menu::new(1.0); let set = std::fs::read_to_string(home().join("set.txt")).unwrap_or_default(); words::load(&set); theme::load(&set); if let Some(n) = set.lines().find_map(|l| l.strip_prefix("veil=")?.trim().parse::<u8>().ok()) { m.veil = n.min(bar::VEILS); } m.key_on = !set.contains("key=0"); m.button_on = button::wanted(&set); m.files_on = !set.contains("files=0"); m.recent_on = !set.contains("recent=0"); m.moves = !set.contains("moves=0"); m.daily = !set.contains("daily=0"); m.seconds = set.lines().any(|l| l.trim() == "seconds=1"); m.style = bar::Style::of(&set); if let Some(n) = set.lines().find_map(|l| l.strip_prefix("glass=")).and_then(|n| n.trim().parse::<u8>().ok()).filter(|n| *n <= theme::CLEAR) { m.glass = n; } RECENT.store(m.recent_on, SeqCst); let said = |k: &str| set.lines().find_map(|l| l.strip_prefix(k)).unwrap_or_default(); m.look = menu::Look::named(said("look=")); theme::wear(theme::named(said("colours="))); motion::prepare(); hook::ON.store(m.key_on, SeqCst); bar::heard(); bar::begin(); MENU.with(|x| *x.borrow_mut() = Some(m)); dress(h); ready(h);
+    let mut m = Menu::new(1.0); m.calm = Duration::from_millis(windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() as u64); let set = std::fs::read_to_string(home().join("set.txt")).unwrap_or_default(); words::load(&set); theme::load(&set); if let Some(n) = set.lines().find_map(|l| l.strip_prefix("veil=")?.trim().parse::<u8>().ok()) { m.veil = n.min(bar::VEILS); } m.key_on = !set.contains("key=0"); m.button_on = button::wanted(&set); m.files_on = !set.contains("files=0"); m.recent_on = !set.contains("recent=0"); m.moves = !set.contains("moves=0"); m.daily = !set.contains("daily=0"); m.seconds = set.lines().any(|l| l.trim() == "seconds=1"); m.style = bar::Style::of(&set); if let Some(n) = set.lines().find_map(|l| l.strip_prefix("glass=")).and_then(|n| n.trim().parse::<u8>().ok()).filter(|n| *n <= theme::CLEAR) { m.glass = n; } RECENT.store(m.recent_on, SeqCst); let said = |k: &str| set.lines().find_map(|l| l.strip_prefix(k)).unwrap_or_default(); m.look = menu::Look::named(said("look=")); theme::wear(theme::named(said("colours="))); motion::prepare(); hook::ON.store(m.key_on, SeqCst); bar::heard(); bar::begin(); MENU.with(|x| *x.borrow_mut() = Some(m)); dress(h); ready(h);
     hook::begin(h);
     let (tx, rx) = mpsc::channel(); let _ = CLOCK.set(tx); std::thread::spawn(move || clock(rx));
     let px = with(|m| m.cv.px(menu::ICON)).unwrap_or(40); let (tx, rx) = mpsc::channel(); let _ = WORK.set(tx); std::thread::spawn(move || keeper(rx, px)); std::thread::spawn(watch); std::thread::spawn(watch_recent); std::thread::spawn(access::prepare); SetTimer(h, FRESH, 600_000, None); find::begin(|r| { log("answer", &[r.id as i64, r.all as i64, match r.how { find::How::Ready => 0, find::How::Opening => 1, find::How::Reading(_) => 2, find::How::Failed => 3 }, r.hits.len() as i64, now()]); tell(News::Files(r)) }); ear::listen(with(|m| m.files_on).unwrap_or(false));
     door::look_after(door.unwrap_or(0)); log("ready", &[now()]);
     if gave_up { with(|m| m.said = Some((tr("Noren ended three times in two minutes, so Windows' own menu took over. Now it is back.").into(), true))); } let _ = crashed;
     if !quiet { PostMessageW(h, OPEN, 0, 0); }
-    let mut g = std::mem::zeroed(); while GetMessageW(&mut g, null_mut(), 0, 0) > 0 { TranslateMessage(&g); DispatchMessageW(&g); } bar::leave(); ear::end();
+    let mut g = std::mem::zeroed(); while GetMessageW(&mut g, null_mut(), 0, 0) > 0 { TranslateMessage(&g); DispatchMessageW(&g); } bar::leave(); settle(); ear::end();
     problems::finish(); std::process::exit(0)
 } }
 
@@ -219,7 +231,7 @@ unsafe fn after(h: HWND, what: &'static str, t: i64) { unsafe {
         Job::Chosen(id) => { AllowSetForegroundWindow(u32::MAX); if let Some(mut to) = std::mem::take(&mut *THEIR.lock().unwrap_or_else(|e| e.into_inner())).1 { use std::io::Write; let _ = writeln!(to, "{id}"); } }
         Job::Theirs(what, path, name, x, y) => { AllowSetForegroundWindow(u32::MAX); let mut p = POINT { x, y }; ClientToScreen(h, &mut p); std::thread::spawn(move || { { use theirs::What; let r = theirs::ask(what, &path, &name, p.x, p.y); if let Err(c) = r { problems::note(Problem::Start, Detail::System(c as i32)); }
             match (r, what) { (Ok(true), What::Copy) => tell(News::Said(fill!("Copied: {s}", s = name), false)), (Ok(true), What::Cut) => tell(News::Said(fill!("Cut: {s}", s = name), false)), (Ok(true), What::Desktop) => tell(News::Said(fill!("{s} is on the desktop.", s = name), false)), (Ok(true), _) => {} _ => tell(News::Said(tr("Windows didn't do that.").into(), true)) } } }); }
-        Job::Power(p) => { std::thread::spawn(move || { log("power asks", &[p as i64]); let r = launch::power(p); log("power", &[p as i64, r.err().unwrap_or(0) as i64]); if let Err(c) = r { problems::note(Problem::Power, Detail::System(c as i32)); } }); }
+        Job::Power(p) => { std::thread::spawn(move || { log("power asks", &[p as i64]); let r = launch::power(p); log("power", &[p as i64, r.err().unwrap_or(0) as i64]); if let Err(c) = r { problems::note(Problem::Power, Detail::System(c as i32)); if c == launch::OTHERS { tell(News::Say(key("Somebody else is still signed in, so Windows stays on."))); } } }); }
         Job::Pins(v) => work(Work::Pins(v)), Job::Key(on) => { hook::ON.store(on, SeqCst); work(Work::Set(switches())); }
         Job::Button(on) => { PostMessageW(FindWindowW(wide(&button::keeper_class()).as_ptr(), null()), button::SWITCH, on as usize, 0); work(Work::Set(switches())); } Job::SignIn(on) => work(Work::SignIn(on)),
         Job::Report => { let ok = copy(h, &problems::report()); if !ok { problems::note(Problem::Clipboard, Detail::None); } with(|m| m.said = Some(if ok { (tr("The report is copied.").into(), false) } else { (tr("Windows' clipboard didn't work. Try again.").into(), true) })); }
@@ -297,7 +309,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => { if m == WM_SETTINGCHANGE && l != 0 { let p = l as *const u16; if "Environment\0".encode_utf16().enumerate().all(|(i, c)| *p.add(i) == c) { std::thread::spawn(launch::around); } if dress(h) { if SHOWN.load(SeqCst) { after(h, "", 0); } else { ready(h); } } } if m != WM_SETTINGCHANGE || w as u32 == SPI_SETWORKAREA { if SHOWN.load(SeqCst) { hide(h); } else { ready(h); } } return 0; }
         // After sleeping, Windows may have taken the listener away.
         WM_POWERBROADCAST => { hook::again(); if !SHOWN.load(SeqCst) { ready(h); } return 1; }
-        WM_ENDSESSION if w != 0 => { problems::finish(); std::process::exit(0); }
+        WM_ENDSESSION if w != 0 => { settle(); problems::finish(); std::process::exit(0); }
         WM_CLOSE => { hide(h); return 0; }
         WM_DESTROY => { access::close(h); PostQuitMessage(0); return 0; }
         _ => {}
@@ -318,26 +330,26 @@ fn keeper(rx: mpsc::Receiver<Work>, px: i32) { unsafe {
     loop {
         let w = match todo.take() { Some(w) => w, None => match rx.recv() { Ok(w) => w, Err(_) => return } };
         match w {
-            Work::Look => {
+            Work::Look => { DUE.store(false, SeqCst);
                 { let k = (kin::read(), installed::read()); if near.as_ref() != Some(&k) { near = Some(k.clone()); tell(News::Kin(k.0, k.1)); } }
                 LOOKED.store(now(), SeqCst); let mut v = apps::scan(&apps, &pins); if first { first = false; pins = apps::first_pins(&home, &v); apps::keep_pins(&home, &pins); v = apps::scan(&v, &pins); tell(News::Pins(pins.clone())); }
                 let same = v.len() == apps.len() && v.iter().zip(&apps).all(|(a, b)| a.key == b.key && a.stamp == b.stamp && a.how == b.how); if !same { tell(News::Apps(v.clone())); } log("looked", &[now(), v.len() as i64]);
                 let top: HashSet<String> = pins.iter().map(|p| p.key.clone()).collect(); let got = Mutex::new(vec![]); apps::icons(&v, px, &top, |i, p| { tell(News::Icon(v[i].key.clone(), Pic { w: p.w, h: p.h, px: p.px.clone() })); got.lock().unwrap().push((i, p)); });
                 let got = got.into_inner().unwrap(); let new = !got.is_empty(); for (i, p) in got { v[i].pic = Some(std::sync::Arc::new(p)); } apps = v; if new || !same { apps::keep(&home, &apps); } log("icons", &[now(), new as i64]);
             }
-            Work::Pins(v) => { pins = v; if !apps::keep_pins(&home, &pins) { problems::note(Problem::Pins, Detail::None); tell(News::Say(key("The pinned programs couldn't be saved."))); } }
+            Work::Pins(v) => pins = v,
             Work::Recent => lately(),
             Work::Behind(None) => { if wall::keep(&home, None) { tell(News::Behind(None)); } else { tell(News::Say(key("The picture couldn't be taken away."))); } }
             Work::Behind(Some(f)) => match wall::make(&f) { Some(p) => { if !wall::keep(&home, Some(&p)) { tell(News::Say(key("The picture couldn't be kept."))); } tell(News::Behind(Some(p))); } None => tell(News::Say(key("Windows can't read that picture."))) },
-            Work::Set(s) => { apps::write(&home.join("set.txt"), s.as_bytes()); }
+            Work::Set(_) => {}
             Work::SignIn(on) => { if let Err(c) = door::set_with_windows(on) { problems::note(Problem::SignIn, Detail::System(c as i32)); tell(News::Say(key("Windows didn't change that."))); } tell(News::SignIn(door::with_windows())); }
         }
     }
 } }
 /// Something was installed or removed: the two Start menu folders changed.
 fn watch() { unsafe {
-    use windows_sys::Win32::Storage::FileSystem::*; let h: Vec<HANDLE> = apps::roots().iter().map(|r| FindFirstChangeNotificationW(wide(&r.to_string_lossy()).as_ptr(), 1, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE)).filter(|h| *h != INVALID_HANDLE_VALUE).collect(); if h.is_empty() { return; }
-    loop { let r = WaitForMultipleObjects(h.len() as u32, h.as_ptr(), 0, INFINITE); if r as usize >= h.len() { return; } std::thread::sleep(Duration::from_millis(1500)); for x in &h { if WaitForSingleObject(*x, 0) == WAIT_OBJECT_0 { FindNextChangeNotification(*x); } } work(Work::Look); }
+    use windows_sys::Win32::Storage::FileSystem::*; let mut h: Vec<HANDLE> = apps::roots().iter().map(|r| FindFirstChangeNotificationW(wide(&r.to_string_lossy()).as_ptr(), 1, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE)).filter(|h| *h != INVALID_HANDLE_VALUE).collect(); if h.is_empty() { return; }
+    loop { let r = WaitForMultipleObjects(h.len() as u32, h.as_ptr(), 0, INFINITE); if r as usize >= h.len() { return; } std::thread::sleep(Duration::from_millis(1500)); /* A folder that is gone says so for ever. */ h.retain(|x| WaitForSingleObject(*x, 0) != WAIT_OBJECT_0 || FindNextChangeNotification(*x) != 0 || { FindCloseChangeNotification(*x); false }); work(Work::Look); if h.is_empty() { return; } }
 } }
 /// A file was opened: Windows noted it.
 fn watch_recent() { unsafe {
@@ -346,12 +358,12 @@ fn watch_recent() { unsafe {
 } }
 /// How long opening took until it was on the screen. One line a day, numbers only, so that a slow moment can be seen afterwards.
 fn clock(rx: mpsc::Receiver<(&'static str, i64, i64, i64)>) { unsafe {
-    let k = per_ms(); let mut day = String::new(); let mut v: Vec<f64> = vec![]; let f = home().join("speed.txt"); let mut wrote = Instant::now() - Duration::from_secs(60);
+    let k = per_ms(); let mut day = String::new(); let mut v: Vec<f64> = vec![]; let f = home().join("speed.txt"); /* Never a time before now: right after a start of the PC there is none. */ let mut wrote: Option<Instant> = None;
     while let Ok(first) = rx.recv() {
         // What was drawn by now is on the screen after one wait, all of it together. What comes during the wait has to wait for the next.
         let mut lot = vec![first]; lot.extend(rx.try_iter()); DwmFlush(); let t = now(); for (what, asked, drawn, more) in &lot { log(what, &[*asked, *drawn, t, *more]); }
         let Some((_, asked, ..)) = lot.iter().find(|x| x.0 == "open" && x.1 != 0) else { continue };
         let mut s = std::mem::zeroed(); windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut s); let d = format!("{:04}-{:02}-{:02}", s.wYear, s.wMonth, s.wDay); if d != day { day = d; v.clear(); } v.push((t - asked) as f64 / k);
-        if wrote.elapsed() > Duration::from_secs(30) { wrote = Instant::now(); let mut o = v.clone(); o.sort_by(f64::total_cmp); let line = format!("{day}  opened {}, middle {:.0} ms, slowest {:.0} ms, over 100 ms: {}", o.len(), o[o.len() / 2], o[o.len() - 1], o.iter().filter(|x| **x > 100.0).count()); let old: Vec<String> = std::fs::read_to_string(&f).unwrap_or_default().lines().filter(|l| !l.starts_with(&day)).map(Into::into).collect(); let from = old.len().saturating_sub(60); let mut all = old[from..].join("\n"); if !all.is_empty() { all.push('\n'); } apps::write(&f, (all + &line + "\n").as_bytes()); }
+        if wrote.is_none_or(|w| w.elapsed() > Duration::from_secs(30)) { wrote = Some(Instant::now()); let mut o = v.clone(); o.sort_by(f64::total_cmp); let line = format!("{day}  opened {}, middle {:.0} ms, slowest {:.0} ms, over 100 ms: {}", o.len(), o[o.len() / 2], o[o.len() - 1], o.iter().filter(|x| **x > 100.0).count()); let old: Vec<String> = std::fs::read_to_string(&f).unwrap_or_default().lines().filter(|l| !l.starts_with(&day)).map(Into::into).collect(); let from = old.len().saturating_sub(60); let mut all = old[from..].join("\n"); if !all.is_empty() { all.push('\n'); } apps::write(&f, (all + &line + "\n").as_bytes()); }
     }
 } }

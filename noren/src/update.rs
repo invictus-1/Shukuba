@@ -345,7 +345,9 @@ impl Receipt {
         (newer_setup(&self.who, &name) && self.path.file_name()?.to_str()? == name).then_some((parents, f))
     }
     pub fn launch(&self) -> Result<(), Fail> {
-        let _held = self.checked().ok_or(Fail::Unsigned)?;
+        // The setup copies itself later, after a click. Until this program ends nobody can put another file in its place.
+        static HELD: std::sync::Mutex<Option<(Vec<std::fs::File>, std::fs::File)>> = std::sync::Mutex::new(None);
+        let held = self.checked().ok_or(Fail::Unsigned)?; *HELD.lock().unwrap_or_else(|e| e.into_inner()) = Some(held);
         std::process::Command::new(&self.path).spawn().map(|_| ()).map_err(|_| Fail::Open)
     }
 }

@@ -77,15 +77,17 @@ fn running() -> Vec<(u32, String)> { unsafe {
 /// Another Start menu that wants the same key.
 pub fn rival() -> Option<&'static str> { if cfg!(test) { return None; } let v = running(); [("start11", "Start11"), ("startmenu.exe", "Open-Shell")].into_iter().find(|(p, _)| v.iter().any(|x| x.1.starts_with(p))).map(|x| x.1) }
 fn path_of(id: u32) -> Option<PathBuf> { unsafe { let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id); if p.is_null() { return None; } let mut b = vec![0u16; 32768]; let mut n = b.len() as u32; let ok = QueryFullProcessImageNameW(p, 0, b.as_mut_ptr(), &mut n) != 0; CloseHandle(p); ok.then(|| PathBuf::from(String::from_utf16_lossy(&b[..n as usize]))) } }
-fn same(a: &Path, b: &Path) -> bool { a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase() }
+/// The same file, also if one of them leads there through a folder that lies somewhere else.
+fn same(a: &Path, b: &Path) -> bool { a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase() || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b) }
 /// The menu that runs, from wherever it was started: only one can have the key.
 fn menu() -> Option<(HWND, u32)> { let h = unsafe { FindWindowW(wide(&crate::class()).as_ptr(), null()) }; let mut id = 0; if h.is_null() { return None; } unsafe { GetWindowThreadProcessId(h, &mut id); } Some((h, id)) }
 /// All runs of the one at `exe`, and of the one whose menu is there: menu, doorman, helper. Never this one.
 fn runs_of(exe: &Path, other: Option<&Path>) -> Vec<u32> { let me = std::process::id(); let of = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default(); let names = [of(exe), other.map(of).unwrap_or_default()]; running().into_iter().filter(|(id, n)| *id != me && names.contains(n)).filter(|(id, _)| path_of(*id).is_some_and(|p| same(&p, exe) || other.is_some_and(|o| same(&p, o)))).map(|x| x.0).collect() }
-/// Asks it to end, and waits until all of it has. True if one was running.
+/// Asks it to end, and waits until all of it has. True if one was running. The taskbar is asked too: it may still be there when the menu has given up. If something of it
+/// doesn't end, what was asked to leave comes back.
 fn end(p: &Place) -> Result<bool, Stop> { if cfg!(test) { return Ok(false); } unsafe {
-    let m = menu(); let other = m.and_then(|m| path_of(m.1)).filter(|o| !same(o, &p.exe())); let v = runs_of(&p.exe(), other.as_deref()); if v.is_empty() { return Ok(false); } if let Some((h, _)) = m { PostMessageW(h, crate::LEAVE, 0, 0); }
-    let end = Instant::now() + Duration::from_secs(8); for id in v { let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, id); if !h.is_null() { WaitForSingleObject(h, end.saturating_duration_since(Instant::now()).as_millis() as u32); CloseHandle(h); } } if runs_of(&p.exe(), other.as_deref()).is_empty() { Ok(true) } else { Err(Stop::Open) }
+    let m = menu(); let other = m.and_then(|m| path_of(m.1)).filter(|o| !same(o, &p.exe())); let v = runs_of(&p.exe(), other.as_deref()); if v.is_empty() { return Ok(false); } if let Some((h, _)) = m { PostMessageW(h, crate::LEAVE, 0, 0); } crate::bar::leave();
+    let end = Instant::now() + Duration::from_secs(15); for id in v { let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, id); if !h.is_null() { WaitForSingleObject(h, end.saturating_duration_since(Instant::now()).as_millis() as u32); CloseHandle(h); } } if runs_of(&p.exe(), other.as_deref()).is_empty() { Ok(true) } else { if m.is_some() { begin(p); } Err(Stop::Open) }
 } }
 /// Starts it without opening the menu.
 pub fn begin(p: &Place) -> bool { std::process::Command::new(p.exe()).arg(door::QUIET).current_dir(&p.program).spawn().is_ok() }
@@ -109,17 +111,19 @@ pub fn install(p: &Place, me: &Path, start: Option<bool>) -> Result<Installed, S
     let ran = match r { Ok(v) => v, Err(e) => { let _ = gone(&p.fresh()); if first { let _ = fs::remove_dir(&p.program); } return Err(e); } };
     let mut whole = fs::write(p.program.join(BACK), include_bytes!("../Back to Windows.cmd")).is_ok(); whole &= list(p); whole &= link(p, &p.menu);
     // An entry of another Noren, one to try out for example, would lead to nothing once that one is thrown away.
-    if !cfg!(test) { let on = start.unwrap_or_else(door::is_listed); if on { whole &= door::list(&p.exe(), true).is_ok(); crate::early::set(&p.exe(), &p.home, true, if start.is_some() { crate::early::Ask::Once } else { crate::early::Ask::Never }); } else if start.is_some() { whole &= door::list(&p.exe(), false).is_ok(); crate::early::set(&p.exe(), &p.home, false, crate::early::Ask::Never); } } Ok(Installed { ran, whole })
+    if !cfg!(test) { let on = start.unwrap_or_else(door::is_listed); if on { whole &= door::list(&p.exe(), true).is_ok(); if start.is_some() { crate::early::allow(); } crate::early::set(&p.exe(), &p.home, true, if start.is_some() { crate::early::Ask::Once } else { crate::early::Ask::Never }); } else if start.is_some() { whole &= door::list(&p.exe(), false).is_ok(); crate::early::set(&p.exe(), &p.home, false, crate::early::Ask::Never); } } Ok(Installed { ran, whole })
 }
 /// Takes the program away, and what is made anew any time. `everything`: what is pinned, the picture and the settings too.
 pub fn remove(p: &Place, everything: bool) -> Result<(), Stop> {
     if !p.plain() { return Err(Stop::Link); } let ran = end(p)?;
+    // Ended by force before, Noren's taskbar may have left Windows' own hidden. Nobody could bring it back once the program is gone.
+    if !cfg!(test) { crate::bar::rescue(); }
     aside(p).map_err(|e| { if ran { begin(p); } Stop::Held(e.raw_os_error().unwrap_or(0)) })?; if !cfg!(test) { if door::leads_to(&p.exe()) { let _ = door::list(&p.exe(), false); crate::early::set(&p.exe(), &p.home, false, crate::early::Ask::Never); } unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(LISTED).as_ptr()); } }
     unlink(p, &p.menu); let _ = gone(&p.fresh()); let _ = gone(&p.program.join(BACK)); let _ = fs::remove_dir(&p.program);
     // Kaidō's lists stay. Only a file of ours that was half written goes from there.
     if let Ok(v) = fs::read_dir(p.other.join("Names")) { for f in v.flatten() { if f.path().extension().is_some_and(|e| e == "noren") && f.file_type().is_ok_and(|t| t.is_file()) { let _ = gone(&f.path()); } } }
-    for d in ["Names"].iter().chain(everything.then_some(&"Problems")) { clear(&p.home.join(d)); } for f in ["apps.bin", "apps.new", "ended.txt", "gave up.txt", "speed.txt", "early no.txt"] { let _ = gone(&p.home.join(f)); }
-    if everything { for f in ["set.txt", "set.new", "asked.txt", "asked.new", "pins.txt", "pins.new", "behind.bin", "behind.new", "bar on.txt", "bar pinned.txt", "bar pinned.new", "bar pins.txt", "bar signs.txt", "bar signs.new", "bar trouble.txt"] { let _ = gone(&p.home.join(f)); } } let _ = fs::remove_dir(&p.home); Ok(())
+    for d in ["Names"].iter().chain(everything.then_some(&"Problems")) { clear(&p.home.join(d)); } for f in ["apps.bin", "apps.new", "ended.txt", "gave up.txt", "speed.txt", "early no.txt", "bar hidden.txt"] { let _ = gone(&p.home.join(f)); }
+    if everything { for f in ["set.txt", "set.new", "asked.txt", "asked.new", "pins.txt", "pins.new", "pins.old", "behind.bin", "behind.new", "bar on.txt", "bar pinned.txt", "bar pinned.new", "bar pins.txt", "bar signs.txt", "bar signs.new", "bar trouble.txt"] { let _ = gone(&p.home.join(f)); } } let _ = fs::remove_dir(&p.home); Ok(())
 }
 /// One of our own folders with only files in it. Never through a link.
 fn clear(d: &Path) { if fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()) { if let Ok(v) = fs::read_dir(d) { for f in v.flatten() { if f.file_type().is_ok_and(|t| t.is_file()) { let _ = gone(&f.path()); } } } let _ = fs::remove_dir(d); } }

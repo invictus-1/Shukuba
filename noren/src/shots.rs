@@ -192,6 +192,17 @@ fn typing_and_enter() {
     m.fresh(); m.jobs.clear(); typed(&mut m, "ha"); m.key(Key::Back, Mods::default()); m.key(Key::Back, Mods::default()); assert!(m.view == View::Home); m.key(Key::Escape, Mods::default()); m.jobs.retain(|j| !matches!(j, Job::Find(..))); assert_eq!(m.jobs, [Job::Hide]);
 }
 #[test]
+fn a_double_click_never_shuts_down() {
+    let mut m = made(1.0); m.calm = std::time::Duration::from_millis(500); let hit = |m: &mut Menu, r: crate::gfx::R| { let (x, y) = (r.x + r.w / 2, r.y + r.h / 2); m.press(x, y); m.release(x, y); };
+    click(&mut m, Act::Power(Power::ShutDown)); let (yes, no) = (m.spot_of(&Act::Yes).unwrap(), m.spot_of(&Act::No).unwrap()); assert!(yes.x < no.x); hit(&mut m, yes); assert!(m.jobs.is_empty(), "too soon");
+    std::thread::sleep(std::time::Duration::from_millis(550)); hit(&mut m, yes); assert_eq!(m.jobs, [Job::Hide, Job::Power(Power::ShutDown)]);
+}
+#[test]
+fn the_little_menu_goes_with_its_row() {
+    let mut m = made(1.0); typed(&mut m, "har"); answer(&mut m, &FILES, 12, Is::Ready); let i = m.rows().iter().position(|r| matches!(r, Row::File(_))).unwrap(); show(&mut m); let r = m.spot_of(&Act::Row(i)).unwrap(); m.right(r.x + 9, r.y + 9); show(&mut m); assert!(m.spot_of(&Act::Item(0)).is_some());
+    for _ in 0..3 { m.key(Key::Back, Mods::default()); } show(&mut m); assert!(m.spot_of(&Act::Item(0)).is_none()); m.jobs.clear(); m.act(Act::Item(0)); m.act(Act::Item(3));
+}
+#[test]
 fn shutting_down_asks_and_enter_never_does_it() {
     let mut m = made(1.0); for p in [Power::ShutDown, Power::Restart, Power::SignOut] {
         click(&mut m, Act::Power(p)); assert!(m.jobs.is_empty()); m.key(Key::Enter, Mods::default()); assert!(m.jobs.is_empty()); show(&mut m); assert!(m.spot_of(&Act::Yes).is_none());

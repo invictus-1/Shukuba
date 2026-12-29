@@ -150,6 +150,7 @@ fn letters() -> (IDWriteFactory5, IDWriteFontCollection, IDWriteInMemoryFontFile
             (dw, own, load)
     }).clone())
 }
+impl Drop for Canvas { fn drop(&mut self) { unsafe { gdi::DeleteDC(self.dc); if !self.bmp.is_null() { gdi::DeleteObject(self.bmp); } } } }
 impl Canvas {
     pub fn new(scale: f32) -> Canvas {
         unsafe {

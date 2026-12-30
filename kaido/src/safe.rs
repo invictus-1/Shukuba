@@ -101,12 +101,13 @@ pub fn stands_in(path: &str) -> bool {
     while let Some(d) = todo.pop() { for e in std::fs::read_dir(d).into_iter().flatten().flatten() { let Ok(m) = e.metadata() else { continue }; if m.file_attributes() & crate::look::AWAY != 0 { return true; } if m.is_dir() && !m.file_type().is_symlink() { todo.push(e.path()); } } } false
 }
 /// Opens what lies in an open folder, as itself.
-fn within(dir: &Handle, name: &[u16], access: u32, how: u32, more: u32) -> Res<Handle> { unsafe {
+fn within(dir: &Handle, name: &[u16], access: u32, how: u32, more: u32) -> Res<Handle> { within_as(dir, name, access, SHARE, how, more) }
+fn within_as(dir: &Handle, name: &[u16], access: u32, share: u32, how: u32, more: u32) -> Res<Handle> { unsafe {
     if name.is_empty() || name.contains(&(b'\\' as u16)) || name.contains(&(b'/' as u16)) || name == [46] || name == [46, 46] { return Err(Why::Changed); }
     let n = UNICODE_STRING { Length: name.len() as u16 * 2, MaximumLength: name.len() as u16 * 2, Buffer: name.as_ptr() as *mut u16 };
     let o = OBJECT_ATTRIBUTES { Length: size_of::<OBJECT_ATTRIBUTES>() as u32, RootDirectory: dir.get(), ObjectName: &n, Attributes: 0, SecurityDescriptor: null(), SecurityQualityOfService: null() };
     let (mut h, mut io): (HANDLE, IO_STATUS_BLOCK) = (null_mut(), std::mem::zeroed());
-    let s = NtCreateFile(&mut h, access | SYNCHRONIZE | FILE_READ_ATTRIBUTES, &o, &mut io, null(), 0, SHARE, how, FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT | more, null(), 0);
+    let s = NtCreateFile(&mut h, access | SYNCHRONIZE | FILE_READ_ATTRIBUTES, &o, &mut io, null(), 0, share, how, FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT | more, null(), 0);
     if s < 0 { return Err(Why::nt(s)); }
     Ok(Handle::new(h))
 } }
@@ -245,6 +246,46 @@ fn through(top: Handle, threads: usize, t: &Tally, delete: bool) {
 }
 /// Work behind the scenes gives way to whatever the person does.
 pub fn calm() { use windows_sys::Win32::System::Threading::*; unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); } }
+/// A file that may leave: what it was when its copy was looked at, and that copy, if both have to be read once more.
+#[derive(Clone)]
+pub struct Sure { pub size: u64, pub time: u64, pub copy: Option<std::path::PathBuf> }
+/// What may leave, by its way inside its folder. None is a folder.
+pub type Known = std::collections::HashMap<String, Option<Sure>>;
+/// Deletes one file for good if it is still the one that is meant. While it is looked at nobody can write to it, and the same handle deletes it.
+pub fn shed_file(dir: &Handle, name: &[u16], is: &Sure, t: &Tally, hold: &dyn Fn()) -> Res<()> {
+    let h = within_as(dir, name, DELETE | if is.copy.is_some() { FILE_READ_DATA } else { 0 }, FILE_SHARE_READ | FILE_SHARE_DELETE, FILE_OPEN, 0)?; let mut b: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() }; if unsafe { GetFileInformationByHandle(h.get(), &mut b) } == 0 { return Err(Why::last()); }
+    let two = |a: u32, b: u32| (a as u64) << 32 | b as u64; if b.dwFileAttributes & (DIR | FILE_ATTRIBUTE_REPARSE_POINT) != 0 || (two(b.nFileSizeHigh, b.nFileSizeLow), two(b.ftLastWriteTime.dwHighDateTime, b.ftLastWriteTime.dwLowDateTime)) != (is.size, is.time) { return Err(Why::Changed); }
+    if let Some(c) = &is.copy { alike(&h, c, t, hold)?; } erase(&h)?; t.files.fetch_add(1, Relaxed); t.bytes.fetch_add(is.size, Relaxed); Ok(())
+}
+/// Whether an open file has the same content as its copy, byte by byte. Can be paused and stopped at any point.
+fn alike(h: &Handle, copy: &std::path::Path, t: &Tally, hold: &dyn Fn()) -> Res<()> {
+    use std::{io::Read, os::windows::io::FromRawHandle}; let no = |e: std::io::Error| Why::of(e.raw_os_error().unwrap_or(0) as u32);
+    // Only borrowed: the handle stays with whoever opened it.
+    let mut a = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_handle(h.get() as _) }); let mut b = std::fs::File::open(copy).map_err(|e| match no(e) { Why::NotThere => Why::Changed, w => w })?; let (mut x, mut y) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
+    loop { hold(); if t.stopped() { return Err(Why::Stopped); } let n = a.read(&mut x).map_err(no)?; if n == 0 { return if b.read(&mut y[..1]).map_err(no)? == 0 { Ok(()) } else { Err(Why::Changed) }; } if b.read_exact(&mut y[..n]).is_err() || x[..n] != y[..n] { return Err(Why::Changed); } }
+}
+/// Deletes for good what is known in a folder, and the folder itself once it is empty. Whatever else is in there stays, with every folder around it. `hold` waits as long as somebody paused it.
+pub fn shed(up: &Handle, name: &[u16], at: &str, known: &Known, t: &Tally, hold: &dyn Fn()) -> Res<()> {
+    let start = std::time::Instant::now(); let mut begun = false;
+    loop { match within(up, name, DELETE | LOOK, FILE_OPEN, FILE_DIRECTORY_FILE).and_then(|h| { let (a, g) = kind(&h)?; if is_link(a, g) { Err(Why::Link) } else { Ok(h) } }) {
+        Err(Why::NotThere) if begun => return Ok(()), Err(w) => if !patient(w, start, t) { return Err(w); },
+        // On a stick a file goes only when the last one who looks at it lets go, and so long its folder isn't empty. What a file in it had to wait for has been waited for already.
+        Ok(h) => { begun = true; match shed_in(h, at, known, t, hold) { Err(w @ Why::Other(ERROR_DIR_NOT_EMPTY)) => if !patient(w, start, t) { return Err(Why::InUse); }, r => return r } } } }
+}
+fn shed_in(top: Handle, at: &str, known: &Known, t: &Tally, hold: &dyn Fn()) -> Res<()> {
+    // What is new or different counts most: whoever hears about it has to know that it isn't in the copy.
+    let mut kept: Option<Why> = None; let mut keep = |w: Why| if kept.is_none() || w == Why::Changed { kept = Some(w); };
+    let (mut dirs, mut files) = (vec![], vec![]); list(&top, |e| if is_link(e.attr, e.tag) { keep(Why::Changed); } else if e.attr & DIR != 0 { dirs.push(e.name.to_vec()); } else { files.push(e.name.to_vec()); })?;
+    let way = |n: &[u16]| { let n = String::from_utf16(n).ok()?; Some(if at.is_empty() { n } else { format!(r"{at}\{n}") }) };
+    for n in files { hold(); if t.stopped() { return Err(Why::Stopped); } let start = std::time::Instant::now(); let Some(Some(is)) = way(&n).and_then(|w| known.get(&w)) else { keep(Why::Changed); continue };
+        while let Err(w) = shed_file(&top, &n, is, t, hold) { match w { Why::NoDrive | Why::Stopped => return Err(w), Why::NotThere => break, w if patient(w, start, t) => {} w => { keep(w); break; } } } }
+    for n in dirs { let Some(w) = way(&n).filter(|w| matches!(known.get(w), Some(None))) else { keep(Why::Changed); continue }; match shed(&top, &n, &w, known, t, hold) { Ok(()) | Err(Why::NotThere) => {} Err(w @ (Why::Stopped | Why::NoDrive)) => return Err(w), Err(w) => keep(w) } }
+    if let Some(w) = kept { return Err(w); } erase(&top)?; t.folders.fetch_add(1, Relaxed); Ok(())
+}
+/// Has Windows write down what it still keeps in memory about a file or folder. On NTFS that brings along every name given before it.
+pub fn settle(p: &std::path::Path) -> bool { unsafe { let h = CreateFileW(long(&p.to_string_lossy()).as_ptr(), GENERIC_WRITE, SHARE, null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, null_mut()); if h == INVALID_HANDLE_VALUE { return false; } let h = Handle::new(h); FlushFileBuffers(h.get()) != 0 } }
+/// A virus scanner or the search may hold something for a moment. But where many files are in use for good, a program running from there for example, waiting for each would take minutes.
+pub fn patient(w: Why, start: std::time::Instant, t: &Tally) -> bool { if !matches!(w, Why::Other(ERROR_DIR_NOT_EMPTY) | Why::Denied | Why::InUse) || t.stopped() || t.failed.load(Relaxed) >= 5 { return false; } if start.elapsed().as_secs() < 2 { thread::sleep(Duration::from_millis(100)); return true; } t.failed.fetch_add(1, Relaxed); false }
 /// Deletes an open folder with everything in it, for good. Only `bin.rs` calls this, for what lies in our own bin, and on a drive without one for what somebody was asked about.
 pub(crate) fn sweep(top: Handle, t: &Tally) { let n = AT_ONCE.load(Relaxed); large_first(&top, n, t); through(top, n, t, true) }
 /// Files from this size on go first, the largest at the very beginning: most of the space is free long before the last small file is gone.

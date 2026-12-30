@@ -1,8 +1,10 @@
 //! Copying, and moving to another drive. Hikyaku's engine does the work and reads every copy back from the drive.
 //!
 //! A move is a checked copy first. Only what has arrived whole, and hasn't changed since, goes from its old place into Kaidō's bin.
-//! So nothing is ever deleted here, nothing is ever replaced, and all of it can be taken back.
+//! So nothing is ever replaced, and all of it can be taken back. Only a drive that can't have a bin (FAT32, exFAT) is different: there the
+//! originals go for good (`bin::shed`), exactly the files that arrived and were checked, and nothing that came or changed since.
 use crate::{words::{self, tr}, bin::{self, Item}, list, problem_list::Problem, problems::{note, Detail}, work::{Do, News, Wake}};
+use crate::safe::{settle, Known, Sure, Tally, Why};
 use hikyaku::transfer::{self, Conflict, Control, Entry, Job, Mode, Originals, Pending, RecoveryAction};
 use std::{collections::{HashMap, HashSet, VecDeque}, fs, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::*}, mpsc::*, Arc, Mutex}, thread::{self, JoinHandle}, time::{Duration, Instant}};
 
@@ -24,15 +26,19 @@ enum Load { New(Order), On(Left), Forget(Left), Look }
 pub struct Clash { pub n: usize, pub first: String, pub gone: bool, pub to: String, pub tell: Sender<Conflict> }
 #[derive(Debug)]
 pub struct Done { pub order: Order, pub files: usize, pub bytes: u64, pub took: Duration, pub stopped: bool, pub failed: usize, /** The first that failed, and why. */ pub first: Option<(String, String)>, pub skipped: usize, /** Why it ended early. */ pub wrong: Option<String>,
-    /** What is new at the destination, for taking it back, each with its mark. Empty if something was there before. */ pub tops: Vec<(Item, u64)>, /** The deletions the originals are in. */ pub batches: Vec<String>, /** Things that stayed where they were, although they were to move. */ pub stayed: usize, /** One that carries something the other drive can't hold. */ pub lacks: Option<String> }
+    /** What is new at the destination, for taking it back, each with its mark. Empty if something was there before. */ pub tops: Vec<(Item, u64)>, /** The deletions the originals are in. */ pub batches: Vec<String>, /** Things that stayed where they were, although they were to move. */ pub stayed: usize, /** One that carries something the other drive can't hold. */ pub lacks: Option<String>, /** Gone from a drive without a bin, so nothing can bring them back there. */ pub shed: usize, /** Arrived whole, but their originals couldn't go, or not all of them. */ pub left: usize, /** The same, because something in them is new or different from its copy. */ pub newer: usize, /** Whether anything at all went for good. */ pub went: bool }
 
-pub struct Haul { ctl: Arc<Control>, pub to: String, pub gone: bool, pub n: usize, pub paused: AtomicBool, by_hand: AtomicBool, marks: Mutex<VecDeque<(Instant, u64, u64)>> }
+pub struct Haul { ctl: Arc<Control>, pub to: String, pub gone: bool, pub n: usize, pub paused: AtomicBool, by_hand: AtomicBool, marks: Mutex<VecDeque<(Instant, u64, u64)>>, /** The originals that leave a drive without a bin, and how many files that are. */ shed: Tally, sheds: AtomicUsize }
 impl Haul {
-    fn new(o: &Order) -> Haul { Haul { ctl: Arc::new(Control::default()), to: o.to.clone(), gone: o.gone, n: o.groups.iter().map(|g| g.1.len()).sum(), paused: AtomicBool::new(false), by_hand: AtomicBool::new(false), marks: Mutex::new(VecDeque::new()) } }
+    fn new(o: &Order) -> Haul { Haul { ctl: Arc::new(Control::default()), to: o.to.clone(), gone: o.gone, n: o.groups.iter().map(|g| g.1.len()).sum(), paused: AtomicBool::new(false), by_hand: AtomicBool::new(false), marks: Mutex::new(VecDeque::new()), shed: Tally::default(), sheds: AtomicUsize::new(0) } }
     pub fn pause(&self, on: bool) { self.paused.store(on, Release); self.marks.lock().unwrap().clear(); self.ctl.set_paused(on); }
-    pub fn stop(&self) { self.by_hand.store(true, Release); self.ctl.stop(); }
+    pub fn stop(&self) { self.by_hand.store(true, Release); self.halt(); }
+    fn halt(&self) { self.shed.stop.store(true, Release); self.ctl.stop(); }
+    /// Everything has arrived and was checked, only the originals are still leaving.
+    pub fn sheds(&self) -> bool { self.sheds.load(Acquire) > 0 }
     /// What is happening, and how much of it is done, from 0 to 1.
     pub fn words(&self) -> (String, f64) {
+        let all = self.sheds.load(Acquire); if all > 0 { let n = self.shed.files.load(Relaxed); let s = fill!("Copied and checked. The originals are leaving: {files}", files = count!("{a} of {n} files", all, a = list::number(n))); return (if self.paused.load(Relaxed) { fill!("{s}. Paused", s = s) } else { s }, n as f64 / all as f64); }
         let c = &self.ctl; let what = if self.gone { tr("Moving") } else { tr("Copying") }; let (bytes, all, files) = (c.bytes.load(Relaxed), c.total.load(Relaxed), c.count.load(Relaxed)); let (now, whole) = c.progress(true);
         let ready = c.complete.load(Relaxed) + c.failed.load(Relaxed) + c.skipped.load(Relaxed);
         if c.workers.load(Relaxed) == 0 { return (if files == 0 { fill!("{what}: looking through it", what = what) } else { count!("{what}: {n} files found so far, {all}", files, what = what, all = list::size(all)) }, 0.0); }
@@ -84,7 +90,7 @@ impl Courier {
     pub fn haul(&self) -> Option<Arc<Haul>> { self.now.lock().unwrap().clone() }
     pub fn busy(&self) -> bool { self.waiting() > 0 || self.now.lock().unwrap().is_some() || self.settling.load(Acquire) > 0 }
     /// Ends soon. What was running can go on at the next start.
-    pub fn end(&self) { self.over.store(true, Release); if let Some(h) = self.haul() { h.ctl.stop(); } let _ = self.load.send(Load::Look); }
+    pub fn end(&self) { self.over.store(true, Release); if let Some(h) = self.haul() { h.halt(); } let _ = self.load.send(Load::Look); }
 }
 /// Hikyaku's words, with the names things have here.
 fn ours(s: &str) -> String { let mut s = s.to_string(); for (theirs, own) in [
@@ -117,10 +123,14 @@ pub type Away = Vec<(String, Vec<(Item, u64)>)>;
 fn carry(mut o: Order, on: Option<&Left>, h: &Haul, dir: &Path, tell: &Sender<News>, wake: &Wake) -> (Done, Away) {
     // The same folder by another name, a drive made from a folder for example. Nothing has to move there.
     if let Some(to) = real(&o.to).filter(|_| o.gone && on.is_none()).map(|t| t.to_lowercase()) { let all = o.groups.clone(); o.groups.retain(|g| real(&g.0).is_none_or(|d| d.to_lowercase() != to));
-        if o.groups.is_empty() { let n = all.iter().map(|g| g.1.len()).sum(); return (Done { order: Order { groups: all, ..o }, files: 0, bytes: 0, took: Duration::ZERO, stopped: false, failed: 0, first: None, skipped: 0, wrong: Some(tr("It is in this folder already.").into()), tops: vec![], batches: vec![], stayed: n, lacks: None }, vec![]); } }
+        if o.groups.is_empty() { let n = all.iter().map(|g| g.1.len()).sum(); return (Done { order: Order { groups: all, ..o }, files: 0, bytes: 0, took: Duration::ZERO, stopped: false, failed: 0, first: None, skipped: 0, wrong: Some(tr("It is in this folder already.").into()), tops: vec![], batches: vec![], stayed: n, lacks: None, shed: 0, left: 0, newer: 0, went: false }, vec![]); } }
+    // Which of them lie on a drive that can't have a bin, and which drive that is, before anything is read.
+    let cards: HashMap<String, bin::Card> = if o.gone { o.groups.iter().filter_map(|g| Some((g.0.clone(), crate::safe::exactly(&g.0).ok().and_then(|h| bin::card_in(&h, &g.0)).filter(|c| c.bare && bin::stick(&g.0))?))).collect() } else { HashMap::new() };
     let c = &*h.ctl; let t = Instant::now(); let began = std::time::SystemTime::now(); let sources: Vec<PathBuf> = o.groups.iter().flat_map(|(d, v)| v.iter().map(move |i| PathBuf::from(at(d, &i.name)))).collect();
     let old: HashSet<String> = sources.iter().filter_map(|p| p.file_name()).filter(|n| fs::symlink_metadata(at(&o.to, &n.to_string_lossy())).is_ok()).map(|n| n.to_string_lossy().to_lowercase()).collect();
     let before: HashSet<String> = if on.is_none() { transfer::pending(dir).map_or(HashSet::new(), |v| v.iter().map(|p| p.id().to_string()).collect()) } else { HashSet::new() };
+    // What had left before it was interrupted. It isn't "still where it was".
+    let gone: HashSet<&PathBuf> = if on.is_some() && o.gone { sources.iter().filter(|p| matches!(fs::symlink_metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound) && p.parent().is_some_and(|d| d.is_dir())).collect() } else { HashSet::new() };
     let r = fs::create_dir_all(dir).and_then(|_| match on {
         Some(l) => transfer::reviewed_action(dir, &l.id, &l.revision, RecoveryAction::Resume, c),
         // The last word is only a note for later: with "Bin" it was a move, and the engine itself never touches an original.
@@ -140,9 +150,18 @@ fn carry(mut o: Order, on: Option<&Left>, h: &Haul, dir: &Path, tell: &Sender<Ne
     if !sure && !c.is_stopped() { note(Problem::Carry, Detail::None); }
     let gap = if on.is_some() && r.is_ok() { missing(&o, &log) } else { (0, None) };
     let good: Vec<&Entry> = log.iter().filter(|e| is_ok(e)).collect(); let tops = if on.is_some() { vec![] } else { tops(&o, &good, &old, log.iter().all(is_ok), began) };
-    let (away, lacks) = if o.gone && r.is_ok() && sure { settled(&o, &log) } else { (vec![], None) };
-    let n: usize = o.groups.iter().map(|g| g.1.len()).sum(); let stayed = if o.gone { n - away.iter().map(|g| g.1.len()).sum::<usize>() } else { 0 };
-    (Done { files: good.len(), bytes: good.iter().map(|e| e.size).sum(), took: t.elapsed(), stopped, lacks, failed: log.iter().filter(|e| e.status == "Failed").count() + gap.0, first: bad.map(|e| (e.source.file_name().unwrap_or_default().to_string_lossy().into_owned(), e.detail.clone())).or(gap.1), skipped: log.iter().filter(|e| e.status == "Skipped").count(), wrong: if sure || c.is_stopped() { r.err().filter(|_| !stopped).map(|e| ours(&e.to_string())) } else { Some(tr("A copy that was finished earlier isn't the same as its original any more.").into()) }, tops, batches: vec![], stayed, order: o }, away)
+    let (whole, lacks) = if o.gone && r.is_ok() && sure { settled(&o, &log) } else { (vec![], None) };
+    let (mut away, mut shed, mut left, mut newer): (Away, usize, usize, usize) = (vec![], 0, 0, 0); let (bare, other): (Vec<_>, Vec<_>) = whole.into_iter().partition(|g| cards.contains_key(&g.0));
+    for (d, v) in other { away.push((d, v.into_iter().map(|w| { let m = w.tree.mark(&w.root); (w.item, m) }).collect())); }
+    h.sheds.store(bare.iter().flat_map(|g| &g.1).map(|w| w.tree.files.len()).sum(), Release); if h.sheds() { wake(); }
+    // Nothing can bring these back. So the other drive has to have written down everything first, and whatever could be different is read once more.
+    let firm = !bare.is_empty() && real(&o.to).is_some_and(|to| firm(&to, &bare));
+    let start = began.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| (d.as_nanos() / 100) as u64) + 116_444_736_000_000_000;
+    for (d, v) in bare.into_iter().filter(|_| firm) { let hold = || while h.paused.load(Acquire) && !h.shed.stopped() { thread::sleep(Duration::from_millis(50)); };
+        let v: Vec<(Item, Known)> = v.into_iter().map(|w| w.known(on.is_some(), start)).collect();
+        let r = bin::shed(&d, &v, cards[&d], &h.shed, &hold); shed += r.moved; let k = r.failed.iter().filter(|f| f.1 == Why::Changed).count(); newer += k; left += r.failed.len() - k; for (_, w) in r.failed.iter().filter(|f| !matches!(f.1, Why::Stopped | Why::Part | Why::Changed)).take(1) { note(Problem::Away, Detail::System(w.code() as i32)); } }
+    let n: usize = o.groups.iter().map(|g| g.1.len()).sum(); let stayed = if o.gone { n.saturating_sub(away.iter().map(|g| g.1.len()).sum::<usize>() + shed + if r.is_ok() { gone.len() } else { 0 }) } else { 0 }; let went = shed + h.shed.files.load(Relaxed) as usize + h.shed.folders.load(Relaxed) as usize > 0;
+    (Done { files: good.len(), bytes: good.iter().map(|e| e.size).sum(), took: t.elapsed(), stopped, lacks, failed: log.iter().filter(|e| e.status == "Failed").count() + gap.0, first: bad.map(|e| (e.source.file_name().unwrap_or_default().to_string_lossy().into_owned(), e.detail.clone())).or(gap.1), skipped: log.iter().filter(|e| e.status == "Skipped").count(), wrong: if sure || c.is_stopped() { r.err().filter(|_| !stopped).map(|e| ours(&e.to_string())) } else { Some(tr("A copy that was finished earlier isn't the same as its original any more.").into()) }, tops, batches: vec![], stayed, shed, left, newer, went, order: o }, away)
 }
 fn finish(d: Done, away: Away, h: &Haul, over: &AtomicBool, say: &dyn Fn(News), jobs: &Sender<Do>, pending: &AtomicUsize, settling: &Arc<AtomicUsize>) {
     if over.load(Acquire) && h.ctl.is_stopped() { return; }
@@ -164,12 +183,12 @@ fn tops(o: &Order, good: &[&Entry], old: &HashSet<String>, whole: bool, began: s
 }
 /// The things whose every file has arrived and is still the same as its copy, each with its mark. Whatever is new or changed since
 /// then keeps its whole thing where it is, and so does a file that failed or was left out. Also one that carries what the other drive can't hold.
-fn settled(o: &Order, log: &[Entry]) -> (Away, Option<String>) {
+fn settled(o: &Order, log: &[Entry]) -> (Vec<(String, Vec<Whole>)>, Option<String>) {
     let mut map: HashMap<String, &Entry> = HashMap::new(); let mut stuck: HashSet<String> = HashSet::new();
     let mut stick = |p: &str| { let mut p = p; while stuck.insert(p.to_string()) { match p.rsplit_once('\\') { Some((up, _)) => p = up, None => break } } };
     // Two names that differ only in capitals are one name here, so neither of them is sure.
     for e in log { let p = plain(&e.source).to_lowercase(); if !is_ok(e) || map.contains_key(&p) { stick(&p); } else { map.insert(p, e); } }
-    let (mut out, mut lacks): (Away, Option<String>) = (vec![], None); let Some(to) = real(&o.to) else { return (out, lacks) };
+    let (mut out, mut lacks): (Vec<(String, Vec<Whole>)>, Option<String>) = (vec![], None); let Some(to) = real(&o.to) else { return (out, lacks) };
     for (d, v) in &o.groups {
         let Some(from) = real(d) else { continue }; let mut w = vec![];
         for i in v { let root = at(&from, &i.name); if stuck.contains(&plain(Path::new(&root)).to_lowercase()) { continue; } let Ok(m) = fs::symlink_metadata(at(d, &i.name)) else { continue }; let mut t = Tree::default(); let root = PathBuf::from(long(&root)); if !walk(&root, &m, &mut t) { continue; }
@@ -179,9 +198,26 @@ fn settled(o: &Order, log: &[Entry]) -> (Away, Option<String>) {
             let dirs: Vec<_> = t.dirs.iter().map(|d| extras(d)).collect(); if bare.load(Acquire) || dirs.iter().flatten().any(|d| !d.is_empty()) { lacks.get_or_insert(i.name.clone()); continue; }
             // A file may have a folder's name over there, and an empty folder leaves no word about that.
             let goal = PathBuf::from(long(&at(&to, &i.name))); let same = same && dirs.iter().all(|d| d.is_some()) && t.dirs.iter().all(|d| d.strip_prefix(&root).is_ok_and(|r| if r.as_os_str().is_empty() { goal.is_dir() } else { goal.join(r).is_dir() }));
-            if same { w.push((Item { name: i.name.clone(), dir: m.is_dir(), size: if m.is_dir() { 0 } else { m.len() } }, t.mark(&root))); } }
+            if same { let over = t.files.iter().filter_map(|f| there(&f.0).cloned()).collect(); w.push(Whole { item: Item { name: i.name.clone(), dir: m.is_dir(), size: if m.is_dir() { 0 } else { m.len() } }, tree: t, root, over }); } }
         if !w.is_empty() { out.push((d.clone(), w)); }
     } (out, lacks)
+}
+/// One thing that has arrived whole: what is in it, and where each of its files is now.
+struct Whole { item: Item, tree: Tree, root: PathBuf, over: Vec<PathBuf> }
+impl Whole {
+    /// Which files are read once more before they go: all of them if it was begun earlier (`every`). Else those that somebody may have saved again since they were read,
+    /// because a stick writes down the time only in steps of two seconds, and size and time could still be the same.
+    fn known(self, every: bool, began: u64) -> (Item, Known) {
+        let r = |p: &Path| p.strip_prefix(&self.root).unwrap_or(p).to_string_lossy().into_owned(); let read = |t: u64, e: &Path| every || t + 100_000_000 >= began || { use std::os::windows::fs::MetadataExt; !fs::symlink_metadata(e).is_ok_and(|m| m.last_write_time() == t) };
+        let k = self.tree.files.iter().zip(&self.over).map(|((p, size, time), e)| { let e = PathBuf::from(long(&plain(e))); (r(p), Some(Sure { size: *size, time: *time, copy: read(*time, &e).then_some(e) })) }).chain(self.tree.dirs.iter().map(|d| (r(d), None))).collect(); (self.item, k)
+    }
+}
+/// Whether the names of everything that arrived are on the drive over there, not only in Windows' memory. Each file's content is already: the engine sees to that.
+/// An old kind of drive only writes down its folders when it is asked about its very top, others when they are asked about anything on them.
+fn firm(to: &str, bare: &[(String, Vec<Whole>)]) -> bool {
+    let of = |p: &str| crate::safe::exactly(p).ok().and_then(|h| crate::safe::volume(&h)); let all = || bare.iter().flat_map(|g| &g.1);
+    if !to.starts_with(r"\\") { let (Some(k), top) = (of(to), to.get(..3).unwrap_or(to)) else { return false }; if matches!(k.1.as_str(), "FAT" | "FAT32" | "exFAT") { return of(top).is_some_and(|t| t == k) && settle(Path::new(top)); } }
+    all().flat_map(|w| w.over.iter().map(|p| PathBuf::from(plain(p)))).take(20).chain(all().map(|w| PathBuf::from(at(to, &w.item.name))).take(20)).chain([PathBuf::from(to)]).any(|p| settle(&p))
 }
 /// What a finished "Go on" doesn't know: the notebook only has the files that could be read at the very beginning.
 fn missing(o: &Order, log: &[Entry]) -> (usize, Option<(String, String)>) {

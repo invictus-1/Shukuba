@@ -221,6 +221,21 @@ pub fn burn(from: &str, items: &[Item], card: Card, t: &Tally) -> Report {
     for (i, r) in single.into_iter().chain(dirs).zip(r) { match r { Ok(()) => { rep.moved += 1; gone.push(i.clone()); } Err(w) => rep.failed.push((i.name.clone(), w)) } }
     if !gone.is_empty() { let n = now(); remember(&Batch { id: new_id(), bin: String::new(), from: from.into(), when: n, items: gone, state: State::Gone(n), sum: Some((files.into_inner(), bytes.into_inner())) }); } rep
 }
+/// Whether this is a real stick or card with an old kind of drive on it. Some programs show their cloud as a drive with FAT32 and small stand-ins on it: those aren't the thing itself, so nothing may be taken away there.
+pub fn stick(path: &str) -> bool {
+    use windows_sys::Win32::System::{Ioctl::{IOCTL_STORAGE_GET_DEVICE_NUMBER, STORAGE_DEVICE_NUMBER}, IO::DeviceIoControl}; if cfg!(test) && path.ends_with("(no bin)") { return true; }
+    let Some(d) = drive_of(path) else { return false }; if !exactly(path).ok().and_then(|h| safe::volume(&h)).is_some_and(|v| matches!(v.1.as_str(), "FAT" | "FAT32" | "exFAT")) { return false; }
+    unsafe { let h = CreateFileW(safe::wide(&format!(r"\\.\{d}:")).as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, null_mut()); if h == INVALID_HANDLE_VALUE { return false; } let h = Handle::new(h); let (mut b, mut n): (STORAGE_DEVICE_NUMBER, u32) = (std::mem::zeroed(), 0); DeviceIoControl(h.get(), IOCTL_STORAGE_GET_DEVICE_NUMBER, std::ptr::null(), 0, &mut b as *mut _ as _, size_of_val(&b) as u32, &mut n, null_mut()) != 0 && b.DeviceType == 7 /* A disk. */ }
+}
+/// Takes things off a drive that can't have a bin, after they were copied somewhere else and checked: exactly those files, one after the other, and only from the drive they were read from.
+/// What came or changed since then stays (`Why::Changed`). Nothing of it is in the history, since nothing is gone.
+pub fn shed(from: &str, items: &[(Item, safe::Known)], card: Card, t: &Tally, hold: &dyn Fn()) -> Report {
+    let mut rep = Report::default(); let all = |w: Why| Report { failed: items.iter().map(|i| (i.0.name.clone(), w)).collect(), ..Default::default() }; if !card.bare { return all(Why::NoBin); }
+    let src = match exactly(from) { Ok(h) => h, Err(w) => return all(w) }; if card_in(&src, from) != Some(card) { return all(Why::Changed); }
+    for (i, known) in items { hold(); let was = t.files.load(Relaxed); let p = format!(r"{}\{}", from.trim_end_matches('\\'), i.name); let n: Vec<u16> = i.name.encode_utf16().collect();
+        let r = if t.stopped() { Err(Why::Stopped) } else { may(&p).and_then(|_| if i.dir { safe::shed(&src, &n, "", known, t, hold) } else { let is = known.get("").and_then(|k| k.as_ref()).ok_or(Why::Changed)?; let start = Instant::now(); loop { match safe::shed_file(&src, &n, is, t, hold) { Err(w) if safe::patient(w, start, t) => {} r => return r } } }) };
+        match r { Ok(()) | Err(Why::NotThere) => rep.moved += 1, Err(w) => rep.failed.push((i.name.clone(), if w != Why::Changed && t.files.load(Relaxed) > was { Why::Part } else { w })) } } rep
+}
 /// Does many small things side by side, and gives every answer in its place.
 fn many(n: usize, f: impl Fn(usize) -> Res<()> + Sync) -> Vec<Res<()>> {
     let (at, out) = (AtomicUsize::new(0), Mutex::new(vec![Ok(()); n]));

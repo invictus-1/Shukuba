@@ -39,7 +39,7 @@ What stays Windows' own: the desktop, the taskbar, and the "Save as" windows of 
 
 ### Where it holds back
 
-Kaidō deletes what it can bring back. Drives without NTFS, as most USB sticks and SD cards are, can't have its bin: there it asks every time, says that it can't be undone, and only then deletes. In network folders it shows, opens and copies, but doesn't delete. What Windows itself keeps in the root of a drive, `Windows` or `Program Files` for example, stays as it is. A folder whose files lie only in a cloud has to be downloaded before it can be deleted or moved out of there.
+Kaidō deletes what it can bring back. Drives without NTFS, as most USB sticks and SD cards are, can't have its bin: there it asks every time, says that it can't be undone, and only then deletes. Cut and paste from such a drive to another removes each original once its copy is checked, and that can't be undone either. In network folders it shows, opens and copies, but doesn't delete. What Windows itself keeps in the root of a drive, `Windows` or `Program Files` for example, stays as it is. A folder whose files lie only in a cloud has to be downloaded before it can be deleted or moved out of there.
 
 ## Noren
 

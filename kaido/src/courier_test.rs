@@ -55,6 +55,38 @@ fn moving_by_copying() {
     a.work.end(); a.pics.end();
 }
 
+/// Off a drive that can't have a bin the originals go for good, but only the very files that arrived and were checked.
+#[test]
+fn off_a_stick() {
+    use {crate::{bin::{self, Card}, safe::{Known, Sure, Tally, Why}}, std::{os::windows::fs::MetadataExt, sync::atomic::Ordering::Relaxed}};
+    let (_g, d) = ground("Pier"); let (s, to) = (d.join("stick (no bin)"), d.join("There")); for x in [s.join("Nets/deep"), s.join("Nets/empty"), s.join("Held"), s.join("Late"), s.join("Hollow"), to.clone()] { fs::create_dir_all(x).unwrap(); } for i in 0..60 { fs::write(s.join(format!("Nets/deep/{i}.bin")), format!("net {i}")).unwrap(); } for n in ["single.txt", "Held/a", "Held/b", "Late/a"] { fs::write(s.join(n), n).unwrap(); }
+    let p = s.join("Nets/deep/7.bin"); let mut r = fs::metadata(&p).unwrap().permissions(); r.set_readonly(true); fs::set_permissions(&p, r).unwrap(); let mut a = open(&s); let there = |n: &str| text(to.join(n)); let none = Mods::default();
+    a.work.courier.give(order(&s, &["Nets", "Hollow", "single.txt"], &to)); calm(&mut a); assert!(!s.join("Nets").exists() && !s.join("Hollow").exists() && !s.join("single.txt").exists() && there("single.txt") == "single.txt" && (0..60).all(|i| there(&format!("Nets/deep/{i}.bin")) == format!("net {i}")) && to.join("Nets/empty").is_dir() && to.join("Hollow").is_dir(), "{}", said(&a));
+    println!("     {}", said(&a)); assert!(said(&a).starts_with("Moved ") && !said(&a).contains("bin") && a.batches.is_empty(), "{}", said(&a));
+    // Taken back like a copy, nothing would be left anywhere.
+    assert_eq!(a.undo_words().unwrap(), "Undo moving"); undo(&mut a); assert!(said(&a).contains("no bin") && there("single.txt") == "single.txt" && there("Nets/deep/3.bin") == "net 3", "{}", said(&a));
+    // Somebody is writing to one of them: that one stays, and it is said.
+    let pen = fs::OpenOptions::new().append(true).open(s.join("Held/b")).unwrap(); a.work.courier.give(order(&s, &["Held"], &to)); calm(&mut a); println!("     {}", said(&a)); let part = said(&a).contains("not all of the originals"); assert!(s.join("Held/b").exists() && (!part || there("Held/b") == "Held/b" && !s.join("Held/a").exists()) && (part || said(&a).contains("still where")), "{}", said(&a)); drop(pen);
+    // Interrupted, and then on: what arrived the first time is compared once more, byte by byte.
+    let lock = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(s.join("Late/a")).unwrap(); a.work.courier.give(order(&s, &["Late"], &to)); calm(&mut a); assert!(a.lefts.iter().any(|l| l.order.gone) && s.join("Late/a").exists(), "{}", said(&a)); drop(lock); while !a.lefts.is_empty() { let n = a.lefts.len(); a.act(Act::GoOn, none); calm(&mut a); assert!(a.lefts.len() < n, "{}", said(&a)); } assert!(!s.join("Late").exists() && there("Late/a") == "Late/a", "{}", said(&a));
+    // What came or changed after the copy stays, with the folders around it. Another stick, or a stop: nothing goes.
+    let card = crate::list::read_on(s.to_str().unwrap()).unwrap().1.unwrap(); let is = |p: &Path| { let m = fs::metadata(p).unwrap(); Some(Sure { size: m.len(), time: m.last_write_time(), copy: None }) }; let one = |k: &Known| vec![(Item { name: "Crew".into(), dir: true, size: 0 }, k.clone())]; let at = s.to_str().unwrap(); let c = s.join("Crew"); fs::create_dir_all(c.join("in")).unwrap(); for n in ["old", "in/same", "in/edited"] { fs::write(c.join(n), n).unwrap(); }
+    let known: Known = [("", None), ("in", None), ("old", is(&c.join("old"))), (r"in\same", is(&c.join("in/same"))), (r"in\edited", is(&c.join("in/edited")))].into_iter().map(|(k, v)| (k.to_string(), v)).collect(); let t = Tally::default();
+    assert_eq!(bin::shed(at, &one(&known), Card { number: card.number ^ 1, ..card }, &t, &|| {}).failed[0].1, Why::Changed); assert_eq!(bin::shed(at, &one(&known), Card { bare: false, ..card }, &t, &|| {}).failed[0].1, Why::NoBin); let stop = Tally::default(); stop.stop.store(true, Relaxed); assert_eq!(bin::shed(at, &one(&known), card, &stop, &|| {}).failed[0].1, Why::Stopped); assert!(c.join("old").exists() && c.join("in/same").exists());
+    fs::write(c.join("in/new"), "new").unwrap(); fs::write(c.join("in/edited"), "edited since").unwrap(); let r = bin::shed(at, &one(&known), card, &t, &|| {}); assert_eq!((r.moved, r.failed[0].1), (0, Why::Changed)); assert!(!c.join("old").exists() && !c.join("in/same").exists() && text(c.join("in/new")) == "new" && text(c.join("in/edited")) == "edited since");
+    // Saved again within the two seconds a stick can't tell apart: size and time are the same, so only reading it shows it. The same with an equal copy: it goes.
+    let time = |p: &Path, t: std::time::SystemTime| fs::OpenOptions::new().write(true).open(p).unwrap().set_modified(t).unwrap(); let long_ago = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    for (n, now) in [("twice", "newer"), ("equal", "older")] { fs::write(to.join(n), "older").unwrap(); fs::write(s.join(n), now).unwrap(); time(&s.join(n), long_ago); time(&to.join(n), long_ago); let k: Known = [(String::new(), is(&s.join(n)).map(|k| Sure { copy: Some(to.join(n)), ..k }))].into_iter().collect(); let r = bin::shed(at, &[(Item { name: n.into(), dir: false, size: 5 }, k)], card, &t, &|| {}); if n == "twice" { assert_eq!(r.failed[0].1, Why::Changed); assert_eq!(text(s.join(n)), "newer"); } else { assert!(r.moved == 1 && !s.join(n).exists()); } }
+    // Only a protected picture: its copy is protected as well, so Windows has to be asked about the folder.
+    let p = s.join("camera.jpg"); fs::write(&p, "sea").unwrap(); let mut r = fs::metadata(&p).unwrap().permissions(); r.set_readonly(true); fs::set_permissions(&p, r).unwrap(); a.work.courier.give(order(&s, &["camera.jpg"], &to)); calm(&mut a); assert!(!p.exists() && there("camera.jpg") == "sea", "{}", said(&a));
+    // One that somebody holds, deep down, is waited for once and not once more for every folder around it.
+    let deep = s.join("Deep/1/2/3/4/5"); fs::create_dir_all(&deep).unwrap(); fs::write(deep.join("held"), "h").unwrap(); let held = fs::OpenOptions::new().read(true).share_mode(1).open(deep.join("held")).unwrap(); let mut known: Known = [("", None), ("1", None), (r"1\2", None), (r"1\2\3", None), (r"1\2\3\4", None), (r"1\2\3\4\5", None)].into_iter().map(|(k, v)| (k.to_string(), v)).collect(); known.insert(r"1\2\3\4\5\held".into(), is(&deep.join("held")));
+    let t = Tally::default(); let one = [(Item { name: "Deep".into(), dir: true, size: 0 }, known)]; let r = bin::shed(at, &one, card, &t, &|| {}); assert_eq!((r.failed[0].1, t.failed.load(Relaxed)), (Why::InUse, 1)); drop(held); assert_eq!(bin::shed(at, &one, card, &t, &|| {}).moved, 1); assert!(!s.join("Deep").exists());
+    // Copied first, then cut into the same place, and both kept: however often one presses Ctrl + Z, the copy that is there stays.
+    for n in ["Nets", "single.txt"] { assert!(to.join(n).exists()); } fs::write(s.join("rope"), "rope").unwrap(); a.work.courier.give(Order { gone: false, ..order(&s, &["rope"], &to) }); calm(&mut a); assert_eq!(a.undo_words().unwrap(), "Undo copying"); fs::write(s.join("rope"), "rope").unwrap(); a.work.courier.give(order(&s, &["rope"], &to)); until(&mut a, |a| a.question.is_some()); a.act(Act::Yes, none); calm(&mut a); assert!(!s.join("rope").exists() && there("rope") == "rope", "{}", said(&a)); for _ in 0..6 { undo(&mut a); } assert_eq!(there("rope"), "rope");
+    a.work.end(); a.pics.end();
+}
+
 /// Windows' own move follows a link to another drive and empties the folder it leads to. Kaidō never does: neither for a link
 /// among other things nor for one deep in a folder, whichever kind it is.
 #[test]

@@ -5,7 +5,7 @@
 //!
 //! Removing never touches what somebody deleted but still has in Kaidō's bin, nor a copy that isn't finished: those stay, with their lists.
 //! `--silent` works without a window and answers with its exit code.
-use crate::{bin, place, safe::wide, words::tr};
+use crate::{journey::KINDS, bin, place, safe::wide, words::tr};
 use std::{fs, io, os::windows::fs::OpenOptionsExt, path::{Path, PathBuf}, ptr::{null, null_mut}, time::{Duration, Instant}};
 use windows::{core::{Interface, PCWSTR}, Win32::{System::Com::*, UI::Shell::{IShellLinkW, ShellLink, SLGP_RAWPATH}}};
 use windows_sys::Win32::{Foundation::*, Security::*, System::{Registry::*, Threading::*}, UI::{Shell::*, WindowsAndMessaging::*}};
@@ -27,6 +27,8 @@ impl Place {
     fn fresh(&self) -> PathBuf { self.program.join("Kaido.new.exe") }
     /// The version that is there. Empty if it is there and Windows' list doesn't know it.
     pub fn installed(&self) -> Option<String> { self.exe().is_file().then(|| read("DisplayVersion").unwrap_or_default()) }
+    /// The picture it was put there with. One from before there were several had the first.
+    pub fn picture(&self) -> Option<u8> { self.installed().map(|_| read(PICTURE).and_then(|s| s.parse().ok()).filter(|k| *k < KINDS).unwrap_or(0)) }
     pub fn on_desktop(&self) -> bool { self.desktop.as_ref().is_some_and(|d| d.is_file()) }
     /// A link in place of one of these could lead our work somewhere else. (A file that OneDrive keeps isn't one.)
     fn plain(&self) -> bool { [&self.program, &self.exe(), &self.fresh(), &self.program.join(BACK), &self.home, &self.menu].into_iter().chain(self.desktop.as_ref()).all(|p| match fs::symlink_metadata(p) { Ok(m) => !m.file_type().is_symlink(), Err(e) => e.kind() == io::ErrorKind::NotFound }) }
@@ -45,7 +47,14 @@ fn patient<T>(mut work: impl FnMut() -> io::Result<T>) -> io::Result<T> { let en
 fn gone(p: &Path) -> io::Result<()> { patient(|| match fs::remove_file(p) { Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()), r => r }) }
 fn numbers(v: &str) -> Vec<u32> { v.split(['.', '-']).map_while(|n| n.parse().ok()).collect() }
 
+/// The pictures take turns: each time the one after the last, on a new PC any of them. The way back is through the one it came with.
+pub fn turn(mode: Mode, last: Option<u8>, any: u64) -> u8 { match (mode, last) { (Mode::Remove, l) => l.unwrap_or(0), (_, Some(l)) => (l + 1) % KINDS, _ => (any % KINDS as u64) as u8 } }
+
 // ---- Windows' list of apps ----
+
+const PICTURE: &str = "Picture";
+/// Kept in Kaidō's own entry, so it goes with it.
+pub fn showed(kind: u8) { if cfg!(test) { return; } let v = wide(&kind.to_string()); unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, wide(LISTED).as_ptr(), wide(PICTURE).as_ptr(), REG_SZ, v.as_ptr() as _, v.len() as u32 * 2); } }
 
 fn read(name: &str) -> Option<String> { if cfg!(test) { return None; } unsafe { let mut b = [0u16; 512]; let mut n = 1024; (RegGetValueW(HKEY_CURRENT_USER, wide(LISTED).as_ptr(), wide(name).as_ptr(), RRF_RT_REG_SZ, null_mut(), b.as_mut_ptr() as _, &mut n) == 0).then(|| String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)])) } }
 fn list(p: &Place) -> bool {
@@ -221,6 +230,9 @@ pub fn run() -> Option<i32> {
 mod tests {
     use super::*;
     fn made_up(n: &str) -> (PathBuf, Place) { let b = bin::home().join(n); fs::create_dir_all(&b).unwrap(); let p = Place { program: b.join("Programs").join("Kaido"), home: b.join("Kaido"), menu: b.join("Menu").join("Kaidō.lnk"), desktop: Some(b.join("Kaidō.lnk")) }; (b, p) }
+    /// Each picture has its turn, and nobody sees the same one twice in a row.
+    #[test]
+    fn pictures_take_turns() { let mut k = turn(Mode::Install, None, 1_700_000_003); assert!(k < KINDS); let mut v = vec![]; for _ in 0..KINDS { v.push(k); assert_eq!(turn(Mode::Remove, Some(k), 9), k); k = turn(Mode::Install, Some(k), 9); } assert_eq!(k, v[0]); v.sort(); assert_eq!(v, (0..KINDS).collect::<Vec<_>>()); assert_eq!(turn(Mode::Remove, None, 9), 0); assert_eq!((0..100).map(|n| turn(Mode::Install, None, n)).collect::<std::collections::HashSet<_>>().len(), KINDS as usize); }
     #[test]
     fn a_name_or_a_word_makes_it_the_setup() {
         let m = |a: &[&str], e: &str| mode(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>(), Path::new(e)); assert_eq!(m(&[], r"C:\d\Kaido Setup 0.9.0.exe"), Some(Mode::Install)); assert_eq!(m(&["--uninstall"], r"C:\p\Kaido.exe"), Some(Mode::Remove)); assert_eq!(m(&[], r"C:\Setups\Kaido.exe"), None); assert_eq!(m(&["--open", r"C:\setup"], r"C:\p\Kaido.exe"), None);

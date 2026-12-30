@@ -5,6 +5,8 @@ use crate::gfx::blend;
 #[path = "scenes.rs"]
 mod scenes;
 
+/// How many pictures there are.
+pub const KINDS: u8 = 5;
 pub const W: f32 = 860.0; pub const H: f32 = 540.0;
 /// How far it is to the gate, and where the lanterns stand on the way.
 const FAR: f32 = 1060.0; const LAMPS: [f32; 6] = [-60.0, 190.0, 400.0, 610.0, 820.0, 1235.0];
@@ -93,14 +95,20 @@ impl Strip<'_> {
     }
 }
 
+/// The brush paints on bright paper, so what stands on it is dark. The others begin at night.
+pub fn on_paper(s: &Scene) -> bool { s.kind == 1 }
 /// Where the traveller stands in the window, and where the way begins there.
 fn there(s: &Scene) -> (f32, f32) { let x = 560.0 - 110.0 * soft(s.way * 4.0) + 192.0 * soft(s.way * 4.0 - 3.0); (x, x - s.way * FAR) }
 /// The middle of the board on the gate, for its two signs. Out of sight on most of the way.
 pub fn board(s: &Scene) -> (f32, f32) { if s.kind != 0 { return scenes::sign(s); } (there(s).1 + FAR + 6.0, ROAD - 141.0) }
 
 pub fn paint(p: &mut [u32], w: i32, h: i32, k: f32, s: &Scene) {
-    if w <= 0 || h <= 0 { return; } let n = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 6) as i32; let each = (h + n - 1) / n; let l = &(s.kind == 0).then(|| lands(w, k, s));
-    std::thread::scope(|sc| for (i, p) in p.chunks_mut((each * w) as usize).enumerate() { let from = i as i32 * each; let to = from + p.len() as i32 / w; sc.spawn(move || { let g = &mut Strip { p, w, from, to, k }; match (s.kind, l) { (1, _) => scenes::brush(g, s), (2, _) => scenes::book(g, s), (3, _) => scenes::train(g, s), (4, _) => scenes::map(g, s), (_, Some(l)) => strip(g, s, l), _ => {} } }); });
+    if w <= 0 || h <= 0 { return; } match s.kind { 1 | 4 => { let l = scenes::still(w, h, k, s.kind); strips(p, w, h, k, |g| if s.kind == 1 { scenes::brush(g, s, &l) } else { scenes::map(g, s, &l) }) } 2 => { let l = scenes::sheets(w, k, s); strips(p, w, h, k, |g| scenes::book(g, s, &l)) } 3 => strips(p, w, h, k, |g| scenes::train(g, s)), _ => { let l = lands(w, k, s); strips(p, w, h, k, |g| strip(g, s, &l)) } }
+}
+/// Several strips of it at once.
+fn strips(p: &mut [u32], w: i32, h: i32, k: f32, f: impl Fn(&mut Strip) + Sync) {
+    let n = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 6) as i32; let each = (h + n - 1) / n; let f = &f;
+    std::thread::scope(|sc| for (i, p) in p.chunks_mut((each * w) as usize).enumerate() { let from = i as i32 * each; let to = from + p.len() as i32 / w; sc.spawn(move || { f(&mut Strip { p, w, from, to, k }); }); });
 }
 fn strip(g: &mut Strip, s: &Scene, lands: &[Land; 5]) {
     let d = s.dawn.clamp(0.0, 1.0); let k = g.k; let (me, start) = there(s); let gone = 560.0 - start; let (w, t) = (g.w, s.t);

@@ -151,3 +151,10 @@ fn what_a_walk_costs() {
 #[ignore]
 fn how_far_back() { for c in ['C', 'D', 'E', 'F', 'G'] { if let Some(j) = top_of(c).ok().as_ref().and_then(journal) { println!("{c}: holds {} MB of {} MB at most, {} MB since it began", (j.NextUsn - j.FirstUsn) >> 20, j.MaximumSize >> 20, j.NextUsn >> 20); }
     if let Ok(h) = top_of(c) { if let Some(j) = journal(&h) { let t = Instant::now(); let mut at = j.FirstUsn; let v = since(&h, j.UsnJournalID, &mut at); println!("   all of it read in {:.0} ms: {:?} folders", t.elapsed().as_secs_f64() * 1e3, v.map(|v| v.len())); thread::sleep(Duration::from_secs(8)); if let Some(k) = journal(&h) { println!("   {} KB more in 8 s", (k.NextUsn - j.NextUsn) >> 10); } } } } }
+
+#[test]
+fn large_files_are_written_rarely() {
+    let (gb, now) = (1u64 << 30, (7u64, 10i64 << 30)); let at = |g: i64| Some((7u64, g << 30));
+    assert!(worth(None, now, gb, false), "nothing there"); assert!(worth(Some((6, 1)), now, gb, false), "another journal"); assert!(!worth(Some(now), now, gb, true), "just as new"); assert!(!worth(at(11), now, gb, true), "the other program was newer");
+    assert!(!worth(Some((7, now.1 - 1000)), now, gb, false), "a little changed, and young"); assert!(worth(Some((7, now.1 - 1000)), now, gb, true), "a day old"); assert!(worth(at(9), now, gb, false), "the journal is about to drop its place"); assert!(worth(Some((7, 0)), now, gb, false), "couldn't go on from there");
+}

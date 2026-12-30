@@ -2,7 +2,7 @@
 use crate::{app::*, safe_test::ground, words};
 use std::{fs, path::Path, sync::Arc, time::{Duration, Instant}};
 
-fn calm(a: &mut App) { let t = Instant::now(); let (mut quiet, mut looks) = (Instant::now(), 0); while looks < 20 || quiet.elapsed() < Duration::from_millis(60) { looks += 1; if a.news() | a.alive() && a.said.as_ref().is_none_or(|s| s.2.elapsed().as_millis() > 600) || a.work.busy() || a.waits.is_some() { quiet = Instant::now(); looks = 0; } assert!(t.elapsed().as_secs() < 20, "never came to rest"); std::thread::sleep(Duration::from_millis(1)); } }
+fn calm(a: &mut App) { let t = Instant::now(); let (mut quiet, mut looks) = (Instant::now(), 0); while looks < 20 || quiet.elapsed() < Duration::from_millis(60) { looks += 1; if a.news() | a.alive() && a.said.as_ref().is_none_or(|s| s.2.elapsed().as_millis() > 600) || a.work.busy() || a.waits.is_some() || a.twins.as_ref().is_some_and(|t| t.got.is_none()) { quiet = Instant::now(); looks = 0; } assert!(t.elapsed().as_secs() < 20, "never came to rest"); std::thread::sleep(Duration::from_millis(1)); } }
 fn shot(a: &mut App, d: &Path, n: &str) { a.draw(1180, 760); a.cv.png(&d.join(format!("{n}.png"))); }
 fn new() -> App { crate::theme::load(); let mut a = App::new(Arc::new(|| {}), 1.0); a.places = vec![]; a }
 fn there(a: &mut App, w: &Act) -> (i32, i32) { a.draw(1180, 760); let r = a.hits.iter().rev().find(|h| h.1 == *w).unwrap_or_else(|| panic!("no {w:?}")).0; (r.x + r.w / 2, r.y + r.h / 2) }

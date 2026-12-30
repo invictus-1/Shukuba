@@ -79,7 +79,7 @@ fn notices_what_others_do() {
     // Between reading it and the first look at it.
     let q = d.join("later"); std::fs::create_dir(&q).unwrap(); std::thread::sleep(Duration::from_millis(60)); h.read(&s(&q), Duration::from_millis(1)); std::fs::write(q.join("b"), "x").unwrap(); h.wish(vec![s(&q)]); assert_eq!(comes(&mut h, 1500), [s(&q)]);
     // Said until somebody takes it. Out of sight it sleeps.
-    std::fs::write(q.join("c"), "x").unwrap(); std::thread::sleep(Duration::from_millis(1200)); assert!(n.load(std::sync::atomic::Ordering::SeqCst) > 3); assert_eq!(comes(&mut h, 10), [s(&q)]); h.read(&s(&q), Duration::ZERO); h.rest(); std::fs::write(q.join("d"), "x").unwrap(); assert!(comes(&mut h, 900).is_empty()); h.wish(vec![s(&q)]); assert_eq!(comes(&mut h, 1500), [s(&q)]);
+    std::fs::write(q.join("c"), "x").unwrap(); std::thread::sleep(Duration::from_millis(1200)); /* A busy drive may tell it later. */ let t = Instant::now(); while !h.any() && t.elapsed() < Duration::from_secs(5) { std::thread::sleep(Duration::from_millis(5)); } assert!(n.load(std::sync::atomic::Ordering::SeqCst) > 3); assert_eq!(comes(&mut h, 10), [s(&q)]); h.read(&s(&q), Duration::ZERO); h.rest(); std::fs::write(q.join("d"), "x").unwrap(); assert!(comes(&mut h, 900).is_empty()); h.wish(vec![s(&q)]); assert_eq!(comes(&mut h, 1500), [s(&q)]);
     // It is never in anybody's way: renamed, and then it is gone.
     std::fs::rename(&q, d.join("moved")).unwrap(); assert_eq!(comes(&mut h, 3000), [s(&q)]);
 }

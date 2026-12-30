@@ -4,7 +4,10 @@
 //! `--find` knows the names of all files, and is only there while somebody looks for some (`find.rs`).
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 #![allow(dead_code)] // gfx.rs and path.rs come from Zakki whole
-mod access; mod apps; mod bar; mod peek; mod signs; mod tongue; mod who; mod button; mod cloth; mod disk; mod door; mod early; mod ear; mod find; mod gfx; mod hook; mod installed; mod jumps; mod kin; mod launch; mod logo; mod motion; mod menu; mod music; mod names; mod pages; mod paper; mod path; mod problem_list; mod problems; mod recent; mod setup; mod sign; mod sums; mod theirs; mod theme; mod update; mod wall; mod weather; mod welcome; mod words;
+mod access; mod apps; mod bar; mod peek; mod signs; mod tongue; mod who; mod button; mod cloth; mod disk; mod door; mod early; mod ear; mod find; mod gfx; mod hook; mod installed; mod jumps; mod kin; mod launch; mod logo; mod motion; mod menu; mod music; mod pages; mod paper; mod path; mod problem_list; mod problems; mod recent; mod setup; mod sign; mod sums; mod theirs; mod theme; mod update; mod wall; mod weather; mod welcome; mod words;
+// The list of all names is one with Kaidō's: these two files belong to both programs.
+#[path = "../../shared/kept.rs"] mod kept; #[path = "../../shared/names.rs"] mod names; use disk as list; use disk as safe;
+#[cfg(test)] mod bin { pub fn home() -> std::path::PathBuf { crate::home() } }
 #[cfg(test)] mod shots; #[cfg(test)] mod words_list;
 use apps::{App, Pic, Pin};
 use menu::{Job, Key, Menu, Mods};
@@ -346,7 +349,7 @@ fn keeper(rx: mpsc::Receiver<Work>, px: i32) { unsafe {
         match w {
             Work::Look => { DUE.store(false, SeqCst);
                 { let k = (kin::read(), installed::read()); if near.as_ref() != Some(&k) { near = Some(k.clone()); tell(News::Kin(k.0, k.1)); } }
-                LOOKED.store(now(), SeqCst); let mut v = apps::scan(&apps, &pins); if first { first = false; pins = apps::first_pins(&home, &v); apps::keep_pins(&home, &pins); v = apps::scan(&v, &pins); tell(News::Pins(pins.clone())); }
+                LOOKED.store(now(), SeqCst); let mut v = apps::scan(&apps, &pins); if first { first = false; pins = apps::first_pins(&home, &v); apps::keep_pins(&home, &pins); v = apps::scan(&v, &pins); tell(News::Pins(pins.clone())); } /* So that nobody waits for it at the first right click. */ for a in &v { launch::may_admin(&a.how); }
                 let same = v.len() == apps.len() && v.iter().zip(&apps).all(|(a, b)| a.key == b.key && a.stamp == b.stamp && a.how == b.how); if !same { tell(News::Apps(v.clone())); } log("looked", &[now(), v.len() as i64]);
                 let top: HashSet<String> = pins.iter().map(|p| p.key.clone()).collect(); let got = Mutex::new(vec![]); apps::icons(&v, px, &top, |i, p| { tell(News::Icon(v[i].key.clone(), Pic { w: p.w, h: p.h, px: p.px.clone() })); got.lock().unwrap().push((i, p)); });
                 let got = got.into_inner().unwrap(); let new = !got.is_empty(); for (i, p) in got { v[i].pic = Some(std::sync::Arc::new(p)); } apps = v; if new || !same { apps::keep(&home, &apps); } log("icons", &[now(), new as i64]);

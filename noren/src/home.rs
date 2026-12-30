@@ -74,7 +74,7 @@ impl Menu {
     /// The little menu of a pinned one: files first if it was the arrow, last otherwise.
     pub(super) fn of_pin(&mut self, i: usize, x: i32, y: i32, arrow: bool) {
         let Some(app) = self.app_of(i) else { return }; let docs: Vec<Item> = self.docs(app).into_iter().map(Item::Doc).collect(); if arrow { if docs.is_empty() { return; } self.sel = Some(i); self.small = Some(Small { x, y, on: Row::App(app), items: docs, pick: None }); return; }
-        let mut last = self.of_app(app); let a = &self.apps[app]; let mut v = vec![Item::Open]; if !matches!(a.how, How::Store(_)) { v.push(Item::Admin); } v.push(Item::Unpin); if matches!(&a.how, How::Direct { .. }) { v.push(Item::Show); }
+        let mut last = self.of_app(app); let a = &self.apps[app]; let mut v = vec![Item::Open]; if crate::launch::may_admin(&a.how) { v.push(Item::Admin); } v.push(Item::Unpin); if matches!(&a.how, How::Direct { .. }) { v.push(Item::Show); }
         let mine = &self.pins[i].group; v.extend(self.groups().iter().enumerate().filter(|(_, g)| *g != mine).map(|(n, _)| Item::To(n)).take(5)); v.push(Item::Group); v.append(&mut last); v.extend(docs); self.sel = Some(i); self.small = Some(Small { x, y, on: Row::App(app), items: v, pick: None });
     }
 

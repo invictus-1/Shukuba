@@ -187,7 +187,7 @@
  "Only with Windows' taskbar at the lower edge. Move it there first.": "Windowsのタスクバーが下端にあるときだけ使えます。先に移してください。",
  "Open Noren": "Norenを開く",
  "Open another window": "別のウィンドウを開く",
- "Open as administrator": "管理者として開く",
+ "Run as administrator": "管理者として実行",
  "Open its setup": "セットアップを開く",
  "Open windows: {n}": "開いているウィンドウ: {n}",
  "Open with…": "プログラムから開く…",

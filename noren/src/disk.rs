@@ -7,7 +7,12 @@ pub const DIR: u32 = FILE_ATTRIBUTE_DIRECTORY;
 /// Windows' own number for what went wrong.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Why(u32);
-impl Why { pub fn last() -> Why { Why(unsafe { GetLastError() }) } pub fn code(self) -> u32 { self.0 } }
+impl Why { pub fn last() -> Why { Why(unsafe { GetLastError() }) } pub fn code(self) -> u32 { self.0 } /** The drive itself is damaged there. */ pub fn torn(self) -> bool { matches!(self.0, 23 | 27 | 30 | 483 | 1005 | 1117 | 1392 | 1393) } #[allow(non_snake_case)] pub fn Torn(code: u32) -> Why { Why(code) } }
+/// Only for tests: a folder with this at the end of its name can't be read, or only its first part.
+#[cfg(test)]
+pub fn broken(h: &Handle, first: bool) -> bool { let mut b = [0u16; 1024]; let n = unsafe { GetFinalPathNameByHandleW(h.get(), b.as_mut_ptr(), 1024, 0) } as usize; let p = String::from_utf16_lossy(&b[..n.min(1024)]); p.ends_with("(torn)") && first || p.ends_with("(half torn)") && !first }
+#[cfg(not(test))]
+pub fn broken(_: &Handle, _: bool) -> bool { false }
 /// Something open.
 pub struct Handle(AtomicIsize);
 impl Handle { pub(crate) fn new(h: HANDLE) -> Handle { Handle(AtomicIsize::new(h as isize)) } pub(crate) fn get(&self) -> HANDLE { self.0.load(Acquire) as HANDLE } }
@@ -35,7 +40,7 @@ pub fn sort_of(e: &str) -> Sort { match e {
     "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v" | "wmv" | "mpg" | "mpeg" | "m2ts" | "mts" | "3gp" | "3g2" | "flv" | "f4v" | "rmvb" | "divx" | "mxf" | "vob" | "ogv" | "m2v" | "asf" => Sort::Film, "mp3" | "flac" | "wav" | "ogg" | "opus" | "m4a" | "aac" | "wma" => Sort::Sound,
     "txt" | "md" | "log" | "pdf" | "doc" | "docx" | "odt" | "rtf" | "epub" | "xlsx" | "xls" | "csv" | "ods" | "pptx" | "odp" => Sort::Text,
     "rs" | "py" | "js" | "mjs" | "ts" | "tsx" | "jsx" | "cpp" | "c" | "h" | "hpp" | "cs" | "java" | "kt" | "html" | "css" | "sh" | "ps1" | "bat" | "cmd" | "lua" | "json" | "toml" | "yaml" | "yml" | "xml" | "ini" | "cfg" => Sort::Code,
-    "zip" | "7z" | "rar" | "gz" | "tar" | "xz" | "zst" | "iso" | "jar" => Sort::Packed, "exe" | "msi" | "dll" | "sys" | "lnk" | "apk" => Sort::Program,
+    "zip" | "7z" | "rar" | "gz" | "tar" | "xz" | "zst" | "iso" | "jar" | "shoko" => Sort::Packed, "exe" | "msi" | "dll" | "sys" | "lnk" | "apk" => Sort::Program,
     "uasset" | "umap" | "blend" | "fbx" | "obj" | "glb" | "gltf" | "stl" => Sort::Making, _ => Sort::Other,
 } }
 /// The same from the whole name.

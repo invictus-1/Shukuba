@@ -14,7 +14,7 @@ $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"; foreach ($n i
 [IO.File]::WriteAllText('C:\t\music.ps1', @'
 $null = [Windows.Media.Playback.MediaPlayer, Windows.Media, ContentType = WindowsRuntime]; $null = [Windows.Media.Core.MediaSource, Windows.Media, ContentType = WindowsRuntime]
 $i = New-Object Windows.Media.Playback.MediaPlaybackItem ([Windows.Media.Core.MediaSource]::CreateFromUri([Uri]'C:\Windows\Media\Alarm01.wav')); $d = $i.GetDisplayProperties(); $d.Type = 1; $d.MusicProperties.Title = 'Harbour song'; $d.MusicProperties.Artist = 'Seven Lamps'; $i.ApplyDisplayProperties($d)
-$p = New-Object Windows.Media.Playback.MediaPlayer; $p.IsLoopingEnabled = $true; $p.Source = $i; $p.Play(); Start-Sleep 60
+$p = New-Object Windows.Media.Playback.MediaPlayer; $p.IsMuted = $true; $p.IsLoopingEnabled = $true; $p.Source = $i; $p.Play(); Start-Sleep 60
 '@)
 function Log($n) { @(Get-Content $env:NOREN_LOG -EA 0 | ? { $_ -match "^$n`t" }) }; function Ring { try { $A::FocusedElement.Current.Name } catch { '' } }; function OnBar { [K]::Front() -like 'NorenBar-*' }; function Menu { [K]::Front() -like 'Noren-*' }
 (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Process C:\t\lantern.exe; Start-Process $x '--quiet'; Say (Until { (Log 'bar there') } 20) 'the taskbar is there'; Say ((Log 'walks')[-1] -match '1') 'it hears of the two shortcuts'; Start-Sleep 4; Key 0x5b; Say (Until { Menu } 3) "before all of it: the Windows key opens the menu, after $script:took ms"; Key 0x5b; Start-Sleep 1; Start-Process C:\t\plain.exe; Start-Sleep 3; $was = [K]::GetForegroundWindow(); "in front: $([K]::Front())"

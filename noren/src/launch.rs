@@ -15,11 +15,22 @@ pub fn around() { unsafe {
 fn ours(v: &[u16]) { for l in v.split(|c| *c == 0).filter(|l| !l.is_empty()) { if let Some(i) = l.iter().skip(1).position(|c| *c == b'=' as u16) { let (n, t) = (l[..i + 1].iter().copied().chain([0]).collect::<Vec<_>>(), l[i + 2..].iter().copied().chain([0]).collect::<Vec<_>>()); if n[0] != b'=' as u16 { unsafe { SetEnvironmentVariableW(n.as_ptr(), t.as_ptr()); } } } } }
 /// Windows' own number for what went wrong.
 pub fn start(h: &How, admin: bool) -> Result<(), u32> { match h {
-    _ if admin => shell(match h { How::Direct { link, .. } => link, How::Shell(s) | How::Store(s) => s }, true),
+    How::Direct { exe, args, link, .. } if admin && link.is_empty() => shell_with(exe, args, true),
+    _ if admin => shell(&match h { How::Direct { link, .. } => link.clone(), How::Shell(s) => s.clone(), How::Store(id) => format!(r"shell:AppsFolder\{id}") }, true),
     How::Direct { exe, args, dir, show, link } => match direct(exe, args, dir, *show, link) { Err(ERROR_ELEVATION_REQUIRED) => shell(link, false), r => r },
     How::Shell(s) => shell(s, false),
     How::Store(id) => store(id),
 } }
+/// Whether Windows can run it as administrator. Of the Store's apps only those that are ordinary programs inside, such as Terminal: the others have no such way.
+pub fn may_admin(h: &How) -> bool { let How::Store(id) = h else { return true }; static KNOWN: Mutex<Option<std::collections::HashMap<String, bool>>> = Mutex::new(None); let mut k = KNOWN.lock().unwrap_or_else(|e| e.into_inner()); let k = k.get_or_insert_default(); if let Some(b) = k.get(id) { return *b; } let b = manifest(id).is_some_and(|m| ordinary(&m, id.split_once('!').map_or("", |x| x.1))); k.insert(id.clone(), b); b }
+/// What a Store app says about itself.
+fn manifest(id: &str) -> Option<String> { unsafe {
+    use windows_sys::Win32::Storage::Packaging::Appx::*; let family = wide(id.split_once('!')?.0); let (mut n, mut len) = (0u32, 0u32); FindPackagesByPackageFamily(family.as_ptr(), 0x10, &mut n, null_mut(), &mut len, null_mut(), null_mut()); if n == 0 || len == 0 || len > 1 << 16 { return None; }
+    let (mut v, mut b) = (vec![null_mut(); n as usize], vec![0u16; len as usize]); if FindPackagesByPackageFamily(family.as_ptr(), 0x10, &mut n, v.as_mut_ptr(), &mut len, b.as_mut_ptr(), null_mut()) != 0 || n == 0 { return None; }
+    let mut p = [0u16; 1024]; let mut k = 1024; if GetPackagePathByFullName(v[0], &mut k, p.as_mut_ptr()) != 0 || k < 2 { return None; } let f = Path::new(&String::from_utf16_lossy(&p[..k as usize - 1])).join("AppxManifest.xml"); if std::fs::metadata(&f).ok()?.len() > 4 << 20 { return None; } Some(String::from_utf8_lossy(&std::fs::read(f).ok()?).into_owned())
+} }
+/// The app with this name in there is an ordinary program.
+fn ordinary(m: &str, app: &str) -> bool { m.split("<Application ").skip(1).filter_map(|t| t.split_once('>')).any(|(t, _)| t.contains(&format!("Id=\"{app}\"")) && !t.contains(&format!(":Id=\"{app}\"")) && ["\"Windows.FullTrustApplication\"", "TrustLevel=\"mediumIL\""].iter().any(|x| t.contains(x))) }
 fn direct(exe: &str, args: &str, dir: &str, show: u16, link: &str) -> Result<(), u32> { unsafe {
     let mut line = wide(&if args.is_empty() { format!("\"{exe}\"") } else { format!("\"{exe}\" {args}") }); let e = wide(exe);
     let d = if !dir.is_empty() && Path::new(dir).is_dir() { dir.into() } else { Path::new(exe).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default() }; let d = wide(&d);
@@ -76,3 +87,19 @@ pub fn power(p: Power) -> Result<(), u32> { unsafe {
     let ok = match p { Power::Lock => LockWorkStation(), Power::Sleep => SetSuspendState(false, false, false) as i32, Power::SignOut => ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_FLAG_PLANNED), Power::Restart => end(SHUTDOWN_RESTART, EWX_REBOOT), Power::ShutDown => end(SHUTDOWN_POWEROFF | SHUTDOWN_HYBRID, EWX_POWEROFF | EWX_HYBRID_SHUTDOWN) };
     if ok == 0 { Err(GetLastError()) } else { Ok(()) }
 } }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn who_can_be_run_as_administrator() {
+        let m = r#"<Package><Identity Name="Lamp" /><Applications><Application Id="App" Executable="lamp.exe" EntryPoint="Windows.FullTrustApplication"><x:VisualElements DisplayName="Lamp"/></Application>
+            <Application Id="Look" Executable="look.exe" EntryPoint="Lamp.Look"><Extension EntryPoint="Windows.FullTrustApplication" /></Application><Application Id="New" Executable="new.exe" uap10:RuntimeBehavior="packagedClassicApp" uap10:TrustLevel="mediumIL"></Application></Applications></Package>"#;
+        assert!(ordinary(m, "App") && ordinary(m, "New")); assert!(!ordinary(m, "Look") && !ordinary(m, "Ap") && !ordinary(m, "") && !ordinary("", "App") && !ordinary("<Application Id=\"App\"", "App"));
+        assert!(may_admin(&How::Shell(r"C:\made up\a.lnk".into()))); for id in ["Made.Up_1234567890abc!App", "no mark", "!", ""] { assert!(!may_admin(&How::Store(id.into())), "{id}"); }
+    }
+    /// What this PC's own say. Only looks.
+    #[test]
+    #[ignore]
+    fn windows_own_ones() { for id in ["Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Microsoft.Paint_8wekyb3d8bbwe!App"] { let t = std::time::Instant::now(); let b = may_admin(&How::Store(id.into())); println!("{id}: {b}, {:.1} ms", t.elapsed().as_secs_f64() * 1e3); } }
+}

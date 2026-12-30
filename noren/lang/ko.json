@@ -187,7 +187,7 @@
  "Only with Windows' taskbar at the lower edge. Move it there first.": "Windows 작업 표시줄이 아래쪽에 있을 때만 됩니다. 먼저 옮기세요.",
  "Open Noren": "Noren 열기",
  "Open another window": "창 하나 더 열기",
- "Open as administrator": "관리자 권한으로 열기",
+ "Run as administrator": "관리자 권한으로 실행",
  "Open its setup": "설치 프로그램 열기",
  "Open windows: {n}": "열린 창: {n}",
  "Open with…": "연결 프로그램…",

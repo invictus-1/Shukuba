@@ -87,7 +87,22 @@ impl Trial {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::*; use crate::names::{follow, tests::{ask, made, read as walked, right}, Names}; use std::sync::RwLock;
+    /// Nobody searches for a long time, and Windows' journal doesn't reach back any more: what was noted meanwhile is enough.
+    #[test]
+    fn heard_while_nobody_searched() {
+        let d = made("heard"); for i in 0..20 { fs::create_dir_all(d.join(format!("set {i}/Deep"))).unwrap(); fs::write(d.join(format!("set {i}/Deep/item.txt")), "x").unwrap(); }
+        let settled = || { let l = RwLock::new(walked(&d)); follow(&l).unwrap(); l.into_inner().unwrap() };
+        let (lists, home) = (crate::home().join("heard lists"), crate::home().join("heard notes")); let n = settled(); n.save(&lists).unwrap(); let c = n.letter; let (j, first) = n.upto();
+        let mut e = Trial::new(); e.round(&lists, &home); assert!(noted(&home, c, j, first).is_some(), "the first round is written down");
+        fs::write(d.join("set 1/later.txt"), "x").unwrap(); fs::remove_dir_all(d.join("set 2")).unwrap(); fs::rename(d.join("set 3"), d.join("called anew")).unwrap(); assert!(e.round(&lists, &home) > 0); e.end(&home);
+        // As if the journal began after that: only the notes know of it.
+        let (dirs, at) = noted(&home, c, j, first).unwrap(); assert!(!dirs.is_empty() && at > first); let mut m = Names::load(&lists, c).unwrap(); m.hear(noted(&home, c, j, first)); assert_eq!(m.upto().1, at); let l = RwLock::new(m); follow(&l).unwrap(); let m = l.into_inner().unwrap(); right(&m, &d); assert_eq!(ask(&m, "later"), ["later.txt"]);
+        // Started again it goes on from its notes. A newer list: what is noted begins anew.
+        let mut e = Trial::new(); e.round(&lists, &home); m.save(&lists).unwrap(); e.round(&lists, &home); e.end(&home); assert!(noted(&home, c, j, first).is_none() && noted(&home, c, j, m.upto().1).is_some());
+        // Something was missed: nothing is told rather than something wrong. The next list helps.
+        e.missed(); e.round(&lists, &home); assert!(noted(&home, c, j, m.upto().1).is_none()); let n = settled(); n.save(&lists).unwrap(); e.round(&lists, &home); assert!(noted(&home, c, j, n.upto().1).is_some());
+    }
     #[test]
     fn what_was_noted_is_read_again_or_not_at_all() {
         let d = crate::home().join("ear a"); let mut h = Heard::new('Q', 7, 100); h.at = 500; h.dirs = (1..50).collect(); h.save(&d);

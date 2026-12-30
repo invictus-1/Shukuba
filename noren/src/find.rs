@@ -112,10 +112,12 @@ fn answer(s: &Shared, id: u32, words: String) -> Reply {
     let g: Vec<_> = lists.iter().map(|l| l.read().unwrap()).collect(); let r: Vec<&Names> = g.iter().map(|g| &**g).collect(); let (v, all) = names::best(&r, &Ask { words, ..Default::default() }, MOST);
     Reply { id, all: all as u64, how, hits: v.into_iter().map(|(d, i)| { let n = r[d as usize]; Hit { name: n.name(i).into(), folder: n.folder(i), dir: n.is_dir(i) } }).collect() }
 }
+/// Keeps a list and gives it back as it lies on the drive. None: it goes on as it is. One with something still due never takes the place of another.
+fn kept_anew(n: &Names) -> Option<Names> { let to = lists(); if n.kept_to() == 0 { n.save_new(&to); return None; } n.anew(&to).ok().flatten() }
 /// One drive: its list from last time, what changed since, and then what changes while somebody asks.
 fn keep(s: &Shared, i: usize, c: char) {
     let set = |is: Is, n: Option<Arc<RwLock<Names>>>| { { let mut p = s.places.lock().unwrap(); p[i].is = is; if n.is_some() { p[i].names = n; } } s.turn.fetch_add(1, AcqRel); pace(s); s.bell.notify_all(); };
-    let mut list = Names::load(&lists(), c).or_else(|| Names::load(&crate::home(), c)).map(|mut n| { n.hear(&crate::home()); n }).map(|n| Arc::new(RwLock::new(n))); let mut walked: Option<Instant> = None; let (mut fresh, mut still) = (false, false);
+    let mut list = Names::load(&lists(), c).or_else(|| Names::load(&crate::home(), c)).map(|mut n| { let (j, at) = n.upto(); n.hear(crate::ear::noted(&crate::home(), c, j, at)); n }).map(|n| Arc::new(RwLock::new(n))); let mut walked: Option<Instant> = None; let (mut fresh, mut still) = (false, false); let mut anew: Option<Instant> = None;
     if let Some(l) = &list { let n = l.read().unwrap(); fresh = n.follows(); if !fresh && !n.has_journal() && !old(c, OLD) { fresh = true; still = true; } drop(n); set(if still { Is::Still } else if fresh { Is::Ready } else { Is::Older }, Some(l.clone())); }
     loop {
         if !fresh {
@@ -124,13 +126,13 @@ fn keep(s: &Shared, i: usize, c: char) {
             // With an older list there are answers already, so nobody waits for this.
             let hands = if list.is_some() { 2 } else { 8 }; let over = AtomicBool::new(false); let r = thread::scope(|t| { t.spawn(|| { let mut k = 0; while !over.load(Acquire) { thread::sleep(Duration::from_millis(50)); k += 1; if k % 20 == 0 { s.turn.fetch_add(1, AcqRel); } } }); let r = Names::read(c, &format!("{c}:\\"), &w, hands); over.store(true, Release); r });
             match r {
-                Ok(n) => { let n = Arc::new(RwLock::new(n)); set(Is::Older, Some(n.clone())); still = names::follow(&n).is_none(); n.read().unwrap().save_new(&lists()); only_one(c); list = Some(n.clone()); fresh = true; walked = Some(Instant::now()); set(if still { Is::Still } else { Is::Ready }, Some(n)); }
+                Ok(n) => { let n = Arc::new(RwLock::new(n)); set(Is::Older, Some(n.clone())); still = names::follow(&n).is_none(); /* Opened again from the file, it takes hardly any memory. */ let less = kept_anew(&n.read().unwrap()); let n = less.map_or(n, |n| Arc::new(RwLock::new(n))); list = Some(n.clone()); fresh = true; walked = Some(Instant::now()); set(if still { Is::Still } else { Is::Ready }, Some(n)); only_one(c); }
                 Err(_) => { set(if list.is_some() { Is::Still } else { Is::Failed }, None); return; }
             }
         }
         let Some(l) = &list else { return };
         if !still && s.asked.lock().unwrap().elapsed() < LOOK {
-            s.busy.store(true, Release); let less = l.read().unwrap().tidied(300_000);
+            s.busy.store(true, Release); let less = { let n = l.read().unwrap(); /* If it didn't work, not again right away: these files are large. */ if n.littered(300_000) && n.kept_to() != 0 && anew.is_none_or(|t| t.elapsed() > AGE) { anew = Some(Instant::now()); kept_anew(&n) } else { None } };
             if let Some(n) = less { let n = Arc::new(RwLock::new(n)); list = Some(n.clone()); set(Is::Ready, Some(n)); }
             else { match names::follow(l) { Some(new) => if new { s.turn.fetch_add(1, AcqRel); s.bell.notify_all(); },
                 // Never one reading right after the other: if the last one was a moment ago, a new one won't help.
@@ -144,7 +146,18 @@ fn keep(s: &Shared, i: usize, c: char) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::*; use names::tests::{ask as asked, made, read, right};
+    /// What the helper does with a list after the first walk: kept, and opened again from there. One that can't go on from there replaces nothing.
+    #[test]
+    fn a_list_is_kept_and_opened_again() {
+        let d = made("again"); std::fs::write(d.join("lighthouse.txt"), "x").unwrap(); let l = RwLock::new(read(&d)); names::follow(&l).unwrap(); let n = l.into_inner().unwrap(); let c = n.letter; let at = names::file(&lists(), c);
+        let mut m = kept_anew(&n).expect("opened again"); assert!(m.upto() == n.upto() && m.len() == n.len()); right(&m, &d); let before = std::fs::read(&at).unwrap();
+        m.hear(Some((std::iter::once(9).collect(), n.upto().1 + 8))); assert_eq!(m.kept_to(), 0); assert!(kept_anew(&m).is_none()); assert!(!m.save_again(&lists(), true)); assert_eq!(std::fs::read(&at).unwrap(), before, "something was still due");
+        // While it is in use a newer one can take its place, and what was open goes on.
+        std::fs::write(d.join("lighthouse two.txt"), "x").unwrap(); let l = RwLock::new(Names::load(&lists(), c).unwrap()); names::follow(&l).unwrap(); let q = kept_anew(&l.read().unwrap()).expect("again, while the old one is open"); assert_eq!(asked(&q, "lighthouse"), ["lighthouse two.txt", "lighthouse.txt"]); assert_eq!(asked(&n, "lighthouse"), ["lighthouse.txt"]);
+        // Somebody else holds the file and lets nobody change it: the list goes on as it is, nothing half finished stays.
+        { use std::os::windows::fs::OpenOptionsExt; drop(m); drop(l); let q2 = q; let _h = std::fs::OpenOptions::new().read(true).share_mode(1).open(&at).unwrap(); assert!(kept_anew(&q2).is_none()); assert_eq!(asked(&q2, "lighthouse").len(), 2); assert!(!at.with_extension("noren").exists() && at.exists()); }
+    }
     #[test]
     fn an_answer_arrives_as_it_was_sent() {
         let r = Reply { id: 7, all: 1234567, how: How::Reading(99), hits: vec![Hit { name: "École 写真.png".into(), folder: r"C:\Users\Aya".into(), dir: false }, Hit { name: "Harbour".into(), folder: "D:\\".into(), dir: true }] }; let b = r.pack(); assert_eq!(Reply::unpack(&b), Some(r.clone())); assert_eq!(r.hits[1].path(), r"D:\Harbour"); assert_eq!(r.hits[0].path(), r"C:\Users\Aya\École 写真.png");

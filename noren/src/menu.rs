@@ -93,7 +93,7 @@ impl Menu {
 
     fn open(&mut self, app: Option<usize>, admin: bool) {
         let Some(a) = app.map(|i| &self.apps[i]) else { self.said = Some((tr("That program isn't there any more. With the right mouse button you can unpin it.").into(), true)); return };
-        let (k, n, h) = (a.key.clone(), a.name.clone(), a.how.clone()); /* Windows has no such way for a Store app. */ let admin = admin && !matches!(h, How::Store(_)); self.start(k, n, h, admin);
+        let (k, n, h) = (a.key.clone(), a.name.clone(), a.how.clone()); let admin = admin && crate::launch::may_admin(&h); self.start(k, n, h, admin);
     }
     fn start(&mut self, key: String, name: String, how: How, admin: bool) {
         if self.busy.is_some() { return; } // a second click while it starts
@@ -257,7 +257,7 @@ impl Menu {
         let v = self.app_lines(app); self.small = Some(Small { x, y, on: Row::App(app), items: v, pick: None });
     }
     /// The lines for a program that isn't one of the pinned ones there.
-    fn app_lines(&mut self, app: usize) -> Vec<Item> { let mut last = self.of_app(app); let a = &self.apps[app]; let mut v = vec![Item::Open]; if !matches!(a.how, How::Store(_)) { v.push(Item::Admin); } v.push(if self.pins.iter().any(|p| p.key == a.key) { Item::Unpin } else { Item::Pin }); if matches!(&a.how, How::Direct { .. }) { v.push(Item::Show); } v.append(&mut last); v }
+    fn app_lines(&mut self, app: usize) -> Vec<Item> { let mut last = self.of_app(app); let a = &self.apps[app]; let mut v = vec![Item::Open]; if crate::launch::may_admin(&a.how) { v.push(Item::Admin); } v.push(if self.pins.iter().any(|p| p.key == a.key) { Item::Unpin } else { Item::Pin }); if matches!(&a.how, How::Direct { .. }) { v.push(Item::Show); } v.append(&mut last); v }
     /// The lines for a file or a folder, and what they are about.
     fn of_file(&mut self, name: &str, path: String, dir: bool) -> Vec<Item> {
         let mut v = vec![Item::Open]; let runs = !dir && program(name); if runs { v.push(Item::Admin); } if !dir && !runs { v.push(Item::With); } v.extend([Item::Show, Item::Path]); if !dir && crate::wall::is_one(name) { v.push(Item::Behind); }
@@ -406,7 +406,7 @@ impl Menu {
     /// The little menu of the right mouse button.
     fn little(&mut self) {
         let Some(s) = &self.small else { return }; let k = self.cv.scale; let px = |v: f32| (v * k).round() as i32; let (items, x, y, pick) = (s.items.clone(), s.x, s.y, s.pick); let groups = self.groups();
-        let v: Vec<(&'static str, String)> = items.iter().map(|it| match it { Item::Open => (path::RIGHT, tr("Open||a program or file").into()), Item::Admin => (path::LOCK, tr("Open as administrator").into()), Item::Pin => (path::PIN, tr("Pin").into()), Item::Unpin => (path::PIN, tr("Unpin").into()), Item::Show => (path::FOLDER, tr("Show its folder").into()), Item::Path => (path::PASTE, tr("Copy its path").into()), Item::Behind => (path::PALETTE, tr("Put it behind the menu").into()),
+        let v: Vec<(&'static str, String)> = items.iter().map(|it| match it { Item::Open => (path::RIGHT, tr("Open||a program or file").into()), Item::Admin => (path::LOCK, tr("Run as administrator").into()), Item::Pin => (path::PIN, tr("Pin").into()), Item::Unpin => (path::PIN, tr("Unpin").into()), Item::Show => (path::FOLDER, tr("Show its folder").into()), Item::Path => (path::PASTE, tr("Copy its path").into()), Item::Behind => (path::PALETTE, tr("Put it behind the menu").into()),
             Item::Doc(d) => self.recent.get(*d).map_or((path::NOTE, String::new()), |r| (picture_of(&r.name, r.dir), r.name.clone())), Item::To(g) => (GRID, match groups.get(*g) { Some(g) if !g.is_empty() => fill!("Into {g}||a group", g = g), _ => tr("Out of the group").into() }), Item::Group => (path::PLUS, tr("Into a new group…").into()), Item::Rename => (path::NOTE, tr("Another name…").into()), Item::Apart => (path::CLOSE, tr("Take the group apart").into()),
             Item::Kin(n) => self.kins.get(*n).map_or((GRID, String::new()), |x| (kin_sign(x.name), x.words.clone())), Item::Way(n, w) => self.kins.get(*n).map_or((GRID, String::new()), |x| (kin_sign(x.name), x.ways[*w].words.clone())),
             Item::Remove => (path::CLOSE, if self.kin.remove.is_some() && self.link.is_some() { tr("Uninstall with Shimatsu") } else { tr("Uninstall in Windows' settings") }.into()), Item::With => (GRID, tr("Open with…").into()), Item::Props => (path::INFO, tr("Properties").into()), Item::More => (path::MORE, tr("Windows' own menu…").into()), Item::Copy => (path::PASTE, tr("Copy||a file, to put it elsewhere").into()), Item::Cut => (path::NOTE, tr("Cut||a file, to put it elsewhere").into()), Item::Delete => (path::CLOSE, if is_link(&self.about) { tr("Delete the shortcut") } else { tr("Delete||a file, into the bin") }.into()), Item::Desk => (SCREEN, tr("Shortcut on the desktop").into()),

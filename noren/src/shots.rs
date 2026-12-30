@@ -210,6 +210,8 @@ fn a_hiding_taskbar_has_its_room() {
     assert_eq!(f((0, 0, 1920, 1032), &[at]), (0, 0, 1920, 1032), "one that stays has it already"); assert_eq!(f(m, &[at]), (0, 0, 1920, 1032), "it is there just now"); assert_eq!(f(m, &[(0, 1078, 1920, 1126)]), (0, 0, 1920, 1032), "and away");
     assert_eq!(f(m, &[(0, -46, 1920, 2)]), (0, 48, 1920, 1080)); assert_eq!(f(m, &[(-60, 0, 2, 1080)]), (62, 0, 1920, 1080)); assert_eq!(f(m, &[(1918, 0, 1980, 1080)]), (0, 0, 1858, 1080));
     assert_eq!(f(m, &[]), m); assert_eq!(f(m, &[(0, 0, 0, 0)]), m); assert_eq!(f(m, &[(1920, 1032, 3840, 1080)]), m, "it is the other screen's"); assert_eq!(f(m, &[(1920, 1078, 3840, 1126), at]), (0, 0, 1920, 1032));
+    assert_eq!(f((60, 0, 1920, 1080), &[at]), (60, 0, 1920, 1032), "another program keeps the left edge, and Windows forgot the taskbar"); assert_eq!(f((0, 30, 1920, 1080), &[at]), (0, 30, 1920, 1032));
+    assert_eq!(f((0, 0, 1920, 1032), &[(0, -46, 1920, 2), at]), (0, 0, 1920, 1032), "a hidden one of the screen above"); assert_eq!(f(m, &[(0, -46, 1920, 2), at]), (0, 0, 1920, 1032)); assert_eq!(f((0, 0, 1920, 1032), &[(0, 1032, 1920, 1080), (0, -48, 1920, 0)]), (0, 0, 1920, 1032));
 }
 #[test]
 fn a_double_click_never_shuts_down() {

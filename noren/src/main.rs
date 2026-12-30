@@ -125,7 +125,7 @@ unsafe fn spot(h: HWND) -> (RECT, f32) { unsafe {
     let (mut dx, mut dy) = (96, 96); windows_sys::Win32::UI::HiDpi::GetDpiForMonitor(s, 0, &mut dx, &mut dy); let _ = h; let k = dx as f32 / 96.0; let g = (12.0 * k) as i32;
     let (w, hh) = (((wide * k) as i32).min(r.right - r.left - 2 * g), ((high * k) as i32).min(r.bottom - r.top - 2 * g)); let left = if middle || hall { (r.left + r.right - w) / 2 } else { r.left + g }; let (left, top) = beside_taskbar((r.left, r.top, r.right, r.bottom), (m.rcMonitor.left, m.rcMonitor.top, m.rcMonitor.right, m.rcMonitor.bottom), (left, r.bottom - g - hh), (w, hh), g); (RECT { left, top, right: left + w, bottom: top + hh }, k)
 } }
-/// What the taskbar leaves free of a screen. Windows keeps no room for one that hides by itself, and ours would lie across it as soon as it comes: then its own size counts.
+/// What the taskbar leaves free of a screen. Windows keeps no room for one that hides by itself, and sometimes forgets that of one that stays: ours would lie across it. Then its own size counts.
 unsafe fn free(s: HMONITOR, m: &MONITORINFO) -> RECT { unsafe {
     let first = s == MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY); let four = |r: &RECT| (r.left, r.top, r.right, r.bottom); let main = wide("Shell_TrayWnd"); let mut v = vec![];
     for h in button::bars() { let mut c = [0u16; 32]; let n = GetClassNameW(h, c.as_mut_ptr(), 32).max(0) as usize; let mut b: RECT = std::mem::zeroed(); if (c[..n] == main[..main.len() - 1]) == first && GetWindowRect(h, &mut b) != 0 { v.push(four(&b)); } }
@@ -133,8 +133,12 @@ unsafe fn free(s: HMONITOR, m: &MONITORINFO) -> RECT { unsafe {
     // Ours is as high as ever then, even where Windows' has small buttons.
     let (mut dx, mut dy) = (96, 96); windows_sys::Win32::UI::HiDpi::GetDpiForMonitor(s, 0, &mut dx, &mut dy); let bottom = if bar::wanted() && m.rcWork.bottom == m.rcMonitor.bottom && bottom < m.rcMonitor.bottom { bottom.min(m.rcMonitor.bottom - 48 * dx as i32 / 96) } else { bottom }; RECT { left, top, right, bottom }
 } }
-/// `r`: what Windows says is free of the screen `m`. `bars`: the taskbars that may be on it. A hidden one lies almost wholly past its edge, so it counts for the edge it reaches over.
+/// `r`: what Windows says is free of the screen `m`. `bars`: the taskbars that may be on it. A hidden one lies almost wholly past its edge, so it counts for the edge it reaches over,
+/// but only if none stands on the screen and nothing is kept free there: it may be that of the screen beside it.
 fn beyond(r: (i32, i32, i32, i32), m: (i32, i32, i32, i32), bars: &[(i32, i32, i32, i32)]) -> (i32, i32, i32, i32) {
+    let on = |b: &&(i32, i32, i32, i32)| b.0 >= m.0 && b.1 >= m.1 && b.2 <= m.2 && b.3 <= m.3 && b.2 > b.0 && b.3 > b.1;
+    if let Some(b) = bars.iter().find(on) { let (w, h) = (b.2 - b.0, b.3 - b.1); let low = h < (m.3 - m.1) / 3; let slim = w < (m.2 - m.0) / 3;
+        return if w > h && low && b.3 == m.3 && r.3 == m.3 { (r.0, r.1, r.2, b.1) } else if w > h && low && b.1 == m.1 && r.1 == m.1 { (r.0, b.3, r.2, r.3) } else if h > w && slim && b.0 == m.0 && r.0 == m.0 { (b.2, r.1, r.2, r.3) } else if h > w && slim && b.2 == m.2 && r.2 == m.2 { (r.0, r.1, b.0, r.3) } else { r }; }
     if r != m { return r; }
     for b in bars { let (w, h) = (b.2 - b.0, b.3 - b.1); let across = b.0 < m.2 && b.2 > m.0; let along = b.1 < m.3 && b.3 > m.1; if w <= 0 || h <= 0 { continue; }
         if w > h && across && h < (m.3 - m.1) / 3 { if b.1 <= m.3 && b.3 >= m.3 { return (r.0, r.1, r.2, r.3 - h); } if b.1 <= m.1 && b.3 >= m.1 { return (r.0, r.1 + h, r.2, r.3); } }

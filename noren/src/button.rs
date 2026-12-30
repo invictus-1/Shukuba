@@ -35,7 +35,7 @@ unsafe impl Send for Spot {}
 impl PartialEq for Spot { fn eq(&self, o: &Spot) -> bool { (self.bar, self.x, self.y, self.w, self.h, self.mid) == (o.bar, o.x, o.y, o.w, o.h, o.mid) } }
 static SPOTS: Mutex<Vec<Spot>> = Mutex::new(vec![]);
 /// Every taskbar there is: the main one first, then those of the other screens.
-fn bars() -> Vec<HWND> { let mut v = vec![]; for c in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] { let c = wide(c); let mut h = null_mut(); while v.len() < 16 { h = unsafe { FindWindowExW(null_mut(), h, c.as_ptr(), null()) }; if h.is_null() { break; } if !crate::signs::ours(h) { v.push(h); } } } v }
+pub fn bars() -> Vec<HWND> { let mut v = vec![]; for c in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] { let c = wide(c); let mut h = null_mut(); while v.len() < 16 { h = unsafe { FindWindowExW(null_mut(), h, c.as_ptr(), null()) }; if h.is_null() { break; } if !crate::signs::ours(h) { v.push(h); } } } v }
 /// A taskbar whose button isn't at its beginning has its icons in the middle.
 pub fn in_the_middle(x: i32, scale: f32) -> bool { x as f32 > 60.0 * scale }
 /// Whatever Explorer answers: only something that can be a Start button of this taskbar.

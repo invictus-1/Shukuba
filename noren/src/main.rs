@@ -121,10 +121,26 @@ fn run(door: Option<u32>, quiet: bool) { unsafe {
 static SCREEN: AtomicIsize = AtomicIsize::new(0); static THERE: AtomicBool = AtomicBool::new(false); static MIDDLE: AtomicBool = AtomicBool::new(false);
 unsafe fn spot(h: HWND) -> (RECT, f32) { unsafe {
     let ((wide, high), hall) = with(|m| (m.size(), m.look == menu::Look::Hall)).unwrap_or(((menu::W, menu::H), false));
-    let mut m: MONITORINFO = std::mem::zeroed(); m.cbSize = size_of::<MONITORINFO>() as u32; let mut s = SCREEN.load(SeqCst) as HMONITOR; let mut middle = THERE.load(SeqCst); if s.is_null() || GetMonitorInfoW(s, &mut m) == 0 { s = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY); GetMonitorInfoW(s, &mut m); middle = if bar::wanted() { with(|m| m.style == bar::Style::Islands).unwrap_or(false) } else { MIDDLE.load(SeqCst) }; } let r = m.rcWork;
+    let mut m: MONITORINFO = std::mem::zeroed(); m.cbSize = size_of::<MONITORINFO>() as u32; let mut s = SCREEN.load(SeqCst) as HMONITOR; let mut middle = THERE.load(SeqCst); if s.is_null() || GetMonitorInfoW(s, &mut m) == 0 { s = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY); GetMonitorInfoW(s, &mut m); middle = if bar::wanted() { with(|m| m.style == bar::Style::Islands).unwrap_or(false) } else { MIDDLE.load(SeqCst) }; } let r = free(s, &m);
     let (mut dx, mut dy) = (96, 96); windows_sys::Win32::UI::HiDpi::GetDpiForMonitor(s, 0, &mut dx, &mut dy); let _ = h; let k = dx as f32 / 96.0; let g = (12.0 * k) as i32;
     let (w, hh) = (((wide * k) as i32).min(r.right - r.left - 2 * g), ((high * k) as i32).min(r.bottom - r.top - 2 * g)); let left = if middle || hall { (r.left + r.right - w) / 2 } else { r.left + g }; let (left, top) = beside_taskbar((r.left, r.top, r.right, r.bottom), (m.rcMonitor.left, m.rcMonitor.top, m.rcMonitor.right, m.rcMonitor.bottom), (left, r.bottom - g - hh), (w, hh), g); (RECT { left, top, right: left + w, bottom: top + hh }, k)
 } }
+/// What the taskbar leaves free of a screen. Windows keeps no room for one that hides by itself, and ours would lie across it as soon as it comes: then its own size counts.
+unsafe fn free(s: HMONITOR, m: &MONITORINFO) -> RECT { unsafe {
+    let first = s == MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY); let four = |r: &RECT| (r.left, r.top, r.right, r.bottom); let main = wide("Shell_TrayWnd"); let mut v = vec![];
+    for h in button::bars() { let mut c = [0u16; 32]; let n = GetClassNameW(h, c.as_mut_ptr(), 32).max(0) as usize; let mut b: RECT = std::mem::zeroed(); if (c[..n] == main[..main.len() - 1]) == first && GetWindowRect(h, &mut b) != 0 { v.push(four(&b)); } }
+    let (left, top, right, bottom) = beyond(four(&m.rcWork), four(&m.rcMonitor), &v);
+    // Ours is as high as ever then, even where Windows' has small buttons.
+    let (mut dx, mut dy) = (96, 96); windows_sys::Win32::UI::HiDpi::GetDpiForMonitor(s, 0, &mut dx, &mut dy); let bottom = if bar::wanted() && m.rcWork.bottom == m.rcMonitor.bottom && bottom < m.rcMonitor.bottom { bottom.min(m.rcMonitor.bottom - 48 * dx as i32 / 96) } else { bottom }; RECT { left, top, right, bottom }
+} }
+/// `r`: what Windows says is free of the screen `m`. `bars`: the taskbars that may be on it. A hidden one lies almost wholly past its edge, so it counts for the edge it reaches over.
+fn beyond(r: (i32, i32, i32, i32), m: (i32, i32, i32, i32), bars: &[(i32, i32, i32, i32)]) -> (i32, i32, i32, i32) {
+    if r != m { return r; }
+    for b in bars { let (w, h) = (b.2 - b.0, b.3 - b.1); let across = b.0 < m.2 && b.2 > m.0; let along = b.1 < m.3 && b.3 > m.1; if w <= 0 || h <= 0 { continue; }
+        if w > h && across && h < (m.3 - m.1) / 3 { if b.1 <= m.3 && b.3 >= m.3 { return (r.0, r.1, r.2, r.3 - h); } if b.1 <= m.1 && b.3 >= m.1 { return (r.0, r.1 + h, r.2, r.3); } }
+        if h > w && along && w < (m.2 - m.0) / 3 { if b.0 <= m.0 && b.2 >= m.0 { return (r.0 + w, r.1, r.2, r.3); } if b.0 <= m.2 && b.2 >= m.2 { return (r.0, r.1, r.2 - w, r.3); } } }
+    r
+}
 /// Beside the taskbar when it stands at the top or on the right. `r`: what it leaves free of the screen `m`. `at`: the place for one at the bottom or on the left.
 fn beside_taskbar(r: (i32, i32, i32, i32), m: (i32, i32, i32, i32), at: (i32, i32), size: (i32, i32), g: i32) -> (i32, i32) { if r.3 < m.3 { at } else if r.1 > m.1 { (at.0, r.1 + g) } else if r.2 < m.2 { (r.2 - g - size.0, r.1 + g) } else if r.0 > m.0 { (at.0, r.1 + g) } else { at } }
 /// While nobody sees it: puts it in its place and draws it as it will look when it opens.

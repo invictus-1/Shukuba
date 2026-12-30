@@ -205,6 +205,13 @@ fn the_menu_stands_by_the_taskbar() {
     let m = (0, 0, 1920, 1080); let f = |r| crate::beside_taskbar(r, m, (12, 400), (600, 660), 12); assert_eq!(f((0, 0, 1920, 1040)), (12, 400)); assert_eq!(f((0, 40, 1920, 1080)), (12, 52)); assert_eq!(f((0, 0, 1858, 1080)), (1246, 12)); assert_eq!(f((62, 0, 1920, 1080)), (12, 12)); assert_eq!(f(m), (12, 400));
 }
 #[test]
+fn a_hiding_taskbar_has_its_room() {
+    let m = (0, 0, 1920, 1080); let f = |r, b: &[_]| crate::beyond(r, m, b); let at = (0, 1032, 1920, 1080);
+    assert_eq!(f((0, 0, 1920, 1032), &[at]), (0, 0, 1920, 1032), "one that stays has it already"); assert_eq!(f(m, &[at]), (0, 0, 1920, 1032), "it is there just now"); assert_eq!(f(m, &[(0, 1078, 1920, 1126)]), (0, 0, 1920, 1032), "and away");
+    assert_eq!(f(m, &[(0, -46, 1920, 2)]), (0, 48, 1920, 1080)); assert_eq!(f(m, &[(-60, 0, 2, 1080)]), (62, 0, 1920, 1080)); assert_eq!(f(m, &[(1918, 0, 1980, 1080)]), (0, 0, 1858, 1080));
+    assert_eq!(f(m, &[]), m); assert_eq!(f(m, &[(0, 0, 0, 0)]), m); assert_eq!(f(m, &[(1920, 1032, 3840, 1080)]), m, "it is the other screen's"); assert_eq!(f(m, &[(1920, 1078, 3840, 1126), at]), (0, 0, 1920, 1032));
+}
+#[test]
 fn a_double_click_never_shuts_down() {
     let mut m = made(1.0); m.calm = std::time::Duration::from_millis(500); let hit = |m: &mut Menu, r: crate::gfx::R| { let (x, y) = (r.x + r.w / 2, r.y + r.h / 2); m.press(x, y); m.release(x, y); };
     click(&mut m, Act::Power(Power::ShutDown)); let (yes, no) = (m.spot_of(&Act::Yes).unwrap(), m.spot_of(&Act::No).unwrap()); assert!(yes.x < no.x); hit(&mut m, yes); assert!(m.jobs.is_empty(), "too soon");

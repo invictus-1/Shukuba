@@ -126,6 +126,8 @@ impl Menu {
         let k = self.px(12.0);
         let s = left.foot(self.px(46.0)); self.search(s, 10.0, tr("Search apps and files")); left.foot(self.px(8.0)); let a = left.foot(self.px(42.0)); let act = Act::Go(View::All); let lit = self.lit(&act); if lit { self.cv.round(a, 9.0, c::tint()); } self.cv.icon(GRID, a.x + k, a.y + self.px(11.0), self.px(20.0), c::acc()); self.cv.fit(TEXT, R::new(a.x + self.px(46.0), a.y, a.w - self.px(80.0), a.h), c::acc(), tr("All apps")); self.cv.icon(path::RIGHT, a.right() - self.px(28.0), a.y + self.px(13.0), self.px(16.0), c::acc()); self.spot(a, act);
         let l = left.foot(self.px(8.0)); self.cv.fill(R::new(l.x + k, l.y + self.px(3.0), l.w - 2 * k, self.px(1.0)), c::edge());
+        // Only whole rows: of one more there would be a sliver of its picture above the line.
+        let row = self.px(ROW); if self.groups().len() < 2 && self.pins.len() as i32 * row > left.h && left.h > row { left.h -= left.h % row; }
     }
     /// Questions and answers need more room than there is on one side.
     fn asks_below(&mut self, all: R) { if self.sure.is_some() || self.naming.is_some() || self.said.is_some() { let b = R::new(all.x, all.bottom() - self.px(62.0), all.w, self.px(62.0)); self.spot(b, Act::Nothing); self.feet(b); } }

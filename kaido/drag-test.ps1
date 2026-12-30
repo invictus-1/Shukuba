@@ -48,9 +48,8 @@ using System; using System.Runtime.InteropServices; public static class N { [Dll
 "@
 function Twice($n) {
     Get-Process kaido -EA 0 | % { $_.CloseMainWindow() | Out-Null }; $x = [M]::Folder(); if ($x -ne 0) { [W]::PostMessageW($x, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }; Start-Sleep 1; (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
-    # The icon's place, asked of the desktop: where it lies differs from Windows to Windows.
-    $q = $null; $w = [Windows.Automation.AutomationElement]; for ($i = 0; !$q -and $i -lt 30; $i++) { $k0 = $w::RootElement.FindFirst('Children', (New-Object Windows.Automation.PropertyCondition ($w::ClassNameProperty), 'Progman')); if ($k0) { $q = $k0.FindFirst('Descendants', (New-Object Windows.Automation.PropertyCondition ($w::NameProperty), 'Zz harbour')) }; if (!$q) { Start-Sleep -Milliseconds 200 } }; if (!$q) { return 'the icon is not there' }; $o = $q.Current.BoundingRectangle
-    [M]::SetCursorPos([int]($o.X + $o.Width / 2), [int]($o.Y + 30)) | Out-Null; Start-Sleep -Milliseconds 200; foreach ($q in 1, 2) { [M]::mouse_event(2, 0, 0, 0, $z); [M]::mouse_event(4, 0, 0, 0, $z); Start-Sleep -Milliseconds 60 }
+    # The icon's place, from a picture: below Windows' own four. If it opens something else, look at the pictures "g".
+    [M]::SetCursorPos(56, 660) | Out-Null; Start-Sleep -Milliseconds 200; foreach ($q in 1, 2) { [M]::mouse_event(2, 0, 0, 0, $z); [M]::mouse_event(4, 0, 0, 0, $z); Start-Sleep -Milliseconds 60 }
     $who = 'nobody'; for ($i = 0; $i -lt 50; $i++) { if (@(Get-Process kaido -EA 0 | ? MainWindowTitle -like 'Zz harbour*').Count) { $who = 'Kaidō'; break }; if ([M]::Folder() -ne 0) { $who = 'Explorer'; break }; Start-Sleep -Milliseconds 100 }; Start-Sleep -Milliseconds 500; Screen "g desktop $n"; "     $n -> $who"
 }
 Twice 'Windows not told'; [N]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 2; $r = Twice 'Windows told'; $r

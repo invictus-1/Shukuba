@@ -1016,5 +1016,9 @@
  "{n} times the same": [
   "{n}-mal dieselbe",
   "{n}-mal dieselbe"
- ]
+ ],
+ "Buttons, folded away": "Schaltflächen, eingeklappt",
+ "The small arrow at the very bottom folds Search, Bin and the others away, and brings them back.": "Der kleine Pfeil ganz unten klappt Suche, Papierkorb und die anderen ein und holt sie zurück.",
+ "A row of icons||settings: what stays of the buttons": "Eine Reihe Symbole",
+ "Only Settings||settings: what stays of the buttons": "Nur Einstellungen"
 }

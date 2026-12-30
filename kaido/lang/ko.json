@@ -974,5 +974,9 @@
  ],
  "{n} times the same": [
   "같은 파일 {n}개"
- ]
+ ],
+ "Buttons, folded away": "접은 버튼",
+ "The small arrow at the very bottom folds Search, Bin and the others away, and brings them back.": "맨 아래의 작은 화살표로 검색, 휴지통 등을 접었다가 다시 펼칩니다.",
+ "A row of icons||settings: what stays of the buttons": "아이콘 한 줄",
+ "Only Settings||settings: what stays of the buttons": "설정만"
 }

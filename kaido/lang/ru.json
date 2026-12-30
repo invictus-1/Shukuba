@@ -1058,5 +1058,9 @@
   "{n} одинаковый",
   "{n} одинаковых",
   "{n} одинаковых"
- ]
+ ],
+ "Buttons, folded away": "Свёрнутые кнопки",
+ "The small arrow at the very bottom folds Search, Bin and the others away, and brings them back.": "Маленькая стрелка в самом низу сворачивает «Поиск», «Корзину» и остальные кнопки и возвращает их.",
+ "A row of icons||settings: what stays of the buttons": "Ряд значков",
+ "Only Settings||settings: what stays of the buttons": "Только «Настройки»"
 }

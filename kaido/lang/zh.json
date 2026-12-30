@@ -974,5 +974,9 @@
  ],
  "{n} times the same": [
   "{n} 个相同"
- ]
+ ],
+ "Buttons, folded away": "收起后的按钮",
+ "The small arrow at the very bottom folds Search, Bin and the others away, and brings them back.": "最下面的小箭头可以收起搜索、回收站等按钮，也可以再展开。",
+ "A row of icons||settings: what stays of the buttons": "一排图标",
+ "Only Settings||settings: what stays of the buttons": "仅设置"
 }

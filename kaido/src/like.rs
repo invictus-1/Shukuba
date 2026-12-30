@@ -4,7 +4,7 @@ use crate::{bin, words::key};
 use std::{collections::BTreeSet, sync::{atomic::{AtomicU8, Ordering::Relaxed}, Mutex}};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum K { Glass, Tabs, Rows, Size, Motion, View, Hidden, Ends, First, Open, Dates, Start, From, Others, Zakki, Shoko, Saihai, Ask, Often, Drives, Logos, Panel, Counts, Daily, Openers, Vivid, Name }
+pub enum K { Glass, Tabs, Rows, Size, Motion, View, Hidden, Ends, First, Open, Dates, Start, From, Others, Zakki, Shoko, Saihai, Ask, Often, Drives, Logos, Panel, Counts, Daily, Openers, Vivid, Name, Feet }
 /// The pages under Settings.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Part { Look, Side, Folders, Menu, Bin, Windows, Language, Updates }
@@ -15,7 +15,7 @@ impl Part {
 pub struct Wish { pub k: K, name: &'static str, pub part: Part, pub title: &'static str, pub help: &'static str, pub ways: &'static [&'static str], pub first: u8 }
 
 const SHOW: &str = key("Show"); const HIDE: &str = key("Hide||settings: don't show it");
-pub static ALL: [Wish; 27] = [
+pub static ALL: [Wish; 28] = [
     /* A slider: its steps have no names. */ Wish { k: K::Vivid, name: "vivid", part: Part::Look, title: key("Colour of the icons"), help: key("How colourful folders and the icons of files and programs are. Your photos and videos stay as they are."), ways: &[""; 19], first: 8 },
     Wish { k: K::Glass, name: "glass", part: Part::Look, title: key("Transparency"), help: key("What lies behind Kaidō shines through, softly blurred. Words stay readable in every theme."), ways: &[key("Off||settings"), key("Soft||settings: a little transparent"), key("Clear||settings: more transparent")], first: 1 },
     Wish { k: K::Tabs, name: "tabs", part: Part::Look, title: key("Tabs"), help: key("At the very top, or above the list, where they only show when several folders are open."), ways: &[key("At the top||settings: the tabs"), key("Above the list||settings: the tabs")], first: 0 },
@@ -26,6 +26,7 @@ pub static ALL: [Wish; 27] = [
     Wish { k: K::Motion, name: "motion", part: Part::Look, title: key("Movement"), help: key("The small animation when Kaidō opens."), ways: &[key("Like Windows"), key("Off||settings")], first: 0 },
     Wish { k: K::Often, name: "often many", part: Part::Side, title: key("Used often"), help: key("How many stand there. What you pin comes first and always stays, the rest fills up with what you open again and again. Known only to this PC. Off, nothing is counted."), ways: &["4", "5", "6", "7", "8", "9", "10", key("Off||settings")], first: 0 },
     Wish { k: K::Drives, name: "drives", part: Part::Side, title: key("Drives"), help: key("A click on the heading folds them away or opens them."), ways: &[SHOW, HIDE], first: 0 },
+    Wish { k: K::Feet, name: "feet", part: Part::Side, title: key("Buttons, folded away"), help: key("The small arrow at the very bottom folds Search, Bin and the others away, and brings them back."), ways: &[key("A row of icons||settings: what stays of the buttons"), key("Only Settings||settings: what stays of the buttons")], first: 0 },
     Wish { k: K::View, name: "view", part: Part::Folders, title: key("Folders show"), help: key("Unless you chose it for a folder yourself. Each one remembers that."), ways: &[key("Details||a view"), key("Large||a view: the size of pictures"), key("List||a view"), key("Small||a view: the size of pictures"), key("Medium||a view: the size of pictures"), key("Extra large||a view: the size of pictures"), key("Tiles||a view"), key("Content||a view: one below the other, with a picture")], first: 0 },
     Wish { k: K::Open, name: "open", part: Part::Folders, title: key("Open with||settings: one click or two"), help: key("One click opens the name or its picture. Ctrl or a box still choose."), ways: &[key("Two clicks||settings: how to open something"), key("One click||settings: how to open something")], first: 0 },
     Wish { k: K::Name, name: "name", part: Part::Folders, title: key("Double click on the words of a name"), help: key("A click on a chosen name, without another one right after it, lets you change it either way."), ways: &[key("Opens it||settings: a double click on a name"), key("Changes the name||settings: a double click on a name")], first: 0 },
@@ -45,7 +46,7 @@ pub static ALL: [Wish; 27] = [
     Wish { k: K::Ask, name: "ask", part: Part::Bin, title: key("A folder goes into the bin"), help: key("It can be put back either way. Deleting for good always asks."), ways: &[key("After a question"), key("At once||settings: without a question")], first: 0 },
 ];
 /// What each of them is now, by its place in `K`. 255: nobody chose, so it is as it came.
-static NOW: [AtomicU8; 27] = [const { AtomicU8::new(255) }; 27];
+static NOW: [AtomicU8; 28] = [const { AtomicU8::new(255) }; 28];
 pub fn wish(k: K) -> &'static Wish { ALL.iter().find(|w| w.k == k).unwrap() }
 pub fn get(k: K) -> u8 { let v = NOW[k as usize].load(Relaxed); if v == 255 { wish(k).first } else { v } }
 fn file() -> std::path::PathBuf { bin::home().join("settings.txt") }

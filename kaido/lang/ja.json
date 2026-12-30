@@ -974,5 +974,9 @@
  ],
  "{n} times the same": [
   "同じものが{n}件"
- ]
+ ],
+ "Buttons, folded away": "たたんだボタン",
+ "The small arrow at the very bottom folds Search, Bin and the others away, and brings them back.": "一番下の小さな矢印で、検索やごみ箱などをたたんだり、戻したりします。",
+ "A row of icons||settings: what stays of the buttons": "アイコンの列",
+ "Only Settings||settings: what stays of the buttons": "設定だけ"
 }

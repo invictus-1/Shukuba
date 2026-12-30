@@ -1016,5 +1016,9 @@
  "{n} times the same": [
   "{n} vez el mismo",
   "{n} veces el mismo"
- ]
+ ],
+ "Buttons, folded away": "Botones, plegados",
+ "The small arrow at the very bottom folds Search, Bin and the others away, and brings them back.": "La flechita de abajo del todo pliega Buscar, Papelera y los demás, y los trae de vuelta.",
+ "A row of icons||settings: what stays of the buttons": "Una fila de iconos",
+ "Only Settings||settings: what stays of the buttons": "Solo Ajustes"
 }

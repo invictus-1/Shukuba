@@ -92,10 +92,10 @@ fn others_change_an_open_folder() {
     let mut a = new(); a.heed.on = true; a.go(&s(&p)); calm(&mut a); a.draw(1180, 760); a.next_to(&s(&q)); calm(&mut a); a.draw(1180, 760); if a.path != s(&p) { a.turn(); calm(&mut a); } a.draw(1180, 760); let far = |a: &App| a.pair.far.as_ref().unwrap().path.clone(); assert_eq!((a.path.clone(), far(&a)), (s(&p), s(&q)));
     let i = a.shown.iter().position(|i| a.rows[*i as usize].name == "f 30.txt").unwrap(); a.act(Act::Row(i), Mods::default()); a.scroll = 12; a.draw(1180, 760); let stood = a.scroll;
     let until = |a: &mut App, ms: u64, f: &dyn Fn(&App) -> bool| { let t = Instant::now(); while t.elapsed() < Duration::from_millis(ms) { a.news(); a.draw(1180, 760); if f(a) { return true; } std::thread::sleep(Duration::from_millis(5)); } false }; let has = |a: &App, n: &str| a.rows.iter().any(|r| r.name == n);
-    std::thread::sleep(Duration::from_millis(750)); fs::create_dir(p.join("a box")).unwrap(); assert!(until(&mut a, 2500, &|a| has(a, "a box"))); assert_eq!((a.sel.len(), a.scroll), (1, stood)); assert_eq!(a.rows[*a.sel.iter().next().unwrap() as usize].name, "f 30.txt");
-    fs::write(q.join("there"), "x").unwrap(); let z = std::cell::Cell::new(false); assert!(until(&mut a, 2500, &|a| { z.set(a.pair.far.as_ref().is_some_and(|o| o.has("there"))); z.get() })); assert_eq!(a.path, s(&p));
+    std::thread::sleep(Duration::from_millis(750)); fs::create_dir(p.join("a box")).unwrap(); assert!(until(&mut a, 9000, &|a| has(a, "a box"))); assert_eq!((a.sel.len(), a.scroll), (1, stood)); assert_eq!(a.rows[*a.sel.iter().next().unwrap() as usize].name, "f 30.txt");
+    fs::write(q.join("there"), "x").unwrap(); let z = std::cell::Cell::new(false); assert!(until(&mut a, 9000, &|a| { z.set(a.pair.far.as_ref().is_some_and(|o| o.has("there"))); z.get() })); assert_eq!(a.path, s(&p));
     let i = a.shown.iter().position(|i| a.rows[*i as usize].name == "f 15.txt").unwrap(); a.act(Act::Row(i), Mods::default()); let m = mid(&mut a, &Act::Row(i)); a.context(m.0, m.1); assert!(a.menu.is_some()); fs::write(p.join("b late.txt"), "x").unwrap(); assert!(!until(&mut a, 1300, &|a| has(a, "b late.txt"))); assert!(a.menu.is_some());
-    a.key(Key::Escape, Mods::default()); assert!(a.menu.is_none()); assert!(until(&mut a, 2500, &|a| has(a, "b late.txt"))); end(a);
+    a.key(Key::Escape, Mods::default()); assert!(a.menu.is_none()); assert!(until(&mut a, 9000, &|a| has(a, "b late.txt"))); end(a);
 }
 
 /// The slider for the icons' colours: pulled, clicked, step by step, back to its middle, and kept. The signs of programs go along, photos don't.

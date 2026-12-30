@@ -34,13 +34,13 @@ pub fn made(v: &[Old], r: &Rules, there: &HashSet<String>) -> Vec<(String, Not)>
 }
 
 /// The page: what is to be renamed, the four fields, and what comes out.
-pub struct Many { dir: String, old: Vec<Old>, there: HashSet<String>, fields: [Naming; 4], on: usize, letters: u8, pub out: Vec<(String, Not)>, starts: [i32; 4], pub fine: usize, pub wrong: usize }
+pub struct Many { dir: String, old: Vec<Old>, there: HashSet<String>, pub fields: [Naming; 4], pub on: usize, letters: u8, pub out: Vec<(String, Not)>, pub starts: [i32; 4], pub fine: usize, pub wrong: usize }
 const BUTTONS: [Act; 9] = [Act::Token("*"), Act::Token("??"), Act::Token("<date>"), Act::Letters(0), Act::Letters(1), Act::Letters(2), Act::Letters(3), Act::NoMany, Act::DoMany];
-fn typed(s: &str) -> Naming { let text: Vec<char> = s.chars().collect(); Naming { old: String::new(), at: text.len(), all: !text.is_empty(), text } }
+fn typed(s: &str) -> Naming { Naming::marked("", s, s.chars().count()) }
 impl Many {
     pub fn rules(&self) -> Rules { let s = |i: usize| self.fields[i].text.iter().collect::<String>(); Rules { find: s(0), put: s(1), shape: s(2), from: s(3).trim().parse().unwrap_or(1), letters: self.letters } }
     fn again(&mut self) { self.out = made(&self.old, &self.rules(), &self.there); self.fine = self.out.iter().filter(|o| o.1 == Not::Fine).count(); self.wrong = self.out.iter().filter(|o| !matches!(o.1, Not::Fine | Not::Same)).count(); }
-    fn put(&mut self, s: &str) { let digits = self.on == 3; let n = &mut self.fields[self.on]; for c in s.chars().filter(|c| !c.is_control() && (!digits || c.is_ascii_digit())) { if n.all { n.text.drain(..n.at); n.at = 0; n.all = false; } if n.text.len() < if digits { 9 } else { 255 } { n.text.insert(n.at, c); n.at += 1; } } self.again(); }
+    fn put(&mut self, s: &str) { let digits = self.on == 3; let n = &mut self.fields[self.on]; for c in s.chars().filter(|c| !c.is_control() && (!digits || c.is_ascii_digit())) { n.put(c, if digits { 9 } else { 255 }); } self.again(); }
 }
 
 impl App {
@@ -52,13 +52,13 @@ impl App {
         for (i, r) in self.rows.iter().enumerate() { if !self.sel.contains(&(i as u32)) || old.is_empty() { there.insert(r.low.clone()); } } if old.len() < 2 { return; }
         // Chosen, but not shown: it stays what it is, and its name is taken.
         if old.len() < self.sel.len() { let v: HashSet<&String> = old.iter().map(|o| &o.name).collect(); for i in &self.sel { let r = &self.rows[*i as usize]; if !v.contains(&r.name) { there.insert(r.low.clone()); } } }
-        let mut m = Many { dir: self.path.clone(), old, there, fields: [typed(""), typed(""), typed("*"), typed("1")], on: 0, letters: 0, out: vec![], starts: [0; 4], fine: 0, wrong: 0 }; m.again(); m.fields[2].all = false; self.said = None; self.ask_on = false; self.bin_scroll = 0; self.ring = None; self.many = Some(m); self.page = Page::Names;
+        let mut m = Many { dir: self.path.clone(), old, there, fields: [typed(""), typed(""), typed("*"), typed("1")], on: 0, letters: 0, out: vec![], starts: [0; 4], fine: 0, wrong: 0 }; m.again(); { let f = &mut m.fields[2]; f.from = f.at; } self.said = None; self.ask_on = false; self.bin_scroll = 0; self.ring = None; self.many = Some(m); self.page = Page::Names;
     }
     pub(super) fn many_act(&mut self, a: Act) {
-        let mouse = self.mouse.0; let Some(m) = &mut self.many else { return };
+        let Some(m) = &mut self.many else { return };
         match a {
-            Act::Box(i) => { let i = i as usize; if m.on == i { let s = m.fields[i].text.clone(); let far = mouse - m.starts[i]; let at = if far <= 0 { 0 } else { (0..s.len()).find(|k| self.cv.width(BODY, &s[..=*k].iter().collect::<String>()) > far + self.cv.px(3.0)).unwrap_or(s.len()) }; let n = &mut m.fields[i]; n.at = at; n.all = false; } else { m.on = i; let n = &mut m.fields[i]; n.at = n.text.len(); n.all = n.at > 0 && i != 2; } }
-            Act::Token(s) => { m.on = 2; m.fields[2].all = false; m.put(s); } Act::Letters(k) => { m.letters = k; m.again(); }
+            Act::Box(i) => { let i = i as usize; if m.on != i { m.on = i; let n = &mut m.fields[i]; n.all(); if i == 2 { n.from = n.at; } } }
+            Act::Token(s) => { m.on = 2; { let f = &mut m.fields[2]; f.from = f.at; } m.put(s); } Act::Letters(k) => { m.letters = k; m.again(); }
             Act::NoMany => { self.many = None; self.page = Page::Folder; }
             Act::DoMany => {
                 if m.wrong > 0 || m.fine == 0 { return; } let v: Vec<(Item, String)> = m.old.iter().zip(&m.out).filter(|x| x.1.1 == Not::Fine).map(|(o, n)| (Item { name: o.name.clone(), dir: o.dir, size: o.size }, n.0.clone())).collect(); let d = m.dir.clone();
@@ -73,12 +73,9 @@ impl App {
         match k {
             Key::Escape => return self.many_act(Act::NoMany), Key::Enter => { if self.ring_press() { return; } return self.many_act(Act::DoMany); }
             // Through the four fields, then through the buttons, then round.
-            Key::Tab => { let n = 4 + BUTTONS.len(); let now = ring.and_then(|r| BUTTONS.iter().position(|b| *b == r)).map_or(m.on, |i| i + 4); let to = (now + if mo.shift { n - 1 } else { 1 }) % n; if to < 4 { self.ring = None; m.on = to; let f = &mut m.fields[to]; f.at = f.text.len(); f.all = f.at > 0 && to != 2; } else { self.ring = Some(BUTTONS[to - 4].clone()); } return; }
+            Key::Tab => { let n = 4 + BUTTONS.len(); let now = ring.and_then(|r| BUTTONS.iter().position(|b| *b == r)).map_or(m.on, |i| i + 4); let to = (now + if mo.shift { n - 1 } else { 1 }) % n; if to < 4 { self.ring = None; m.on = to; let f = &mut m.fields[to]; f.all(); if to == 2 { f.from = f.at; } } else { self.ring = Some(BUTTONS[to - 4].clone()); } return; }
             Key::Up | Key::Down | Key::PageUp | Key::PageDown => return self.wheel(match k { Key::Up => 1, Key::Down => -1, Key::PageUp => 9, _ => -9 }), _ => self.ring = None }
-        let Some(m) = &mut self.many else { return }; let n = &mut m.fields[m.on]; let was = std::mem::replace(&mut n.all, false); let end = n.text.len();
-        match k { Key::Letter('A') if mo.ctrl => { n.at = end; n.all = end > 0; } Key::Letter('C') if mo.ctrl => { self.copy = Some(n.text.iter().collect()); self.a_path = true; n.all = was; }
-            Key::Left => n.at = if was { 0 } else { n.at.saturating_sub(1) }, Key::Right => if !was { n.at = (n.at + 1).min(end) }, Key::Home => n.at = 0, Key::End => n.at = end,
-            Key::Back => if was { n.text.drain(..n.at); n.at = 0; } else if n.at > 0 { n.at -= 1; n.text.remove(n.at); }, Key::Delete => if was { n.text.drain(..n.at); n.at = 0; } else if n.at < end { n.text.remove(n.at); }, _ => n.all = was }
+        let Some(m) = &mut self.many else { return }; let s = write::edit(&mut m.fields[m.on], k, mo); self.take_text(s, false);
         if let Some(m) = &mut self.many { m.again(); }
     }
     /// Which field the keys are for.
@@ -93,7 +90,7 @@ impl App {
         let g = px(12.0); let few = px(120.0); let wide = r.w > px(840.0); let rows: &[&[usize]] = if wide { &[&[0, 1, 2, 3]] } else { &[&[0, 1], &[2, 3]] };
         for line in rows { let mut l = r.top(px(62.0)); let small = line.contains(&3); let n = line.len() as i32 - small as i32; let w = (l.w - g * (line.len() as i32 - 1) - if small { few } else { 0 }) / n;
             for i in *line { let mut b = l.lead(if *i == 3 { few } else { w }); l.lead(g); self.cv.text(CAPTION, b.top(px(20.0)), muted(), tr(App::FIELDS[*i])); b.h = px(34.0); let hot = self.hit(b, Act::Box(*i as u8));
-                if m.on == *i && self.ring.is_none() { let n = Naming { old: String::new(), text: m.fields[*i].text.clone(), ..m.fields[*i] }; m.starts[*i] = self.field(&n, b); } else { self.cv.boxed(b, 5.0, bg(), if hot { rim() } else { line_() }, 1.0); let q = b.inset(px(6.0)); let s: String = m.fields[*i].text.iter().collect(); self.cv.text(BODY, R::new(q.x, b.y, q.w, b.h), ink(), &s); } } }
+                if m.on == *i && self.ring.is_none() { m.starts[*i] = self.field(&m.fields[*i], b); } else { self.cv.boxed(b, 5.0, bg(), if hot { rim() } else { line_() }, 1.0); let q = b.inset(px(6.0)); let s: String = m.fields[*i].text.iter().collect(); self.cv.text(BODY, R::new(q.x, b.y, q.w, b.h), ink(), &s); } } }
         let mut c = R::new(r.x, r.y + px(2.0), r.w, r.h); let y = c.y; let on = m.letters;
         // In a very small window the names themselves need the room.
         let small = r.h < px(260.0); if !small { self.chips(&mut c, vec![(tr("Old name||renaming many: a button that puts it into the pattern").into(), Act::Token("*"), false), (tr("Number||renaming many: a button that puts it into the pattern").into(), Act::Token("??"), false), (tr("Date||renaming many: a button that puts it into the pattern").into(), Act::Token("<date>"), false)]); }

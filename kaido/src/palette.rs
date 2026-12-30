@@ -43,7 +43,7 @@ impl App {
         for p in self.known_places() { let w = last(&p).to_string(); v.push(Way { low: w.to_lowercase(), words: w, more: p.to_lowercase(), keys: "", icon: path::FOLDER, act: Act::Go(p), on: false }); } v
     }
     /// Opens the box, or closes it.
-    pub fn palette(&mut self) { if self.palette.take().is_some() || self.question.is_some() { return; } self.named(false); self.menu = None; self.props = None; self.look = None; self.ask_on = false; self.ring = None; let all = self.every_way(); self.palette = Some(Palette { ask: Naming { old: String::new(), text: vec![], at: 0, all: false }, all, shown: vec![], at: 0, roll: 0, room: SEEN }); self.palette_sifts(); }
+    pub fn palette(&mut self) { if self.palette.take().is_some() || self.question.is_some() { return; } self.named(false); self.menu = None; self.props = None; self.look = None; self.ask_on = false; self.ring = None; let all = self.every_way(); self.palette = Some(Palette { ask: Naming::plain(""), all, shown: vec![], at: 0, roll: 0, room: SEEN }); self.palette_sifts(); }
     fn palette_sifts(&mut self) {
         let Some(p) = &mut self.palette else { return }; let s: String = p.ask.text.iter().collect(); let a = asks(&s); p.at = 0; p.roll = 0;
         // A path is a place, even one nobody has been to.
@@ -51,13 +51,13 @@ impl App {
         let mut v: Vec<(u32, usize)> = p.all.iter().enumerate().filter_map(|(i, w)| if a.is_empty() { Some((0, i)) } else { fits(&w.low, &w.more, &a).map(|n| (n, i)) }).collect(); v.sort(); p.shown = v.into_iter().map(|x| x.1).collect();
     }
     pub(super) fn palette_does(&mut self, i: usize, m: Mods) { let Some(p) = self.palette.take() else { return }; let Some(w) = p.shown.get(i).map(|i| &p.all[*i]) else { return }; let a = w.act.clone(); if m.ctrl { if let Act::Go(p) = &a { return self.new_tab(&p.clone(), true); } } self.act(a, Mods::default()); }
-    pub(super) fn palette_letter(&mut self, c: char) { if let Some(p) = &mut self.palette { type_in(&mut p.ask, c); self.palette_sifts(); } }
-    pub(super) fn palette_paste(&mut self, s: &str) { if let Some(p) = &mut self.palette { for c in s.trim().lines().next().unwrap_or("").chars().filter(|c| !c.is_control()).take(400) { type_in(&mut p.ask, c); } self.palette_sifts(); } }
+    pub(super) fn palette_letter(&mut self, c: char) { if let Some(p) = &mut self.palette { p.ask.put(c, 400); self.palette_sifts(); } }
+    pub(super) fn palette_paste(&mut self, s: &str) { if let Some(p) = &mut self.palette { for c in s.trim().lines().next().unwrap_or("").chars().filter(|c| !c.is_control()).take(400) { p.ask.put(c, 400); } self.palette_sifts(); } }
     pub(super) fn palette_key(&mut self, k: Key, m: Mods) {
         let Some(p) = &mut self.palette else { return }; let n = p.shown.len();
         match k { Key::Escape => self.palette = None, Key::Letter('P') if m.ctrl => self.palette = None, Key::Enter => { let i = p.at; self.palette_does(i, m); }
             Key::Down | Key::Tab if n > 0 && !m.shift => p.at = (p.at + 1) % n, Key::Up | Key::Tab if n > 0 => p.at = (p.at + n - 1) % n, Key::PageDown if n > 0 => p.at = (p.at + 10).min(n - 1), Key::PageUp => p.at = p.at.saturating_sub(10),
-            k => { let was = p.ask.text.clone(); edit(&mut p.ask, k, m); if p.ask.text != was { self.palette_sifts(); } return; } }
+            k => { let was = p.ask.text.clone(); let s = write::edit(&mut p.ask, k, m); let new = p.ask.text != was; self.take_text(s, false); if new { self.palette_sifts(); } return; } }
         if let Some(p) = &mut self.palette { let at = p.at as i32; p.roll = p.roll.clamp((at - p.room + 1).max(0), at); }
     }
     pub(super) fn palette_wheel(&mut self, rows: i32) -> bool { let Some(p) = &mut self.palette else { return false }; p.roll = (p.roll - rows).clamp(0, (p.shown.len() as i32 - p.room).max(0)); true }
@@ -81,7 +81,7 @@ impl App {
 
     /// After each letter: the folders in the one that is typed so far, and places known by that name.
     pub fn hints_now(&mut self) {
-        let Some(a) = &self.address else { self.hints = Hints::default(); return }; let s: String = a.text.iter().collect(); if a.all || s == self.hints.typed && !self.hints.own { return; }
+        let Some(a) = &self.address else { self.hints = Hints::default(); return }; let s: String = a.text.iter().collect(); if a.some() || s == self.hints.typed && !self.hints.own { return; }
         if s != self.hints.typed { self.hints.at = None; } self.hints.typed = s.clone(); self.hints.own = false; let t = s.trim().trim_start_matches('"'); if t.is_empty() { self.hints.v = self.known_places().into_iter().take(FEW).collect(); return; }
         let mut v: Vec<String> = vec![]; let t = whole(t, &self.path); let (dir, part) = match (s.ends_with(['\\', '/']), t.rfind('\\')) { (true, _) => (t.clone(), String::new()), (_, Some(i)) => (t[..=i].to_string(), t[i + 1..].to_lowercase()), _ => (String::new(), t.to_lowercase()) };
         // Another PC may take its time to answer, so nobody waits for any of them.
@@ -95,7 +95,7 @@ impl App {
     /// Up and Down choose one, Tab takes it over to type on.
     pub(super) fn hints_key(&mut self, k: Key) -> bool {
         let n = self.hints.v.len(); if n == 0 { return false; } let h = &mut self.hints;
-        match k { Key::Down => h.at = Some(h.at.map_or(0, |i| (i + 1) % n)), Key::Up => h.at = Some(h.at.map_or(n - 1, |i| (i + n - 1) % n)), Key::Tab => { let p = join(&h.v[h.at.unwrap_or(0)], ""); let text: Vec<char> = p.chars().collect(); self.address = Some(Naming { old: String::new(), at: text.len(), text, all: false }); self.hints.at = None; self.hints_now(); } Key::Enter => { let Some(i) = h.at else { return false }; let p = h.v[i].clone(); self.address = None; self.hints = Hints::default(); self.go(&p); } _ => return false } true
+        match k { Key::Down => h.at = Some(h.at.map_or(0, |i| (i + 1) % n)), Key::Up => h.at = Some(h.at.map_or(n - 1, |i| (i + n - 1) % n)), Key::Tab => { let p = join(&h.v[h.at.unwrap_or(0)], ""); self.address = Some(Naming::plain(&p)); self.hints.at = None; self.hints_now(); } Key::Enter => { let Some(i) = h.at else { return false }; let p = h.v[i].clone(); self.address = None; self.hints = Hints::default(); self.go(&p); } _ => return false } true
     }
     pub fn hints_on(&self) -> Option<Act> { let i = self.hints.at?; self.address.is_some().then(|| self.hints.v.get(i).map(|p| Act::Go(p.clone())))? }
     pub fn hints_in(&mut self) {
@@ -103,10 +103,4 @@ impl App {
         let w = f.w.max(px(360.0)).min(self.cv.w - f.x - px(8.0)); let b = R::new(f.x, f.bottom() + px(4.0), w, v.len() as i32 * row + side * 2); let hides = |r: &R| b.has(r.x + r.w / 2, r.y + r.h / 2); self.hits.retain(|h| !hides(&h.0)); if let Some(t) = &mut self.cv.told { t.retain(|t| !hides(&t.0)); }
         self.hints.at_all = b; self.hits.push((b, Act::Address)); self.cv.pane(b, 10.0, above(), edge(), through()); for (i, p) in v.iter().enumerate() { let r = R::new(b.x + side, b.y + side + i as i32 * row, w - side * 2, row); let hot = self.hit(r, Act::Go(p.clone())); let on = self.hints.at == Some(i); if hot || on { self.cv.round(r, 6.0, if on { chosen() } else { hover() }); } let s = px(16.0); self.folder(r.x + px(9.0), r.y + (row - s) / 2, s, tone(list::Sort::Folder)); let t = R::new(r.x + px(34.0), r.y, r.w - px(44.0), row); let n = last(p).to_string(); self.cv.text(BODY, t, ink(), &n); let u = parent(p).unwrap_or_default(); let left = t.w - self.cv.width(BODY, &n).min(t.w) - px(14.0); if left > px(50.0) && !u.is_empty() { let k = self.cv.width(CAPTION, &u).min(left); self.cv.text(CAPTION, R::new(t.right() - k, t.y, k, t.h), muted(), &u); } }
     }
-}
-fn type_in(n: &mut Naming, c: char) { if n.all { n.text.drain(..n.at); n.at = 0; n.all = false; } if n.text.len() < 400 { n.text.insert(n.at, c); n.at += 1; } }
-/// The keys of every line of text.
-pub fn edit(n: &mut Naming, k: Key, m: Mods) {
-    let was = std::mem::replace(&mut n.all, false); let end = n.text.len();
-    match k { Key::Letter('A') if m.ctrl => { n.at = end; n.all = end > 0; } Key::Left => n.at = if was { 0 } else { n.at.saturating_sub(1) }, Key::Right => if !was { n.at = (n.at + 1).min(end) }, Key::Home => n.at = 0, Key::End => n.at = end, Key::Back => if was { n.text.drain(..n.at); n.at = 0; } else if n.at > 0 { n.at -= 1; n.text.remove(n.at); }, Key::Delete => if was { n.text.drain(..n.at); n.at = 0; } else if n.at < end { n.text.remove(n.at); }, _ => n.all = was }
 }

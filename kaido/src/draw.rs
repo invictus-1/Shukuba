@@ -39,7 +39,7 @@ impl App {
     }
     pub fn draw(&mut self, w: i32, h: i32) { self.tip_goes(); self.wished.clear(); self.counting.clear(); self.paint(w, h); let v = std::mem::take(&mut self.wished); self.pics.wish(v); let v = std::mem::take(&mut self.counting); self.counts.wish(v); self.heeding(); }
     fn paint(&mut self, w: i32, h: i32) {
-        self.hints_now(); self.stays(); let beside = self.side_wide(w); self.halves_fit(w - beside - self.cv.px(36.0)); self.cv.resize(w, h); self.hits.clear(); self.names.clear(); let told = cfg!(test) || crate::access::listening(); self.cv.told = told.then(Vec::new); self.now = list::from_unix(bin::now());
+        self.hints_now(); self.stays(); let beside = self.side_wide(w); self.halves_fit(w - beside - self.cv.px(36.0)); self.cv.resize(w, h); self.hits.clear(); self.name_box = None; self.names.clear(); self.labels.clear(); let told = cfg!(test) || crate::access::listening(); self.cv.told = told.then(Vec::new); self.now = list::from_unix(bin::now());
         let sc = self.cv.scale; let px = move |v: f32| (v * sc).round() as i32; let (p8, p12, p16) = (px(8.0), px(12.0), px(16.0));
         let mut all = self.cv.full(); self.cv.clip = all; self.cv.fill(all, ground());
         let bar = all.top(px(TITLE_BAR)); self.title_bar(bar);
@@ -96,7 +96,7 @@ impl App {
     }
     /// One of two: its tabs, and its folder below them. Its frame says which one the keys are for.
     fn half_in(&mut self, mut r: R) {
-        self.pair.frame = r; self.names.clear(); let far = self.pair.drawing; let t = r.top(self.cv.px(38.0)); self.tabs_in(t, false); self.cv.boxed(r, 10.0, sheet(), if far { line() } else { blend(road(), sheet(), 150) }, 1.0);
+        self.pair.frame = r; self.names.clear(); self.labels.clear(); let far = self.pair.drawing; let t = r.top(self.cv.px(38.0)); self.tabs_in(t, false); self.cv.boxed(r, 10.0, sheet(), if far { line() } else { blend(road(), sheet(), 150) }, 1.0);
         let inner = r.inset(self.cv.px(1.0).max(1)); let old = self.cv.clip(inner); self.rows_in(inner); if !far { self.lasso_in(); } self.cv.unclip(old); self.list_at = inner;
     }
     /// The colour of what is chosen. In the half behind it is paler.
@@ -175,7 +175,7 @@ impl App {
             // The name first, wherever it stands: a screen reader says it in the order it is drawn.
             for (c, (by, x, w)) in heads.iter().copied().enumerate().filter(|h| h.1.0 == By::Name).chain(heads.iter().copied().enumerate().filter(|h| h.1.0 != By::Name)) { let end = c + 1 == heads.len(); match by {
                 By::Name => { let (ix, xn) = (x, x + px(28.0)); let xk = x + w + if end { px(6.0) } else { 0 }; let own = self.own_of(i, s); let low = self.rows[id as usize].low.clone(); self.emblem(&low, own, sort, R::new(ix, iy, s, s), if dim { blend(tone, panel(), 130) } else { tone }, dim);
-                    if !self.name_in(&name, R::new(xn - px(7.0), b.y + px(2.0), xk - xn - px(4.0), row - px(4.0))) { let (dir, own) = if self.deep.is_some() { short.rsplit_once('\\').unwrap_or(("", &short)) } else { ("", &short[..]) }; let room = xk - xn - px(12.0); self.cv.text(BODY, R::new(xn, b.y, room, row), if dim { muted() } else { ink() }, own); let wide = self.cv.width(BODY, own).min(room); self.names.push((i, R::new(ix - px(4.0), b.y, xn + wide + px(8.0) - ix, row))); if !dir.is_empty() { let w = self.cv.width(BODY, own) + px(12.0); if w < room - px(40.0) { self.cv.text(CAPTION, R::new(xn + w, b.y, room - w, row), muted(), dir); } } } }
+                    if !self.name_in(&name, R::new(xn - px(7.0), b.y + px(2.0), xk - xn - px(4.0), row - px(4.0))) { let (dir, own) = if self.deep.is_some() { short.rsplit_once('\\').unwrap_or(("", &short)) } else { ("", &short[..]) }; let room = xk - xn - px(12.0); self.cv.text(BODY, R::new(xn, b.y, room, row), if dim { muted() } else { ink() }, own); let wide = self.cv.width(BODY, own).min(room); self.names.push((i, R::new(ix - px(4.0), b.y, xn + wide + px(8.0) - ix, row))); self.labels.push((i, R::new(xn - px(3.0), b.y, wide + px(7.0), row))); if !dir.is_empty() { let w = self.cv.width(BODY, own) + px(12.0); if w < room - px(40.0) { self.cv.text(CAPTION, R::new(xn + w, b.y, room - w, row), muted(), dir); } } } }
                 By::Kind => { self.cv.text(BODY, R::new(x, b.y, w - px(10.0), row), if dim { muted() } else { softly(tone) }, &kind); }
                 By::Size => { let r = R::new(x, b.y, w - if end { 0 } else { px(10.0 + PIN_GAP) }, row); if let Some(n) = held { let s = if n >= crate::counts::MOST { fill!("{n} and more||things in a folder", n = list::number(n as u64)) } else { list::things(n as u64) }; self.cv.text_r(BODY, r, if n == 0 { faint() } else { muted() }, &s); } else { let s = self.said_in(by, id as usize); self.cv.text_r(BODY, r, ink(), &s); } }
                 by => { let s = self.said_in(by, id as usize); self.cv.text(BODY, R::new(x, b.y, w - px(8.0), row), muted(), &s); } } }
@@ -224,13 +224,15 @@ impl App {
     pub fn is_cut(&self, n: &str) -> bool { self.cut_names.contains(n) && self.cut.as_ref().is_some_and(|c| !c.copy && c.groups.iter().any(|g| g.0 == self.path)) }
     /// The field for a new name, if this is the one that gets it.
     pub fn name_in(&mut self, name: &str, r: R) -> bool {
-        let Some(n) = self.naming.as_ref().filter(|n| n.old == name) else { return false }; let n = Naming { old: String::new(), text: n.text.clone(), ..*n }; self.hits.push((r.and(self.cv.clip), Act::Nothing)); self.field(&n, r); true
+        if self.naming.as_ref().is_none_or(|n| n.old != name) { return false; } let n = self.naming.take().unwrap(); let r2 = r.and(self.cv.clip); self.hits.push((r2, Act::Nothing)); let x = self.field(&n, r); self.name_box = Some((r2, x)); self.naming = Some(n); true
     }
     /// A line of text being typed. Says where its first letter stands.
     pub fn field(&mut self, n: &Naming, r: R) -> i32 {
-        let (s, before, all): (String, String, bool) = (n.text.iter().collect(), n.text[..n.at].iter().collect(), n.all);
+        let s: String = n.text.iter().collect(); let (a, z) = n.span();
         let sc = self.cv.scale; let px = move |v: f32| (v * sc).round() as i32; self.cv.boxed(r, 5.0, bg(), road(), 1.0); let q = r.inset(px(6.0)); let q = R::new(q.x, r.y, q.w, r.h); let old = self.cv.clip(q);
-        let (w, c) = (self.cv.width(BODY, &s), self.cv.width(BODY, &before)); let x = q.x - (c + px(3.0) - q.w).max(0); if all { self.cv.fill(R::new(x, r.y + px(4.0), c + 1, r.h - px(8.0)), trail()); } self.cv.text(BODY, R::new(x, r.y, w + 2, r.h), ink(), &s); if !all { self.cv.fill(R::new(x + c, r.y + px(6.0), px(1.5).max(1), r.h - px(12.0)), road()); }
+        let w = self.cv.width(BODY, &s); let mut to = |i: usize| self.cv.width(BODY, &n.text[..i].iter().collect::<String>()); let (c, a, z) = (to(n.at), to(a), to(z));
+        let roll = n.roll.get().max(c + px(3.0) - q.w).min(c).min((w + px(3.0) - q.w).max(0)).max(0); n.roll.set(roll); let x = q.x - roll;
+        if n.some() { self.cv.fill(R::new(x + a, r.y + px(4.0), z - a + 1, r.h - px(8.0)), trail()); } self.cv.text(BODY, R::new(x, r.y, w + 2, r.h), ink(), &s); if !n.some() { self.cv.fill(R::new(x + c, r.y + px(6.0), px(1.5).max(1), r.h - px(12.0)), road()); }
         self.cv.unclip(old); x
     }
     pub fn none_in(&mut self, r: R, n: usize) { if n == 0 { if self.path.is_empty() || self.waits.is_some_and(|t| t.elapsed().as_millis() > 200) { self.empty(r, tr("Looking …"), ""); } else if self.waits.is_some() {} else if self.ask.is_empty() { self.empty(r, tr("This folder is empty"), ""); } else { if let Some(d) = &self.deep { if d.done() { self.empty(r, tr("Nothing below fits either"), tr("Esc shows this folder again")); } else { self.empty(r, tr("Looking in all folders below …"), ""); } } else { self.empty(r, tr("Nothing here fits"), &fill!("{key} looks in all folders below. Esc shows everything again.", key = words::keys("Ctrl + Enter"))); }; } } }

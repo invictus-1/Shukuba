@@ -85,18 +85,18 @@ impl App {
             match v {
                 Huge | Large | Medium => {
                     let area = R::new(b.x + (b.w - bw) / 2, b.y + px(8.0), bw, bh); self.face(i, area, &at, draw, sign);
-                    if !self.name_in(&name, R::new(b.x + px(3.0), area.bottom() + px(1.0), b.w - px(6.0), px(28.0))) { let room = b.w - px(if v == Medium { 8.0 } else { 16.0 }); self.cv.text_c(BODY, R::new(b.x + (b.w - room) / 2, area.bottom() + px(4.0), room, px(22.0)), col, &own); let t = self.cv.width(BODY, &own).min(room) + px(8.0); self.names.push((i, R::new(b.x + (b.w - t) / 2, area.bottom() + px(2.0), t, px(26.0)))); }
+                    if !self.name_in(&name, R::new(b.x + px(3.0), area.bottom() + px(1.0), b.w - px(6.0), px(28.0))) { let room = b.w - px(if v == Medium { 8.0 } else { 16.0 }); self.cv.text_c(BODY, R::new(b.x + (b.w - room) / 2, area.bottom() + px(4.0), room, px(22.0)), col, &own); let t = self.cv.width(BODY, &own).min(room) + px(8.0); let q = R::new(b.x + (b.w - t) / 2, area.bottom() + px(2.0), t, px(26.0)); self.names.push((i, q)); self.labels.push((i, q)); }
                 }
                 Tiles | Content => {
                     let area = R::new(b.x + px(6.0), b.y + (b.h - bh) / 2, bw, bh); self.face(i, area, &at, draw, sign); let (kind, dir, time, size) = { let d = &self.rows[id as usize]; (list::kind(d).1, d.dir(), list::day(d.time, self.now), list::size(d.size)) };
                     let x = area.right() + px(12.0); let side = if v == Content && b.w > px(430.0) { px(210.0) } else { 0 }; let room = b.right() - px(10.0) - x - side; let lines: Vec<String> = if v == Tiles && !dir { vec![kind, size.clone()] } else if v == Content && side == 0 && !dir { vec![words::list(&[&kind, &size])] } else { vec![kind] };
-                    let (h1, h2) = (px(20.0), px(17.0)); let mut y = b.y + (b.h - h1 - h2 * lines.len() as i32) / 2; if !self.name_in(&name, R::new(x - px(7.0), y - px(3.0), room + px(7.0), px(26.0))) { let f = if v == Content { STRONG } else { BODY }; self.cv.text(f, R::new(x, y, room, h1), col, &own); let t = self.cv.width(f, &own).min(room) + px(8.0); self.names.push((i, R::new(x - px(4.0), y, t, h1))); }
+                    let (h1, h2) = (px(20.0), px(17.0)); let mut y = b.y + (b.h - h1 - h2 * lines.len() as i32) / 2; if !self.name_in(&name, R::new(x - px(7.0), y - px(3.0), room + px(7.0), px(26.0))) { let f = if v == Content { STRONG } else { BODY }; self.cv.text(f, R::new(x, y, room, h1), col, &own); let t = self.cv.width(f, &own).min(room) + px(8.0); let q = R::new(x - px(4.0), y, t, h1); self.names.push((i, q)); self.labels.push((i, q)); }
                     y += h1; for s in &lines { self.cv.text(CAPTION, R::new(x, y, room, h2), muted(), s); y += h2; }
                     if side > 0 { let e = R::new(b.right() - side, b.y + (b.h - h1 - h2) / 2, side - px(12.0), h1); self.cv.text_r(CAPTION, e, muted(), &time); if !dir { self.cv.text_r(CAPTION, R::new(e.x, e.y + h1, e.w, h2), ink(), &size); } }
                 }
                 _ => {
                     let q = R::new(b.x + px(6.0), b.y + (b.h - draw) / 2, draw, draw); self.face(i, q, &None, draw, 0); let x = q.right() + px(9.0); let room = b.right() - px(8.0) - x;
-                    if !self.name_in(&name, R::new(x - px(7.0), b.y + px(1.0), room + px(7.0), b.h - px(2.0))) { self.cv.text(BODY, R::new(x, b.y, room, b.h), col, &own); let t = self.cv.width(BODY, &own).min(room) + px(8.0); self.names.push((i, R::new(x - px(4.0), b.y, t, b.h))); }
+                    if !self.name_in(&name, R::new(x - px(7.0), b.y + px(1.0), room + px(7.0), b.h - px(2.0))) { self.cv.text(BODY, R::new(x, b.y, room, b.h), col, &own); let t = self.cv.width(BODY, &own).min(room) + px(8.0); let q = R::new(x - px(4.0), b.y, t, b.h); self.names.push((i, q)); self.labels.push((i, q)); }
                 }
             }
             wish.extend(at);

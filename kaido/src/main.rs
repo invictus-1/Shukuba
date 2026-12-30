@@ -241,7 +241,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         // Somebody may have changed something in the meantime.
         WM_SHOWWINDOW if w == 0 => { with(|a| a.heed.rest()); }
         WM_ACTIVATE => { /* A menu goes when another program is in front, as everywhere. */ if w & 0xffff == 0 && with(|a| a.menu.take().is_some()) == Some(true) { after(h, true); } if w & 0xffff != 0 { clipboard(h); if setup::pinned_anew() { setup::follow(); } with(|a| if a.page == Page::Folder { a.again(); }); } return 0; }
-        WM_SETCURSOR if l & 0xffff == HTCLIENT as LPARAM => { let mut p = POINT { x: 0, y: 0 }; GetCursorPos(&mut p); ScreenToClient(h, &mut p); if with(|a| a.on_edge(p.x, p.y)) == Some(true) { SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE)); return 1; } }
+        WM_SETCURSOR if l & 0xffff == HTCLIENT as LPARAM => { let mut p = POINT { x: 0, y: 0 }; GetCursorPos(&mut p); ScreenToClient(h, &mut p); if with(|a| a.on_edge(p.x, p.y)) == Some(true) { SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE)); return 1; } if with(|a| a.on_text(p.x, p.y)) == Some(true) { SetCursor(LoadCursorW(null_mut(), IDC_IBEAM)); return 1; } }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => { SetCapture(h); with(|a| a.press(x, y, mods(), m == WM_LBUTTONDBLCLK)); after(h, true); return 0; }
         WM_LBUTTONUP => { with(|a| a.release()); ReleaseCapture(); after(h, true); return 0; }
         WM_CAPTURECHANGED => { with(|a| { a.drag = None; a.grip = None; a.lasso = None; a.lift = None; a.pair.pulled = false; a.pulls = None; a.heading = None; a.taken = None; }); return 0; }
@@ -276,6 +276,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             with(|a| a.key(k, md)); after(h, true); return 0;
         }
         WM_SYSCHAR if matches!(w, 13 | 0x44 | 0x64 | 0x50 | 0x70) => return 0, // Windows would beep at Alt + Enter, Alt + D and Alt + P
+        // This click only brings the window to the front, and that is all it means for a name.
+        WM_MOUSEACTIVATE => { with(|a| a.tapped.woken = Some(std::time::Instant::now())); }
         WM_CHAR => { let md = mods(); if !(md.ctrl ^ md.alt) { with(|a| a.letter(w as u16)); after(h, true); } return 0; }
         WM_ENDSESSION if w != 0 => { with(|a| { a.leaves(); a.work.end() }); app::side::written(); ear::end(); problems::finish(); place::ended(); return 0; }
         WM_DESTROY => { catch::end(h); access::close(h); drag::close(h as isize); PostQuitMessage(0); return 0; }

@@ -63,9 +63,19 @@ pub fn arrange(old: &[Item], pins: &[(String, App)], open: &[(isize, String, App
     let mut v: Vec<Item> = old.iter().map(|o| match pins.iter().find(|p| p.0 == o.id) { Some((id, a)) => Item { id: id.clone(), app: a.clone(), pinned: true, wins: vec![] }, None => Item { pinned: false, wins: vec![], ..o.clone() } }).collect();
     let mut at = v.iter().rposition(|x| x.pinned).map_or(0, |p| p + 1); for (id, a) in pins { if !v.iter().any(|x| x.id == *id) { v.insert(at, Item { id: id.clone(), app: a.clone(), pinned: true, wins: vec![] }); at += 1; } }
     for (h, id, a) in open { let id = id.clone(); match v.iter_mut().find(|x| x.id == id) { Some(x) => x.wins.push(*h), None => v.push(Item { id, app: a.clone(), pinned: false, wins: vec![*h] }) } }
-    // Windows keep the order they were opened in, whichever is in front.
-    for x in &mut v { if let Some(o) = old.iter().find(|o| o.id == x.id) { x.wins.sort_by_key(|w| o.wins.iter().position(|q| q == w).unwrap_or(usize::MAX)); if x.app.pic.is_none() { x.app.pic = o.app.pic.clone(); } } }
+    for x in &mut v { if let Some(o) = old.iter().find(|o| o.id == x.id) { if x.app.pic.is_none() { x.app.pic = o.app.pic.clone(); } } }
     v.retain(|x| x.pinned || !x.wins.is_empty()); v
+}
+/// Windows keep the order they were opened in, whichever is in front. `order`: every window seen so far that still exists, one that is out of sight for a while (locked, screens asleep) too: it comes back to its own place. True if there is a new one.
+fn settle(order: &mut Vec<isize>, open: &mut [isize], exists: impl Fn(isize) -> bool) -> bool { order.retain(|h| open.contains(h) || exists(*h)); let n = order.len(); for h in open.iter() { if !order.contains(h) { order.push(*h); } } open.sort_by_key(|h| order.iter().position(|o| o == h)); order.len() != n }
+/// That order, kept for the next start of the bar: after an update the windows are still the same ones. Only numbers, worthless once Windows was started again.
+static ORDER: Mutex<Option<Vec<isize>>> = Mutex::new(None);
+fn order_file() -> std::path::PathBuf { home().join("bar windows.txt") }
+fn order_of(s: &str) -> Vec<isize> { let mut v: Vec<isize> = vec![]; for h in s.lines().filter_map(|l| l.trim().parse().ok()).take(2000) { if !v.contains(&h) { v.push(h); } } v }
+fn in_order(open: &mut [isize]) {
+    let new = { let mut o = ORDER.lock().unwrap_or_else(|e| e.into_inner()); let o = o.get_or_insert_with(|| order_of(&std::fs::read_to_string(order_file()).unwrap_or_default())); settle(o, open, |h| unsafe { IsWindow(h as HWND) } != 0) };
+    // Nothing here waits for a drive. Whoever writes last writes the newest.
+    if new { std::thread::spawn(|| { static ONE: Mutex<()> = Mutex::new(()); let _one = ONE.lock().unwrap_or_else(|e| e.into_inner()); let v = ORDER.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default(); apps::write(&order_file(), v.iter().map(|h| format!("{h}\n")).collect::<String>().as_bytes()); }); }
 }
 /// What a click on a program does.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -300,7 +310,7 @@ fn fixed(s: &str) -> Option<[u16; 260]> { let v = wide(s); let mut b = [0u16; 26
 fn pictured(v: &mut [Item], pics: &HashMap<String, Arc<Pic>>, asked: &mut HashSet<String>) { asked.retain(|a| v.iter().any(|i| i.id == *a)); for i in v { if i.app.pic.is_none() { i.app.pic = pics.get(&i.id).cloned(); } } }
 /// Looks again which windows there are. True if anything changed.
 fn look() -> bool { if dragged() { return false; } unsafe {
-    let mut v: Vec<isize> = vec![]; EnumWindows(Some(each), &mut v as *mut _ as LPARAM); v.reverse(); let f = GetForegroundWindow() as isize;
+    let mut v: Vec<isize> = vec![]; EnumWindows(Some(each), &mut v as *mut _ as LPARAM); v.reverse(); in_order(&mut v); let f = GetForegroundWindow() as isize;
     // Asked outside of `with`: Windows may hand over other messages meanwhile, and they need it too.
     let new: Vec<isize> = with(|a| { a.known.retain(|h, _| v.contains(h)); v.iter().copied().filter(|h| !a.known.contains_key(h)).collect::<Vec<_>>() }).unwrap_or_default(); let new: Vec<(isize, (String, App))> = if new.is_empty() { vec![] } else { let w = Who::new(); new.into_iter().filter_map(|h| { let p = program(h as HWND)?; Some((h, (w.window(h).unwrap_or_else(|| id_of(&p.how, &p.key)), p))) }).collect() };
     with(|a| {
@@ -657,10 +667,19 @@ mod tests {
     use super::*;
     fn app(n: &str) -> App { let k = format!(r"C:\made up\{n}.exe"); App { how: bare(&k), key: k, name: n.into(), plain: n.into(), stamp: 0, pic: None, aside: false, loose: false } }
     #[test]
+    fn windows_keep_their_order() {
+        let mut o = vec![]; let mut go = |v: &[isize], gone: &[isize]| { let mut v = v.to_vec(); let new = settle(&mut o, &mut v, |h| !gone.contains(&h)); (v, new) };
+        assert_eq!(go(&[1, 3], &[]), (vec![1, 3], true)); assert_eq!(go(&[3, 1], &[]), (vec![1, 3], false), "another one in front"); assert_eq!(go(&[3], &[]), (vec![3], false)); assert_eq!(go(&[3, 1], &[]), (vec![1, 3], false), "out of sight and back");
+        assert_eq!(go(&[], &[]), (vec![], false)); assert_eq!(go(&[3, 1], &[]), (vec![1, 3], false), "all of them, as when the screens sleep"); assert_eq!(go(&[5, 3, 1], &[]), (vec![1, 3, 5], true), "a new one comes last");
+        assert_eq!(go(&[5, 3], &[1]), (vec![3, 5], false)); assert_eq!(go(&[1, 5, 3], &[]), (vec![3, 5, 1], true), "closed, and its number given to another");
+        // The bar starts again.
+        let mut again = order_of("3\n5\n\nx\n3\n1\n"); assert_eq!(again, [3, 5, 1]); let mut v = [1, 5, 3]; assert!(!settle(&mut again, &mut v, |_| true)); assert_eq!(v, [3, 5, 1]);
+    }
+    #[test]
     fn pinned_ones_stay_where_they_are() {
         let pins = [("a".to_string(), app("a")), ("b".to_string(), app("b"))]; let one = arrange(&[], &pins, &[(1, "x".into(), app("x")), (2, "b".into(), app("other file")), (3, "x".into(), app("x"))]); let say = |v: &[Item]| v.iter().map(|i| format!("{}{}{:?}", i.app.name, if i.pinned { "*" } else { "" }, i.wins)).collect::<Vec<_>>().join(" "); assert_eq!(say(&one), "a*[] b*[2] x[1, 3]");
-        // Another order of the windows changes nothing, a closed one goes, a new one comes last.
-        let two = arrange(&one, &pins, &[(3, "x".into(), app("x")), (1, "x".into(), app("x")), (9, "c".into(), app("c")), (2, "b".into(), app("b"))]); assert_eq!(say(&two), "a*[] b*[2] x[1, 3] c[9]"); let three = arrange(&two, &pins, &[(9, "c".into(), app("c"))]); assert_eq!(say(&three), "a*[] b*[] c[9]");
+        // A closed one goes, a new one comes last.
+        let two = arrange(&one, &pins, &[(1, "x".into(), app("x")), (3, "x".into(), app("x")), (9, "c".into(), app("c")), (2, "b".into(), app("b"))]); assert_eq!(say(&two), "a*[] b*[2] x[1, 3] c[9]"); let three = arrange(&two, &pins, &[(9, "c".into(), app("c"))]); assert_eq!(say(&three), "a*[] b*[] c[9]");
         // Unpinned while open it stays, otherwise it goes.
         assert_eq!(say(&arrange(&two, &pins[..1], &[(2, "b".into(), app("b"))])), "a*[] b[2]"); assert_eq!(say(&arrange(&three, &pins[..1], &[])), "a*[]");
     }

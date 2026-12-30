@@ -577,6 +577,19 @@ fn the_newest_list_of_the_bin_arrives_last() {
     for n in 0..8 { fs::write(d.join("one.txt"), "made up").unwrap(); a.again(); calm(&mut a); let i = row(&a, "one.txt"); a.act(Act::Row(i), none); a.key(Key::Delete, Mods { shift: true, ..none }); click(&mut a, Act::Yes, none, false); calm(&mut a); /* A busy PC may bring the last one a moment later. One that stays is wrong. */ let t = Instant::now(); loop { a.news(); let v = crate::bin::all(); assert_eq!(v.len(), n + 1); if a.batches.iter().map(|b| (&b.id, b.state)).eq(v.iter().map(|b| (&b.id, b.state))) { break; } if t.elapsed().as_secs() >= 2 { old += 1; break; } std::thread::sleep(Duration::from_millis(20)); } }
     assert_eq!(old, 0, "times an older list stayed"); a.work.end(); a.pics.end();
 }
+/// What is free on a drive and how large it is, in every language, never cut off. In a narrow left side it is said shorter.
+#[test]
+fn how_large_a_drive_is() {
+    use crate::{app::side::Group, words::{self, Lang}}; let (_g, d) = ground("Large"); crate::theme::load(); let out = d.parent().unwrap().parent().unwrap().join("shots"); fs::create_dir_all(&out).unwrap(); let mut a = App::new(Arc::new(|| {}), 1.0); a.places = vec![("Desktop", d.to_str().unwrap().into())]; a.go(d.to_str().unwrap()); calm(&mut a);
+    a.drives = [("C:\\", 420u64 << 30, 1862u64 << 30), ("D:\\", 5 << 30, 931 << 30), ("E:\\", 88_888 << 30, 98_888 << 30), ("F:\\", 999 << 30, 999 << 30), ("G:\\", 0, 0)].iter().map(|c| crate::work::Drive { at: c.0.into(), free: c.1, all: c.2 }).collect(); a.draw(1180, 760); click(&mut a, Act::Group(Group::Drives), Mods::default(), false);
+    let mut said = |a: &mut App| -> Vec<String> { a.cv.told = Some(vec![]); a.cv.cut.clear(); a.draw(1180, 760); let edge = a.side_wide(a.cv.w); assert!(a.cv.cut.iter().all(|c| !c.0.contains('/') && !c.0.contains("GB")), "{} {:?}", a.wide.side, a.cv.cut); a.cv.told.take().unwrap().into_iter().filter(|t| t.0.x < edge && ["GB", "ГБ", "TB", "ТБ", " B", " Б"].iter().any(|u| t.1.contains(u))).map(|t| t.1).collect() };
+    for l in Lang::ALL { words::set(l); a.wide.side = 196.0; let v = said(&mut a); assert_eq!(v.len(), 5, "{v:?}"); let full = |f: u64, z: u64| fill!("{a} free of {b}||a drive", a = crate::list::size(f << 30), b = crate::list::size(z << 30)); println!("{} {v:?}", l.tag()); assert_eq!(v[..4], [full(420, 1862), full(5, 931), full(88_888, 98_888), full(999, 999)]); assert_eq!(v[4], fill!("{s} free", s = crate::list::size(0))); shot(&mut a, &out, &format!("drives {}", l.tag()));
+        a.wide.side = 150.0; assert_eq!(said(&mut a), v, "a screen reader hears all of it"); shot(&mut a, &out, &format!("narrow {}", l.tag())); }
+    words::set(Lang::En); a.wide.side = 440.0; assert_eq!(said(&mut a)[0], "420 GB free of 1.81 TB");
+    // One among the places has a single line for its letter and this.
+    a.wide.side = 196.0; a.draw(1180, 760); let at = |a: &App, x: Act| a.hits.iter().find(|h| h.1 == x).unwrap().0; let to = at(&a, Act::Go(d.to_str().unwrap().into())); let r = at(&a, Act::Go("C:\\".into())); a.press(r.x + 20, r.y + 10, Mods::default(), false); a.moved(to.x + 30, to.y + 4); a.release(); let v = said(&mut a); println!("   place {v:?}"); assert_eq!(v[0], "420 GB free of 1.81 TB"); shot(&mut a, &out, "drives place");
+}
+
 /// The left side: any order, folded, taken off and brought back, and it stays that way.
 #[test]
 fn the_left_side() {

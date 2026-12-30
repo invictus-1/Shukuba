@@ -987,6 +987,7 @@
  "With one of each, {a} would be free.": "Mit je einer davon wären {a} frei.",
  "{a} could be free": "{a} könnten frei sein",
  "{a} each": "je {a}",
+ "{a} free of {b}||a drive": "{a} frei von {b}",
  "{a} of {b}||how much is done": "{a} von {b}",
  "“{a}” stays. {why}": "„{a}“ bleibt. {why}",
  "Delete {n} duplicates?": [

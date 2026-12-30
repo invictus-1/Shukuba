@@ -173,7 +173,7 @@ impl App {
     pub fn side_in(&mut self, r: R) {
         let sc = self.cv.scale; let px = move |v: f32| (v * sc).round() as i32; self.side.settle(&self.places); let feet: Vec<Line> = self.side.foot.iter().filter_map(|o| self.words_of(o).map(|w| Line::One(o.clone(), w.0, w.1))).collect(); let mut up = self.upper_lines();
         // In a low window the lines move closer together, and what has no room can be rolled to.
-        let n = feet.len() as i32; let high = ((r.h - px(12.0)) / (n + 6)).clamp(px(24.0), px(34.0)); let tall = move |l: &Line| match l { Line::Head(_) => px(28.0), Line::Drive(_) => px(44.0), Line::Word(_) => px(26.0), _ => high.min(px(33.0)) };
+        let n = feet.len() as i32; let high = ((r.h - px(12.0)) / (n + 6)).clamp(px(24.0), px(34.0)); let tall = move |l: &Line| match l { Line::Head(_) => px(28.0), Line::Drive(_) => px(50.0), Line::Word(_) => px(26.0), _ => high.min(px(33.0)) };
         let mut foot = R::new(r.x, r.bottom(), r.w, 0); let mut upper = r; let below = high * n + px(8.0); let split = up.len(); if below <= r.h * 6 / 10 { foot = upper.foot(below); } else { up.extend(feet); return self.side_drawn(r, upper, foot, up, split, vec![], high, tall); }
         self.side_drawn(r, upper, foot, up, split, feet, high, tall)
     }
@@ -189,6 +189,13 @@ impl App {
         self.cv.unclip(old);
     }
     fn act_of(&self, l: &Line) -> Option<Act> { Some(match l { Line::Head(g) => Act::Group(*g), Line::One(_, _, a) => a.clone(), Line::Often(p, true, _) => Act::Run(p.clone()), Line::Often(p, false, _) => Act::Go(p.clone()), Line::Drive(i) => Act::Go(self.drives[*i].at.clone()), Line::Word(_) => return None }) }
+    /// What a drive has left and how large it is, in as many words as there is room for. Second: all the words.
+    fn left_of(&mut self, d: usize, w: i32) -> (String, String) {
+        let (free, all) = (list::size(self.drives[d].free), list::size(self.drives[d].all)); let few = fill!("{s} free", s = free); if self.drives[d].all == 0 { return (few.clone(), few); } let full = fill!("{a} free of {b}||a drive", a = free, b = all);
+        for s in [full.clone(), format!("{free} / {all}")] { if self.cv.width(CAPTION, &s) <= w { return (s, full); } } (few, full)
+    }
+    /// A screen reader says all of it, however short it was drawn.
+    fn in_full(&mut self, s: (String, String)) { if let Some(t) = self.cv.told.as_mut().and_then(|t| t.last_mut()).filter(|t| t.1 == s.0) { t.1 = s.1; } }
     fn side_line(&mut self, b: R, l: Line) {
         let sc = self.cv.scale; let px = move |v: f32| (v * sc).round() as i32; let Some(a) = self.act_of(&l) else { if let Line::Word(s) = l { self.cv.text(CAPTION, R::new(b.x + px(11.0), b.y, b.w - px(14.0), b.h), muted(), s); } return };
         let what = match &l { Line::Head(g) => What::Group(*g), Line::One(o, ..) => What::One(o.clone()), Line::Often(p, ..) => What::Often(p.clone()), _ => { let Act::Go(p) = &a else { return }; What::Drive(p.clone()) } };
@@ -200,10 +207,10 @@ impl App {
         let pinned = matches!(&l, Line::Often(p, ..) if self.pinned(p)); let here = self.page == Page::Folder; let on = match &a { Act::Go(p) => here && self.path == *p, Act::Find(_) => self.page == Page::Find, Act::Bin => self.page == Page::Bin, Act::Space(_) => self.page == Page::Space, Act::Problems => self.page == Page::Problems, Act::Settings => self.page == Page::Settings, _ => false };
         if on || hot { self.cv.round(b, 7.0, if on { chosen() } else { hover() }); } if pinned { let s = px(12.0); self.cv.icon(path::PIN, b.right() - px(9.0) - s, b.y + (b.h - s) / 2, s, if on || hot { road() } else { faint() }); } let room = b.w - if pinned { px(64.0) } else { px(44.0) }; let k = px(17.0); let mark = |m: Hue| if gone { faint() } else { sign(m) };
         if let Line::Drive(i) = l {
-            let (at, free, all) = { let d = &self.drives[i]; (d.at.clone(), d.free, d.all.max(1)) }; self.cv.icon(super::super::draw::DRIVE, b.x + px(11.0), b.y + px(7.0), k, mark(Hue::Third)); let l = R::new(b.x + px(38.0), b.y + px(4.0), b.w - px(49.0), px(22.0)); self.cv.text(BODY, l, words, &at[..2]); self.cv.text_r(CAPTION, l, muted(), &fill!("{s} free", s = list::size(free)));
-            let g = R::new(l.x, b.y + px(31.0), l.w, px(4.0)); self.cv.round(g, 2.0, line()); let used = ((all - free.min(all)) as f64 / all as f64 * g.w as f64) as i32; if used > 0 { self.cv.round(R::new(g.x, g.y, used.max(px(4.0)), g.h), 2.0, if free < all / 20 { bad() } else if free < all / 7 { more(Hue::Second) } else { more(Hue::Third) }); } return;
+            let (at, free, all) = { let d = &self.drives[i]; (d.at.clone(), d.free, d.all.max(1)) }; self.cv.icon(super::super::draw::DRIVE, b.x + px(11.0), b.y + px(5.0), k, mark(Hue::Third)); let l = R::new(b.x + px(38.0), b.y + px(3.0), b.w - px(49.0), px(20.0)); self.cv.text(BODY, l, words, &at[..2]);
+            let s = self.left_of(i, l.w); self.cv.text(CAPTION, R::new(l.x, b.y + px(29.0), l.w, px(18.0)), muted(), &s.0); self.in_full(s); let g = R::new(l.x, b.y + px(24.0), l.w, px(4.0)); self.cv.round(g, 2.0, line()); let used = ((all - free.min(all)) as f64 / all as f64 * g.w as f64) as i32; if used > 0 { self.cv.round(R::new(g.x, g.y, used.max(px(4.0)), g.h), 2.0, if free < all / 20 { bad() } else if free < all / 7 { more(Hue::Second) } else { more(Hue::Third) }); } return;
         }
-        if let What::One(One::Path(p)) = &self.side.at.last().unwrap().1 { if let Some(f) = self.drives.iter().find(|d| same(&d.at, p)).map(|d| d.free) { self.cv.text_r(CAPTION, R::new(b.x + px(38.0), b.y, b.w - px(49.0), b.h), muted(), &fill!("{s} free", s = list::size(f))); } }
+        if let What::One(One::Path(p)) = &self.side.at.last().unwrap().1 { if let Some(i) = self.drives.iter().position(|d| same(&d.at, p)) { let w = b.w - px(57.0) - self.cv.width(BODY, &p[..2]); let s = self.left_of(i, w); self.cv.text_r(CAPTION, R::new(b.x + px(38.0), b.y, b.w - px(49.0), b.h), muted(), &s.0); self.in_full(s); } }
         // Windows' folders have a sign of their own, each in its colour. An empty one is a folder like any other.
         let (icon, m, name) = match l { Line::Often(p, true, n) => { let kind = list::kind_of(&p.to_lowercase()); let low = p.to_lowercase(); let own = crate::pics::signed(list::end(&low)).then(|| (p.clone(), 0, 0, (k, k))); self.emblem(&low, own, kind, R::new(b.x + px(11.0), b.y + (b.h - k) / 2, k, k), if gone { faint() } else { super::super::draw::tone(kind) }, gone); self.cv.text(BODY, R::new(b.x + px(38.0), b.y, room, b.h), words, &n); return; } Line::Often(_, _, n) => ("", Hue::Folder, n), Line::One(o, n, _) => { let (i, m) = match &o {
             One::Known(s) => match s.as_str() { "Home" => (super::super::draw::HOME, Hue::Second), "Desktop" => (path::DESK, Hue::Third), "Downloads" => (path::UPDATE, Hue::Making), "Documents" => (path::NOTE, Hue::Code), "Pictures" => (path::PICTURE, Hue::Picture), "Music" => (path::SOUND, Hue::Sound), "Videos" => (path::FILM, Hue::Film), _ => ("", Hue::Folder) },

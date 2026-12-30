@@ -950,6 +950,7 @@
  "With one of each, {a} would be free.": "それぞれ1つにすると{a}空きます。",
  "{a} could be free": "{a}空けられます",
  "{a} each": "各{a}",
+ "{a} free of {b}||a drive": "空き {a} / {b}",
  "{a} of {b}||how much is done": "{a} / {b}",
  "“{a}” stays. {why}": "「{a}」は残ります。{why}",
  "Delete {n} duplicates?": [

@@ -950,6 +950,7 @@
  "With one of each, {a} would be free.": "하나씩만 남기면 {a}이(가) 비워집니다.",
  "{a} could be free": "{a} 비울 수 있음",
  "{a} each": "각 {a}",
+ "{a} free of {b}||a drive": "{b} 중 {a} 남음",
  "{a} of {b}||how much is done": "{a} / {b}",
  "“{a}” stays. {why}": "“{a}”은(는) 남습니다. {why}",
  "Delete {n} duplicates?": [

@@ -950,6 +950,7 @@
  "With one of each, {a} would be free.": "各留一个可释放 {a}。",
  "{a} could be free": "可释放 {a}",
  "{a} each": "每个 {a}",
+ "{a} free of {b}||a drive": "{a} 可用，共 {b}",
  "{a} of {b}||how much is done": "{a} / {b}",
  "“{a}” stays. {why}": "“{a}”会保留。{why}",
  "Delete {n} duplicates?": [

@@ -1024,6 +1024,7 @@
  "With one of each, {a} would be free.": "Если оставить по одному, освободится {a}.",
  "{a} could be free": "Можно освободить {a}",
  "{a} each": "по {a}",
+ "{a} free of {b}||a drive": "{a} своб. из {b}",
  "{a} of {b}||how much is done": "{a} из {b}",
  "“{a}” stays. {why}": "«{a}» остаётся. {why}",
  "Delete {n} duplicates?": [

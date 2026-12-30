@@ -987,6 +987,7 @@
  "With one of each, {a} would be free.": "Con uno de cada quedarían libres {a}.",
  "{a} could be free": "Se podrían liberar {a}",
  "{a} each": "{a} cada uno",
+ "{a} free of {b}||a drive": "{a} libres de {b}",
  "{a} of {b}||how much is done": "{a} de {b}",
  "“{a}” stays. {why}": "«{a}» se queda. {why}",
  "Delete {n} duplicates?": [

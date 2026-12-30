@@ -73,7 +73,7 @@ const FEW: usize = 200_000;
 /// A drive that can't say what changed on it (USB sticks with exFAT or FAT32 keep no journal) is read each time the search is opened, and again when somebody comes back to the page or presses F5. Only a large one not so often.
 fn keep(s: &Shared, i: usize, c: char) {
     let set = |how: How, n: Option<Arc<RwLock<Names>>>| { let mut p = s.places.lock().unwrap(); if p[i].how == How::Gone { return; } p[i].how = how; if n.is_some() { p[i].names = n; } drop(p); s.turn.fetch_add(1, AcqRel); (s.wake)(); };
-    let home = bin::home(); let mut list = Names::load(home, c).map(|mut n| { let (j, at) = n.upto(); n.hear(ear::heard(c, j, at)); Arc::new(RwLock::new(n)) }); let gone = s.places.lock().unwrap()[i].walk.clone(); let mut took = Duration::ZERO; let mut tried: Option<Instant> = None; let (mut fresh, mut still, mut left) = (false, false, false); let mut walked: Option<Instant> = None; let mut again = s.again.load(Acquire);
+    let home = bin::home(); /* What was still in use the last time. */ crate::kept::sweep(&names::file(&home, c)); let mut list = Names::load(home, c).map(|mut n| { let (j, at) = n.upto(); n.hear(ear::heard(c, j, at)); Arc::new(RwLock::new(n)) }); let gone = s.places.lock().unwrap()[i].walk.clone(); let mut took = Duration::ZERO; let mut tried: Option<Instant> = None; let (mut fresh, mut still, mut left, mut away) = (false, false, false, false); let mut walked: Option<Instant> = None; let mut again = s.again.load(Acquire);
     if let Some(l) = &list { let n = l.read().unwrap(); fresh = n.follows(); if !fresh && !n.has_journal() && n.len() > FEW && !old(home, c, AGE) { fresh = true; still = true; walked = Some(Instant::now()); } drop(n); set(if still { How::Still } else if fresh { How::Ready } else { How::Older }, Some(l.clone())); }
     while !s.over.load(Acquire) && !gone.stop.load(Acquire) {
         let a = s.again.load(Acquire); if a != again { again = a; fresh = false; }
@@ -81,13 +81,15 @@ fn keep(s: &Shared, i: usize, c: char) {
             if !s.seen.load(Acquire) && list.is_some() { thread::sleep(Duration::from_millis(300)); continue; }
             set(if list.is_some() { How::Older } else { How::First }, None); let w = s.places.lock().unwrap()[i].walk.clone(); w.count.store(0, Relaxed); let begun = Instant::now();
             match Names::read(c, &format!("{c}:\\"), &w, 8) {
-                Ok(n) => { let n = Arc::new(RwLock::new(n)); set(How::Older, Some(n.clone())); took = begun.elapsed(); still = names::follow(&n).is_none(); let n = put_by(&n, home).unwrap_or(n); list = Some(n.clone()); fresh = true; left = false; walked = Some(Instant::now()); set(if still { How::Still } else { How::Ready }, Some(n)); }
-                Err(names::Not::Stopped) => return, Err(_) if gone.stop.load(Acquire) && !unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() } >> (c as u8 - b'A') & 1 != 0 => return, Err(e) => { note(Problem::Names, match e { names::Not::Code(k) => Detail::System(k as i32), _ => Detail::None }); set(if list.is_some() { How::Still } else { How::Failed }, None); return; }
+                Ok(n) => { let n = Arc::new(RwLock::new(n)); set(How::Older, Some(n.clone())); took = begun.elapsed(); still = names::follow(&n).is_none(); let n = if gone.stop.load(Acquire) { None } else { put_by(&n, home) }.unwrap_or(n); list = Some(n.clone()); fresh = true; left = false; walked = Some(Instant::now()); set(if still { How::Still } else { How::Ready }, Some(n)); }
+                Err(names::Not::Stopped) => return, Err(names::Not::Gone) => { let mut p = s.places.lock().unwrap(); p[i].how = How::Gone; p[i].names = None; drop(p); s.turn.fetch_add(1, AcqRel); (s.wake)(); return; } Err(_) if gone.stop.load(Acquire) && !unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() } >> (c as u8 - b'A') & 1 != 0 => return, Err(e) => { note(Problem::Names, match e { names::Not::Code(k) => Detail::System(k as i32), _ => Detail::None }); set(if list.is_some() { How::Still } else { How::Failed }, None); return; }
             }
         }
+        // Somebody was away for a while, and another drive has come under the same letter.
+        if s.seen.load(Acquire) && std::mem::take(&mut away) && list.as_ref().is_some_and(|l| !l.read().unwrap().belongs()) { s.places.lock().unwrap()[i].names = None; list = None; fresh = false; continue; }
         let Some(l) = &list else { return };
         if !s.seen.load(Acquire) {
-            left = true; if !still && l.read().unwrap().changed.load(Relaxed) && worth(home, c) { let n = put_by(l, home); if let Some(n) = n { list = Some(n.clone()); set(How::Ready, Some(n)); } }
+            left = true; away = true; if !still && l.read().unwrap().changed.load(Relaxed) && worth(home, c) { let n = put_by(l, home); if let Some(n) = n { list = Some(n.clone()); set(How::Ready, Some(n)); } }
         } else if still { if left && walked.is_none_or(|t| t.elapsed() > (took * 20).clamp(Duration::from_secs(10), AGE)) { fresh = false; continue; } }
         else {
             if tried.is_none_or(|t| t.elapsed() > AGE) && l.read().unwrap().littered(300_000) { let n = put_by(l, home); tried = Some(Instant::now()); if let Some(n) = n { list = Some(n.clone()); set(How::Ready, Some(n)); continue; } }

@@ -101,6 +101,8 @@ pub(crate) fn since(h: &Handle, id: u64, at: &mut i64) -> Option<HashSet<u64>> {
 } }
 
 /// The number a drive got when it was formatted. 0 if there is none.
+/// Whether it is still the drive with this journal, or without one the drive with this number.
+fn same_drive(letter: char, journal_id: u64, number: i64) -> bool { if journal_id == 0 { serial(letter) == number } else { top_of(letter).ok().as_ref().and_then(journal).is_some_and(|j| j.UsnJournalID == journal_id) } }
 fn serial(letter: char) -> i64 { let mut n = 0; unsafe { GetVolumeInformationW(safe::wide(&format!("{letter}:\\")).as_ptr(), null_mut(), 0, &mut n, null_mut(), null_mut(), null_mut(), 0) }; n as i64 }
 /// How a drive is formatted, if its names can be listed: in or on this PC, not one of another PC, not a disc. USB sticks mostly have exFAT or FAT32.
 pub fn formatted(letter: char) -> Option<String> { unsafe { let p = safe::wide(&format!("{letter}:\\")); if !matches!(GetDriveTypeW(p.as_ptr()), 2 | 3) { return None; } let mut n = [0u16; 32]; if GetVolumeInformationW(p.as_ptr(), null_mut(), 0, null_mut(), null_mut(), null_mut(), n.as_mut_ptr(), 32) == 0 { return None; } let s = String::from_utf16_lossy(&n).trim_end_matches('\0').to_string(); ["NTFS", "ReFS", "exFAT", "FAT32", "FAT"].contains(&s.as_str()).then_some(s) } }
@@ -109,7 +111,7 @@ pub fn formatted(letter: char) -> Option<String> { unsafe { let p = safe::wide(&
 #[derive(Default)]
 pub struct Walk { pub count: AtomicUsize, pub stop: AtomicBool }
 #[derive(Debug, PartialEq, Clone, Copy)]
-pub enum Not { Stopped, /** Too many names. */ Full, Code(u32) }
+pub enum Not { Stopped, /** The drive was taken out meanwhile. */ Gone, /** Too many names. */ Full, Code(u32) }
 
 impl Names {
     /// Walks a whole drive, or for the tests everything below one folder.
@@ -117,7 +119,7 @@ impl Names {
         let mut n = Names { letter, ..Default::default() }; let h = safe::follow(top).map_err(|e| Not::Code(e.code()))?;
         if let Some(j) = top_of(letter).ok().as_ref().and_then(journal) { n.journal = j.UsnJournalID; n.at = j.NextUsn; } else { n.at = serial(letter); }
         struct Dirs { id: Vec<u64>, up: Vec<u32>, todo: Vec<(u32, String)> } let dirs = Mutex::new(Dirs { id: vec![number(&h)], up: vec![0], todo: vec![(0, top.trim_end_matches('\\').to_string())] });
-        let (open, full) = (AtomicUsize::new(1), AtomicBool::new(false)); let torn = Mutex::new(vec![]);
+        let (open, full) = (AtomicUsize::new(1), AtomicBool::new(false)); let torn = Mutex::new(vec![]); let missed = Mutex::new(vec![]);
         // The journal only holds so much, and on a busy PC the first walk can take longer than that. So it is listened to all the while.
         let (id, from) = (n.journal, n.at); let mut heard = None;
         let parts: Vec<(Things, Vec<(u32, u32)>, Vec<(u32, u32, u32)>)> = thread::scope(|s| { let ear = s.spawn(|| {
@@ -127,12 +129,14 @@ impl Names {
             safe::calm(); let (mut t, mut kids, mut spans) = (Things::default(), vec![], vec![]); let mut new: Vec<(u32, u64, String)> = vec![];
             while open.load(Acquire) > 0 && !w.stop.load(Relaxed) {
                 let Some((d, p)) = dirs.lock().unwrap().todo.pop() else { thread::sleep(Duration::from_micros(200)); continue }; let from = t.len();
-                let r = names_of(&if d == 0 { format!("{p}\\") } else { p.clone() }).and_then(|h| list(&h, |l| if t.add(d, &l) && l.attr & DIR != 0 && !safe::is_link(l.attr, l.tag) { if let Ok(n) = String::from_utf16(l.name) { new.push((t.len() as u32 - 1, l.id, format!(r"{p}\{n}"))); } })); if r.is_err_and(|w| w.torn()) { torn.lock().unwrap().push(p.clone()); }
+                let r = names_of(&if d == 0 { format!("{p}\\") } else { p.clone() }).and_then(|h| list(&h, |l| if t.add(d, &l) && l.attr & DIR != 0 && !safe::is_link(l.attr, l.tag) { if let Ok(n) = String::from_utf16(l.name) { new.push((t.len() as u32 - 1, l.id, format!(r"{p}\{n}"))); } })); /* It may be called something else by now, or be somewhere else. Then it is asked for by its number afterwards. */ if let Err(e) = r { if e.torn() { torn.lock().unwrap().push(p.clone()); } else if id != 0 { missed.lock().unwrap().push(dirs.lock().unwrap().id[d as usize]); } }
                 spans.push((d, from as u32, (t.len() - from) as u32)); if w.count.fetch_add(t.len() - from, Relaxed) > MOST { full.store(true, Relaxed); w.stop.store(true, Relaxed); }
                 let mut q = dirs.lock().unwrap(); open.fetch_add(new.len(), AcqRel); for (e, id, p) in new.drain(..) { let k = q.id.len() as u32; q.id.push(id); q.up.push(d); kids.push((e, k)); q.todo.push((k, p)); } drop(q); open.fetch_sub(1, AcqRel);
             } (t, kids, spans)
         })).collect(); let r = hs.into_iter().map(|h| h.join().unwrap_or_default()).collect(); heard = ear.join().unwrap_or(None); r });
-        if let Some((v, at)) = heard { n.due = v; n.at = at; }
+        if let Some((v, at)) = heard { n.due = v; n.at = at; } n.due.extend(missed.into_inner().unwrap());
+        // With the drive gone every folder looks empty. That is no list.
+        if !same_drive(letter, id, from) { return Err(Not::Gone); }
         if full.load(Relaxed) { return Err(Not::Full); } if w.stop.load(Relaxed) { return Err(Not::Stopped); }
         let d = dirs.into_inner().unwrap(); let k = d.id.len(); n.id = /* Without a journal nobody asks for a folder by its number, and some drives have none. */ if n.journal == 0 { (1..=k as u64).collect::<Vec<_>>() } else { d.id }.into(); n.up = d.up.into(); n.own = vec![NONE; k].into(); n.first = vec![0; k].into(); n.count = vec![0; k].into(); n.gone = vec![false; k];
         for (t, kids, spans) in parts { let from = n.t.join(t).ok_or(Not::Full)?; for (e, k) in kids { n.own.set(k as usize, from + e); } for (d, a, c) in spans { n.first.set(d as usize, from + a); n.count.set(d as usize, c); } }
@@ -191,7 +195,7 @@ impl Names {
     /// Takes over what was heard while nobody searched, so it goes on from there.
     pub fn hear(&mut self, h: Option<(HashSet<u64>, i64)>) { if !self.due.is_empty() { return; } if let Some((v, at)) = h { self.due.extend(v); self.at = at; } }
     /// Another drive may have come under the same letter: then this is the list of the other one.
-    fn belongs(&self) -> bool { if self.journal == 0 { self.at == serial(self.letter) } else { top_of(self.letter).ok().as_ref().and_then(journal).is_none_or(|j| j.UsnJournalID == self.journal) } }
+    pub fn belongs(&self) -> bool { self.journal != 0 && top_of(self.letter).is_err() || same_drive(self.letter, self.journal, self.at) }
     // ---- kept on the drive ----
 
     /// Once too much in it is only left over from before, it is worth keeping it and opening it again (`anew`).
@@ -260,7 +264,9 @@ pub fn follow(l: &RwLock<Names>) -> Option<bool> {
         let many = todo.len() > 512; let some = todo.split_off(todo.len().saturating_sub(if many { 1024 } else { 64 }));
         let p = if many { thread::scope(|s| { let t: Vec<_> = some.chunks(128).map(|c| { let h = &h; s.spawn(move || { safe::calm(); fetch(h, c) }) }).collect(); t.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect() }) } else { fetch(&h, &some) };
         let new = l.write().unwrap().put(p); todo.extend(new);
-    } let mut n = l.write().unwrap(); n.lost(); n.at = at; n.due.clear(); Some(any)
+    }
+    // Taken out while it was read: what is still due stays due.
+    if any && !same_drive(letter, id, 0) { return None; } let mut n = l.write().unwrap(); n.lost(); n.at = at; n.due.clear(); Some(any)
 }
 /// The number of an open folder on its drive.
 fn number(h: &Handle) -> u64 { unsafe { let mut i: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed(); if GetFileInformationByHandle(h.get(), &mut i) == 0 { 0 } else { (i.nFileIndexHigh as u64) << 32 | i.nFileIndexLow as u64 } } }

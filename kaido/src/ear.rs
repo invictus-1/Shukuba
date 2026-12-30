@@ -35,7 +35,8 @@ impl Heard {
     fn listen(&mut self) -> Option<i64> {
         // A drive that is taken out, or another one with its letter: nothing is lost by that.
         let Some(h) = names::top_of(self.letter).ok() else { return Some(0) }; let Some(j) = names::journal(&h) else { return Some(0) }; if j.UsnJournalID != self.id { return Some(0); }
-        self.room = (j.MaximumSize as i64).max(1 << 20); if j.NextUsn <= self.at { return Some(0); } let was = self.at; self.dirs.extend(names::since(&h, self.id, &mut self.at)?); (self.dirs.len() <= MOST).then_some(self.at - was)
+        self.room = (j.MaximumSize as i64).max(1 << 20); if j.NextUsn <= self.at { return Some(0); } let was = self.at;
+        let Some(v) = names::since(&h, self.id, &mut self.at) else { self.at = was; /* Taken out this very moment: nothing was missed. */ return if names::top_of(self.letter).ok().as_ref().and_then(names::journal).is_some_and(|j| j.UsnJournalID == self.id) { None } else { Some(0) }; }; self.dirs.extend(v); (self.dirs.len() <= MOST).then_some(self.at - was)
     }
 }
 /// One round over all drives that have a list. How long until the next one: soon where much is going on, so that no journal runs over.

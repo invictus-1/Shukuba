@@ -25,7 +25,8 @@ impl Past {
         let b = fs::read(p).ok()?; let n = |i: usize| b.get(i..i + 8).map(|x| u64::from_le_bytes(x.try_into().unwrap())); if b.get(..16)? != HEAD { return None; } let (time, k) = (n(16)?, n(24)? as usize); if k > 50_000_000 || b.len() != 32 + k * 16 { return None; }
         let v: Vec<(u64, u64)> = b[32..].chunks_exact(16).map(|c| (u64::from_le_bytes(c[..8].try_into().unwrap()), u64::from_le_bytes(c[8..].try_into().unwrap()))).collect(); v.windows(2).all(|w| w[0].0 <= w[1].0).then_some(Past { time, v })
     }
-    fn write(&self, p: &Path) -> std::io::Result<()> { let mut b = Vec::with_capacity(32 + self.v.len() * 16); b.extend(HEAD); b.extend(self.time.to_le_bytes()); b.extend((self.v.len() as u64).to_le_bytes()); for (h, s) in &self.v { b.extend(h.to_le_bytes()); b.extend(s.to_le_bytes()); } let t = p.with_extension("new"); fs::write(&t, b)?; fs::rename(&t, p) }
+    /// The one that was there becomes `older`, once this one is written.
+    fn write(&self, p: &Path, older: Option<&Path>) -> std::io::Result<()> { let mut b = Vec::with_capacity(32 + self.v.len() * 16); b.extend(HEAD); b.extend(self.time.to_le_bytes()); b.extend((self.v.len() as u64).to_le_bytes()); for (h, s) in &self.v { b.extend(h.to_le_bytes()); b.extend(s.to_le_bytes()); } let t = p.with_extension("new"); fs::write(&t, b)?; if let Some(o) = older { fs::rename(p, o)?; } fs::rename(&t, p) }
 }
 /// This count as it is kept.
 fn now(t: &Tree, time: u64) -> Past {
@@ -40,7 +41,7 @@ pub fn compare(top: &str, direct: bool, t: &Tree) -> (Option<Past>, impl FnOnce(
 fn at(dir: &Path, name: &str, time: u64, t: &Tree) -> (Option<Past>, impl FnOnce()) {
     let (a, b) = (dir.join(format!("{name}.a")), dir.join(format!("{name}.b"))); let last = Past::read(&a); let old = last.as_ref().is_none_or(|p| p.time > time || time - p.time >= FRESH); let (first, mine) = (last.is_none(), old.then(|| now(t, time)));
     let past = if old { last } else { Past::read(&b).or(last) }; let dir = dir.to_path_buf();
-    (past, move || if let Some(n) = mine { let _ = fs::create_dir_all(&dir); if !first { let _ = fs::rename(&a, &b); } if n.write(&a).is_ok() { tidy(&dir); } })
+    (past, move || if let Some(n) = mine { let _ = fs::create_dir_all(&dir); if n.write(&a, (!first).then_some(b.as_path())).is_ok() { tidy(&dir); } })
 }
 /// Keeps the newest ones.
 fn tidy(dir: &Path) { let Ok(d) = fs::read_dir(dir) else { return }; let mut v: Vec<_> = d.flatten().filter(|e| { let n = e.file_name(); let n = n.to_string_lossy(); n.len() == 27 && n.as_bytes()[..25].iter().all(u8::is_ascii_hexdigit) }).filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect(); v.sort(); let n = v.len().saturating_sub(MOST); for (_, p) in &v[..n] { let _ = fs::remove_file(p); } }

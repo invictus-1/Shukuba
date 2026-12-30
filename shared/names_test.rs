@@ -127,6 +127,18 @@ fn changes_during_the_walk() {
     // The same with the changes held back until after the walk, as the ear would hand them over.
     let n = read(&d); let l = RwLock::new(n); let one = l.read().unwrap().id[0]; fs::write(d.join("only heard.txt"), "x").unwrap(); { let mut n = l.write().unwrap(); let h = top_of(n.letter).ok().unwrap(); n.at = journal(&h).unwrap().NextUsn; n.due.insert(one); let home = d.join("home"); n.save(&home).unwrap(); let c = n.letter; assert!(Names::load(&home, c).is_none_or(|k| k.at == 0)); fs::remove_dir_all(&home).unwrap(); } follow(&l).unwrap(); right(&l.read().unwrap(), &d);
 }
+/// A list only goes with its own drive. If that can't be asked, nobody else's has come either.
+#[test]
+fn a_list_belongs_to_its_drive() {
+    let d = made("whose"); let mut n = read(&d); let (c, id) = (n.letter, n.journal); assert!(id != 0 && n.belongs() && same_drive(c, id, 0) && !same_drive(c, id + 1, 0) && same_drive(c, 0, serial(c)) && !same_drive(c, 0, serial(c) + 1)); n.journal = id + 1; assert!(!n.belongs()); n.journal = 0; assert!(!n.belongs()); n.at = serial(c); assert!(n.belongs());
+    let free = { let m = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() }; ('D'..='Z').rev().find(|x| m >> (*x as u8 - b'A') & 1 == 0).unwrap() }; assert!(!same_drive(free, id, 0)); n.letter = free; n.journal = id; assert!(n.belongs());
+}
+/// Folders get other names and places while the first walk is on. What is in them is still found.
+#[test]
+fn folders_move_during_the_walk() {
+    let d = made("wander"); for i in 0..600 { fs::create_dir_all(d.join(format!("a{i}/x/deep"))).unwrap(); fs::write(d.join(format!("a{i}/x/deep/note.txt")), "x").unwrap(); }
+    for round in 0..6 { let over = AtomicBool::new(false); let l = thread::scope(|s| { s.spawn(|| { for i in (0..600).rev() { if over.load(Relaxed) { break; } let p = d.join(format!("a{i}")); let x = fs::read_dir(&p).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with('x')); if let Some(x) = x { let _ = fs::rename(x.path(), if i % 2 == 0 { p.join(format!("x {round}")) } else { d.join(format!("a{}", (i * 7 + round) % 600)).join(format!("x {round} {i}")) }); } } }); let l = RwLock::new(read(&d)); over.store(true, Relaxed); l }); follow(&l).unwrap(); right(&l.read().unwrap(), &d); }
+}
 /// What a walk costs, with so many at once. Only reads. KAIDO_LOOK: where. Prints numbers only.
 #[test]
 #[ignore]

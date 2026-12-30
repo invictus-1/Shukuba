@@ -48,7 +48,7 @@ Kaidō only deletes what it can bring back. So on drives without NTFS, as most U
 - **Fast, above all.** The menu waits ready-made in memory: about 40 thousandths of a second from the Windows key to the screen. It is a program of its own, so it opens even while Explorer hangs.
 - **Type to find** programs, Windows' settings and files on all NTFS drives. Sums too: `200 + 15%`.
 - **The right mouse button on everything:** as administrator, open with, copy, delete, send to, properties, and what other programs offer, all in Noren's own menu. It knows an installed program from a file that just lies there. Other apps of the suite show up where they fit, if you have them: Shimatsu uninstalls, Zakki edits, Shoko packs, Saihai says what is locking a file.
-- **Three looks:** a curtain, a wide hall, and the classic one with two columns. Pinned programs can be put into groups.
+- **Five looks:** a curtain, a wide hall, the classic one with two columns, and two after the menus of Windows 7 and Windows 10. Pinned programs can be put into groups.
 - **See-through** in ten steps, or not at all. Words stay readable at every step.
 - **Eight themes,** a picture of your own behind the menu, small movements that never make you wait, and the same seven languages as Kaidō.
 - **For the keyboard and for screen readers** as much as for the mouse.
@@ -58,6 +58,10 @@ Kaidō only deletes what it can bring back. So on drives without NTFS, as most U
 | ![Programs, settings and files that begin with har](docs/noren-search.png) | ![The menu of a program, with uninstalling and properties](docs/noren-right-click.png) |
 
 ![The look Hall, with pinned programs in groups](docs/noren-hall.png)
+
+| Retro 7 | Retro 10 |
+|---|---|
+| ![A list of pinned programs beside the folders, on dark glass](docs/noren-retro-7.png) | ![All apps by their letters, beside square tiles](docs/noren-retro-10.png) |
 
 ### A taskbar of its own
 
@@ -69,11 +73,15 @@ Off at first, one switch in the settings. Then Noren's taskbar lies in the place
 - **The right mouse button** shows what a program offers itself, such as "New window" or the pages you visit often, and Noren's own lines below.
 - **The signs beside the clock** in a box that you sort by dragging, sound with the mouse wheel, network, the language you type in, and a clock with seconds if you like.
 - **Its look:** cloths that come down over the program in front, as see-through as you want, with an accent colour of your choice.
+- **What plays now,** with its title: a click stops it and goes on. Can be switched off.
+- **The weather,** off at first. It needs a place that you type in, and asks open-meteo.com for it every half hour. Nothing else is sent.
+- **The battery** of a laptop, and a red number on programs that write how many messages are new into their title.
+- **By keyboard:** Windows + T goes to the programs, Windows + B to the signs beside the clock, and a screen reader reads them out.
 - It steps aside for films and games in full screen.
 
 If it ever fails three times in two minutes, or as soon as you switch it off, Windows' own taskbar is back. Only if every part of Noren is ended by hand at the same moment, in Task Manager for example, nobody is left to bring it back: then start Noren again, or run **Back to Windows.cmd**.
 
-Not in it yet: the battery of a laptop. Quick settings, notifications and the calendar are still Windows' own.
+Quick settings, notifications and the calendar are still Windows' own.
 
 ### In the Start menu's place
 
@@ -89,7 +97,7 @@ The setups aren't signed for Windows, so SmartScreen may warn you the first time
 
 ## Privacy
 
-Nothing is counted, sent or collected. The programs go online for one thing only: to ask GitHub whether there is a newer version, on a click or once a day while you use them. You can switch the daily look off. The problem log stays on your PC, and names of your files never get into it.
+Nothing is counted, sent or collected. The programs go online for two things only. They ask GitHub whether there is a newer version, on a click or once a day while you use them. You can switch the daily look off. And if you switch on the weather in Noren's taskbar, it asks open-meteo.com for the place you typed in, every half hour; it is off at first. The problem log stays on your PC, and names of your files never get into it.
 
 ## Building it
 

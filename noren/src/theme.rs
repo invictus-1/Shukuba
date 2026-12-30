@@ -82,6 +82,9 @@ fn thin(c: u32, n: u32) -> u32 { if n == 0 { return c; } let f = |s: u32| (c >> 
 pub fn ground() -> u32 { thin(bg(), THIN[0].load(Relaxed)) }
 pub fn side() -> u32 { thin(strip(), THIN[1].load(Relaxed)) }
 pub fn sheet() -> u32 { thin(panel(), THIN[2].load(Relaxed)) }
+/// How much may be seen through dark glass with white words on it: never more than through the rest.
+pub fn dark_glass(c: u32) -> u32 { let now_ = THIN[0].load(Relaxed); if now_ == 0 { return 0; } let back = if now().dark { &DARK } else { &LIGHT }; (1..=now_).rev().find(|n| back.iter().all(|b| against(0xffffff, blend(*b, c, *n)) >= 4.5)).unwrap_or(1) }
+pub fn through(c: u32, n: u32) -> u32 { thin(c, n) }
 /// The curtain, above and below.
 pub fn cloth() -> (u32, u32) { let own = accent(index()); if let (Some(c), true) = (own, now().dark) { return ((145..=255).map(|n| mix(c, 0, n)).find(|x| against(SIGNS, *x) >= 4.6).unwrap_or(0), mix(c, bg(), 200)); } if index() == 0 && own.is_none() { (0x1f6f6b, 0x123f45) } else if now().dark { (mix(acc(), 0, 145), mix(acc(), bg(), 200)) } else { (acc(), mix(acc(), 0, 80)) } }
 /// The signs on it.

@@ -57,6 +57,9 @@ pub fn words(w: &Way, path: &str) -> Option<String> { if path.is_empty() || path
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Shoko 0.14.0 puts "Compress to shoko" into its own lines. Noren takes them as they come, so nothing has to know which Shoko it is.
+    #[test]
+    fn shoko_packs_its_own_kind() { let w = Way { words: "Compress to shoko".into(), exe: r"C:\made up\Shoko.exe".into(), args: r#"--pack "%1""#.into() }; assert_eq!(words(&w, r"D:\Pictures\Trips").as_deref(), Some(r#"--pack "D:\Pictures\Trips""#)); assert_eq!(words(&w, "a\"b"), None); }
     #[test]
     fn a_command_in_two() { for (c, a, b) in [(r#""C:\a b\x.exe" --zip "%1""#, r"C:\a b\x.exe", r#"--zip "%1""#), (r"C:\x.exe %1", r"C:\x.exe", "%1")] { assert_eq!(cut(c), Some((a.into(), b.into()))); } assert_eq!(cut("\"never closed"), None); assert_eq!(cut(""), None); }
     #[test]

@@ -1,12 +1,14 @@
-//! What the menu looks like when it opens: three looks, one of which everybody chooses. While one types, each of them turns into the same board (`menu.rs`).
+//! What the menu looks like when it opens: five looks, one of which everybody chooses. While one types, each of them turns into the same board (`menu.rs`).
 use super::*;
 use crate::{recent, theme};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Look { Curtain, Hall, Classic }
+pub enum Look { Curtain, Hall, Classic, /** After the menu of Windows 7. */ Seven, /** After that of Windows 10. */ Ten }
 impl Look {
-    pub const ALL: [Look; 3] = [Look::Curtain, Look::Hall, Look::Classic];
-    pub fn name(self) -> &'static str { match self { Look::Curtain => "Curtain", Look::Hall => "Hall", Look::Classic => "Classic" } }
+    pub const ALL: [Look; 5] = [Look::Curtain, Look::Hall, Look::Classic, Look::Seven, Look::Ten];
+    /// Its pinned ones stand below each other, and it grows with them.
+    pub fn lists(self) -> bool { matches!(self, Look::Classic | Look::Seven) }
+    pub fn name(self) -> &'static str { match self { Look::Curtain => "Curtain", Look::Hall => "Hall", Look::Classic => "Classic", Look::Seven => "Retro 7", Look::Ten => "Retro 10" } }
     pub fn named(n: &str) -> Look { Look::ALL.into_iter().find(|l| l.name() == n).unwrap_or(Look::Curtain) }
 }
 /// Where the pinned ones stand, as if there were room for all of them. `field` is the part one sees.
@@ -15,7 +17,7 @@ pub struct Plan { pub cells: Vec<R>, /** One for each group: all that belongs to
 impl Plan { pub(super) fn step(&self) -> i32 { self.unit.max(1) } }
 /// What a name is being typed for.
 #[derive(Clone, PartialEq, Debug)]
-pub enum Naming { /** A new group, for this pinned one. */ New(String), Old(String) }
+pub enum Naming { /** A new group, for this pinned one. */ New(String), Old(String), /** The place whose weather is shown. */ Town }
 const ROW: f32 = 45.0; const HEADING: f32 = 30.0;
 /// So many files of a program in its little menu.
 const DOCS: usize = 5;
@@ -23,8 +25,8 @@ const DOCS: usize = 5;
 impl Menu {
     /// How large the window should be, before the screen says how much room there is.
     pub fn size(&self) -> (f32, f32) { match self.look {
-        Look::Curtain => (W, H), Look::Hall => (1400.0, 600.0),
-        Look::Classic => { let g = self.groups().len(); (680.0, (self.pins.len() as f32 * ROW + if g > 1 { g as f32 * HEADING } else { 0.0 } + 166.0).clamp(660.0, 1500.0)) }
+        Look::Curtain => (W, H), Look::Hall => (1400.0, 600.0), Look::Ten => (884.0, 660.0),
+        Look::Classic | Look::Seven => { let g = self.groups().len(); (680.0, (self.pins.len() as f32 * ROW + if g > 1 { g as f32 * HEADING } else { 0.0 } + 166.0).clamp(660.0, if self.look == Look::Seven { 780.0 } else { 1500.0 })) }
     } }
 
     // ---- groups ----
@@ -33,12 +35,12 @@ impl Menu {
     pub fn groups(&self) -> Vec<String> { let mut v: Vec<String> = vec![]; if self.pins.iter().any(|p| p.group.is_empty()) { v.push(String::new()); } for p in &self.pins { if !v.contains(&p.group) { v.push(p.group.clone()); } } v }
     /// Each group in one piece.
     pub fn regroup(&mut self) { let g = self.groups(); self.pins.sort_by_key(|p| g.iter().position(|x| *x == p.group)); }
-    fn changed(&mut self) { self.regroup(); self.sel = None; self.jobs.push(Job::Pins(self.pins.clone())); if self.look == Look::Classic { self.jobs.push(Job::Look); } }
+    fn changed(&mut self) { self.regroup(); self.sel = None; self.jobs.push(Job::Pins(self.pins.clone())); if self.look.lists() { self.jobs.push(Job::Look); } }
     pub(super) fn into_group(&mut self, key: &str, g: &str) { if let Some(i) = self.pins.iter().position(|p| p.key == key) { let mut p = self.pins.remove(i); p.group = g.into(); self.pins.push(p); self.changed(); } }
     pub(super) fn apart(&mut self, g: &str) { for p in self.pins.iter_mut().filter(|p| p.group == g) { p.group.clear(); } self.changed(); }
     pub(super) fn named(&mut self, keep: bool) {
         let Some((what, name)) = self.naming.take() else { return }; let name = name.trim().to_string(); if !keep || name.is_empty() { return; }
-        match what { Naming::New(k) => self.into_group(&k, &name), Naming::Old(g) => { for p in self.pins.iter_mut().filter(|p| p.group == g) { p.group = name.clone(); } self.changed(); } }
+        match what { Naming::Town => { self.said = Some((tr("Looking…||for a town").into(), false)); self.jobs.push(Job::Town(name)); } Naming::New(k) => self.into_group(&k, &name), Naming::Old(g) => { for p in self.pins.iter_mut().filter(|p| p.group == g) { p.group = name.clone(); } self.changed(); } }
     }
     pub(super) fn off(&self) -> i32 { (self.scroll * self.plan.unit).min(self.plan.total - self.plan.field.h).max(0) }
     /// Where a pinned one would land: before which, and in which group.
@@ -78,7 +80,7 @@ impl Menu {
 
     // ---- drawing ----
 
-    pub(super) fn home(&mut self, all: R) { match self.look { Look::Curtain => self.at_the_curtain(all), Look::Hall => self.in_the_hall(all), Look::Classic => self.classic(all) } }
+    pub(super) fn home(&mut self, all: R) { match self.look { Look::Curtain => self.at_the_curtain(all), Look::Hall => self.in_the_hall(all), Look::Classic => self.classic(all), Look::Seven => self.seven(all), Look::Ten => self.ten(all) } }
     fn px(&self, v: f32) -> i32 { self.cv.px(v) }
 
     fn at_the_curtain(&mut self, all: R) {
@@ -108,8 +110,7 @@ impl Menu {
     }
     fn classic(&mut self, all: R) {
         let g = self.px(12.0); let mut r = all.inset(g); let mut left = r.lead((r.w * 57 / 100).min(self.px(376.0))); r.lead(self.px(14.0)); if self.behind.is_some() { self.cv.tint(left, c::strip(), 150); } else { self.cv.round(left, 12.0, c::side()); } left = left.inset(self.px(8.0));
-        let s = left.foot(self.px(46.0)); self.search(s, 10.0, tr("Search apps and files")); left.foot(self.px(8.0)); let a = left.foot(self.px(42.0)); let act = Act::Go(View::All); let lit = self.lit(&act); if lit { self.cv.round(a, 9.0, c::tint()); } let k = self.px(12.0); self.cv.icon(GRID, a.x + k, a.y + self.px(11.0), self.px(20.0), c::acc()); self.cv.fit(TEXT, R::new(a.x + self.px(46.0), a.y, a.w - self.px(80.0), a.h), c::acc(), tr("All apps")); self.cv.icon(path::RIGHT, a.right() - self.px(28.0), a.y + self.px(13.0), self.px(16.0), c::acc()); self.spot(a, act);
-        let l = left.foot(self.px(8.0)); self.cv.fill(R::new(l.x + k, l.y + self.px(3.0), l.w - 2 * k, self.px(1.0)), c::edge());
+        self.below_the_list(&mut left);
         self.lay(left, 1, left.w, self.px(ROW), 0); self.pinned(left, true);
         // the right side
         let mut h = r.top(self.px(46.0)); let b = h.tail(self.px(44.0)); let a = Act::Go(View::Set); let lit = self.lit(&a); if lit { self.cv.round(b, 9.0, c::tint()); } self.cv.icon(GEAR, b.x + self.px(12.0), b.y + self.px(13.0), self.px(20.0), if lit { c::acc() } else { c::soft() }); self.spot(b, a); h.lead(self.px(12.0)); let w = self.px(28.0); self.logo(h.x, h.y + (h.h - w) / 2, w); h.lead(w + self.px(11.0)); self.cv.text(STRONG, h, c::ink(), "Noren");
@@ -118,8 +119,53 @@ impl Menu {
         if self.recent_on && !self.recent.is_empty() && r.h > self.px(13.0 + 26.0 + 88.0) { line(self, &mut r); let fit = ((r.h - self.px(26.0)) / self.px(44.0)).min(8) as usize; self.files(&mut r, fit); }
         self.cv.round(p, 10.0, c::side()); let mut p = p; let more = p.tail(self.px(46.0)); for (b, a) in [(p, Act::Power(Power::ShutDown)), (more, Act::Power2)] { let lit = self.lit(&a) || self.down.as_ref() == Some(&a); if lit { self.cv.round(b, 10.0, c::tint()); } self.spot(b, a); }
         self.cv.icon(POWER, p.x + self.px(12.0), p.y + self.px(13.0), self.px(20.0), c::acc()); self.cv.fit(TEXT, R::new(p.x + self.px(46.0), p.y, p.w - self.px(46.0), p.h), c::ink(), tr("Shut down")); self.cv.icon(path::RIGHT, more.x + self.px(15.0), more.y + self.px(15.0), self.px(16.0), c::soft());
-        // Questions and answers need more room than there is on one side.
-        if self.sure.is_some() || self.naming.is_some() || self.said.is_some() { let b = R::new(all.x, all.bottom() - self.px(62.0), all.w, self.px(62.0)); self.spot(b, Act::Nothing); self.feet(b); }
+        self.asks_below(all);
+    }
+    /// The search, and the way to all apps above it.
+    fn below_the_list(&mut self, left: &mut R) {
+        let k = self.px(12.0);
+        let s = left.foot(self.px(46.0)); self.search(s, 10.0, tr("Search apps and files")); left.foot(self.px(8.0)); let a = left.foot(self.px(42.0)); let act = Act::Go(View::All); let lit = self.lit(&act); if lit { self.cv.round(a, 9.0, c::tint()); } self.cv.icon(GRID, a.x + k, a.y + self.px(11.0), self.px(20.0), c::acc()); self.cv.fit(TEXT, R::new(a.x + self.px(46.0), a.y, a.w - self.px(80.0), a.h), c::acc(), tr("All apps")); self.cv.icon(path::RIGHT, a.right() - self.px(28.0), a.y + self.px(13.0), self.px(16.0), c::acc()); self.spot(a, act);
+        let l = left.foot(self.px(8.0)); self.cv.fill(R::new(l.x + k, l.y + self.px(3.0), l.w - 2 * k, self.px(1.0)), c::edge());
+    }
+    /// Questions and answers need more room than there is on one side.
+    fn asks_below(&mut self, all: R) { if self.sure.is_some() || self.naming.is_some() || self.said.is_some() { let b = R::new(all.x, all.bottom() - self.px(62.0), all.w, self.px(62.0)); self.spot(b, Act::Nothing); self.feet(b); } }
+    /// Dark glass in the colour of the curtain, with a light edge in the middle, as it was in fashion then. White is easy to read on all of it.
+    fn gloss(&mut self, r: R) { let top = c::cloth().0; /* See-through it is deeper, so that the words stay readable. */ let top = if c::glass() { theme::mix(top, 0, 90) } else { top }; let n = c::dark_glass(top); let seen = self.behind.is_some(); for y in 0..r.h { let t = y as u32 * 255 / r.h.max(1) as u32; let d = if t < 118 { t / 3 } else { 82 + (t - 118) / 4 }; let x = theme::mix(top, 0, d); let l = R::new(r.x, r.y + y, r.w, 1); if seen { self.cv.tint(l, x, 225); } else { self.cv.fill(l, c::through(x, n)); } } }
+    /// After Windows 7: a light list on dark glass, the places beside it as plain words.
+    fn seven(&mut self, all: R) {
+        const WHITE: u32 = 0xffffff; self.gloss(all); let line = theme::mix(c::cloth().0, WHITE, 150); let mut r = all.inset(self.px(9.0)); let mut left = r.lead((r.w * 60 / 100).min(self.px(390.0))); r.lead(self.px(12.0)); r.tail(self.px(3.0));
+        if self.behind.is_some() { self.cv.tint(left, c::panel(), 215); self.cv.ring(left, 6.0, line, 1.0); } else { self.cv.boxed(left, 6.0, c::panel(), line, 1.0); } left = left.inset(self.px(7.0)); self.below_the_list(&mut left); self.lay(left, 1, left.w, self.px(ROW), 0); self.pinned(left, true);
+        // Our lantern in a frame, where the picture of the account was.
+        let mut h = r.top(self.px(74.0)); let z = self.px(60.0); let f_ = R::new(h.x + self.px(8.0), h.y + self.px(3.0), z, z); let g = h.tail(self.px(40.0)); self.cv.boxed(f_, 7.0, theme::mix(c::cloth().0, 0, 120), line, 1.5); let w = self.px(42.0); self.logo(f_.x + (z - w) / 2, f_.y + (z - w) / 2, w); let t = R::new(f_.right() + self.px(12.0), f_.y, g.x - f_.right() - self.px(12.0), f_.h); self.cv.text(STRONG, t, WHITE, "Noren");
+        let dark = |m: &mut Menu, b: R, a: &Act| if m.lit(a) || m.down.as_ref() == Some(a) { m.cv.boxed(b, 4.0, theme::mix(c::cloth().0, 0, 120), line, 1.0); };
+        let b = R::new(g.x, g.y + self.px(12.0), g.w, self.px(40.0)); let a = Act::Go(View::Set); dark(self, b, &a); self.cv.icon(GEAR, b.x + self.px(10.0), b.y + self.px(10.0), self.px(20.0), WHITE); self.spot(b, a);
+        let p = r.foot(self.px(40.0)); r.foot(self.px(10.0)); for i in 0..self.places.len() { if r.h < self.px(35.0) { break; } let b = r.top(self.px(35.0)); let a = Act::Place(i); dark(self, b, &a); self.cv.fit(TEXT, R::new(b.x + self.px(12.0), b.y, b.w - self.px(18.0), b.h), WHITE, tr(self.places[i].0)); self.spot(b, a); }
+        if self.recent_on && !self.recent.is_empty() && r.h > self.px(12.0 + 26.0 + 64.0) {
+            let l = r.top(self.px(12.0)); self.cv.fill(R::new(l.x + self.px(10.0), l.y + self.px(6.0), l.w - self.px(20.0), 1), line); let t = r.top(self.px(26.0)); self.cv.fit(HEAD, R::new(t.x + self.px(12.0), t.y, t.w - self.px(18.0), t.h), WHITE, tr("Opened last"));
+            for i in 0..self.recent.len().min(8) { if r.h < self.px(32.0) { break; } let b = r.top(self.px(32.0)); let x = self.recent[i].clone(); let a = Act::Recent(i); let busy = self.busy.as_deref() == Some(x.path.as_str()); if busy { self.cv.boxed(b, 4.0, theme::mix(c::cloth().0, 0, 120), WHITE, 1.0); } else { dark(self, b, &a); } self.cv.icon(picture_of(&x.name, x.dir), b.x + self.px(12.0), b.y + self.px(7.0), self.px(18.0), WHITE); self.cv.text(SMALLER, R::new(b.x + self.px(38.0), b.y, b.w - self.px(44.0), b.h), WHITE, if busy { tr("Starting…") } else { &x.name }); self.spot(b, a); }
+        }
+        // The button with its arrow.
+        let mut p = p; let more = p.tail(self.px(38.0)); for (b, a) in [(p, Act::Power(Power::ShutDown)), (more, Act::Power2)] { let on = self.lit(&a) || self.down.as_ref() == Some(&a); self.cv.boxed(b, 4.0, theme::mix(c::cloth().0, 0, if on { 170 } else { 95 }), line, 1.0); self.spot(b, a); }
+        self.cv.fit(TEXT, R::new(p.x + self.px(14.0), p.y, p.w - self.px(20.0), p.h), WHITE, tr("Shut down")); self.cv.icon(path::RIGHT, more.x + self.px(11.0), more.y + self.px(12.0), self.px(16.0), WHITE); self.asks_below(all);
+    }
+    /// After Windows 10: a narrow row of signs, all apps by their letters, and square tiles. Nothing has a round corner.
+    fn ten(&mut self, all: R) {
+        let mut r = all; let mut rail = r.lead(self.px(52.0)); if self.behind.is_some() { self.cv.tint(rail, c::strip(), 150); } else { self.cv.fill(rail, c::side()); } let step = self.px(46.0); let mut said: Option<(R, String)> = None; let mut signs = vec![(rail.top(step), GRID, Act::Go(View::All))];
+        signs.push((rail.foot(step), POWER, Act::Power2)); signs.push((rail.foot(step), GEAR, Act::Go(View::Set))); for i in (0..self.places.len()).rev() { if rail.h < step { break; } signs.push((rail.foot(step), self.places[i].2, Act::Place(i))); }
+        for (b, s, a) in signs { let on = self.lit(&a) || self.down.as_ref() == Some(&a) || self.ring.as_ref() == Some(&a); if on { self.cv.fill(b, c::tint()); if let Some(n) = self.sign(&a) { said = Some((b, n)); } } /* Windows' settings have a wheel there already, ours have our lantern. */ if a == Act::Go(View::Set) { let z = self.px(26.0); self.logo(b.x + (b.w - z) / 2, b.y + (b.h - z) / 2, z); } else { let z = self.px(20.0); self.cv.icon(s, b.x + (b.w - z) / 2, b.y + (b.h - z) / 2, z, if on { c::acc() } else { c::ink() }); } self.spot(b, a); }
+        let mut mid = r.lead(self.px(292.0)); mid.lead(self.px(8.0)); mid.tail(self.px(14.0)); let s = mid.foot(self.px(58.0)); self.search(R::new(s.x + self.px(4.0), s.y + self.px(8.0), s.w - self.px(4.0), self.px(42.0)), 0.0, tr("Search apps and files")); mid.top(self.px(8.0)); if self.recent_on && !self.recent.is_empty() { self.files(&mut mid, 3); mid.top(self.px(6.0)); }
+        self.by_letters(mid); r.top(self.px(14.0)); r.foot(self.px(12.0)); r.tail(self.px(14.0)); r.lead(self.px(4.0)); if self.groups().len() < 2 { let hd = r.top(self.px(28.0)); self.over_pins(hd); }
+        let (t, gap) = (self.px(100.0), self.px(4.0)); let cols = ((r.w + gap) / (t + gap)).max(1); self.lay(r, cols, t, t, gap); self.pinned(r, false);
+        // What a sign means stands beside it: it has no words of its own.
+        if let Some((b, n)) = said.filter(|_| self.small.is_none()) { let w = self.cv.width(TEXT, &n) + self.px(24.0); let q = R::new(b.right() + self.px(4.0), b.y + self.px(6.0), w, b.h - self.px(12.0)); self.cv.shadow(q); self.cv.boxed(q, 0.0, c::btn(), c::edge(), 1.0); self.cv.text_c(TEXT, q, c::ink(), &n); }
+        self.asks_below(all);
+    }
+    /// All apps in a narrow column, rolled by itself.
+    fn by_letters(&mut self, r: R) {
+        let h = self.px(38.0); let fit = (r.h / h).max(1); self.list_most = (self.lines.len() as i32 - fit).max(0); self.list_at = self.list_at.clamp(0, self.list_most); self.list = r; let old = self.cv.clip(r);
+        for (n, i) in (self.list_at as usize..self.lines.len()).take(fit as usize).enumerate() { let b = R::new(r.x, r.y + n as i32 * h, r.w, h); match self.lines[i] { Line::Head(x) => { self.cv.text(HEAD, R::new(b.x + self.px(14.0), b.y, b.w, b.h), c::acc(), &x.to_string()); }
+            Line::App(x) => { let a = Act::App(x); let name = self.apps[x].name.clone(); let busy = self.busy.as_deref() == Some(self.apps[x].key.as_str()); if busy || self.lit(&a) || self.down.as_ref() == Some(&a) { self.cv.fill(b, c::tint()); } let z = self.px(SMALL); self.face(Some(x), &name, R::new(b.x + self.px(8.0), b.y + (h - z) / 2, z, z)); self.cv.text(TEXT, R::new(b.x + self.px(46.0), b.y, b.w - self.px(52.0), h), if busy { c::acc() } else { c::ink() }, if busy { tr("Starting…") } else { &name }); self.spot(b, a); } } }
+        self.cv.unclip(old); if self.list_most > 0 { let z = (r.h * fit / self.lines.len().max(1) as i32).max(self.px(24.0)); self.cv.fill(R::new(r.right() + self.px(6.0), r.y + (r.h - z) * self.list_at / self.list_most, self.px(3.0), z), c::edge()); }
     }
 
     // ---- their parts ----
@@ -150,6 +196,11 @@ impl Menu {
         for (i, h) in self.plan.heads.clone().into_iter().enumerate() { let b = to(h); if b.y >= r.bottom() || b.bottom() <= r.y { continue; } let a = Act::Group(i); let g = groups[i].clone(); let mine = land.is_some_and(|l| l.1 == i) || self.lit(&a) && !g.is_empty(); let x = if list { self.px(12.0) } else { 0 }; let t = R::new(b.x + x, b.y, b.w - x, b.h); let name = if g.is_empty() { tr("Pinned") } else { &g }; self.cv.text(HEAD, t, if mine { c::acc() } else if self.look == Look::Hall { c::ink() } else { c::soft() }, name); if !g.is_empty() { let w = self.cv.width(HEAD, name) + self.px(8.0); self.spot(R::new(t.x, t.y, w.min(t.w), t.h), a); } }
         for i in 0..self.pins.len() {
             let b = to(self.plan.cells[i]); if b.y >= r.bottom() || b.bottom() <= r.y { continue; } let p = self.pins[i].clone(); let app = self.at.get(&p.key).copied(); let a = Act::Pin(i); let busy = self.busy.as_deref() == Some(p.key.as_str()); let down = self.down.as_ref() == Some(&a); let col = if app.is_some() || self.apps.is_empty() { c::ink() } else { c::soft() }; let rad = if list { 9.0 } else { 11.0 };
+            // A square one of cloth, with its name at the lower left.
+            if self.look == Look::Ten {
+                if self.behind.is_some() { self.cv.tint(b, c::cloth().0, 225); } else { self.cv.fill(b, c::cloth().0); } self.spot(b, a.clone()); if busy || self.sel == Some(i) { self.cv.ring(b, 0.0, c::ink(), 2.0); } else if down || self.lit(&a) || land.is_some_and(|l| l.2 && l.0 == i) { self.cv.ring(b, 0.0, c::acc(), 2.0); }
+                let s = self.px(ICON); if from != Some(i) { let g = if down { self.px(3.0) } else { 0 }; self.face(app, &p.name, R::new(b.x + (b.w - s) / 2, b.y + self.px(20.0), s, s).inset(g)); } self.cv.text(TILE, R::new(b.x + self.px(8.0), b.bottom() - self.px(26.0), b.w - self.px(12.0), self.px(20.0)), c::SIGNS, if busy { tr("Starting…") } else { &p.name }); continue;
+            }
             if busy || down { self.cv.boxed(b, rad, c::tint(), c::acc(), 1.5); } else if self.sel == Some(i) { self.cv.boxed(b, rad, c::tint(), c::acc(), 1.5); } else if self.lit(&a) || self.lit(&Act::Arrow(i)) { self.cv.round(b, rad, c::tint()); }
             if land.is_some_and(|l| l.2 && l.0 == i) { if list { self.cv.fill(R::new(b.x + self.px(8.0), b.y, b.w - self.px(16.0), self.px(2.0)), c::acc()); } else { self.cv.round(R::new(b.x - self.px(3.0), b.y + self.px(8.0), self.px(3.0), b.h - self.px(16.0)), 1.5, c::acc()); } }
             self.spot(b, a);
@@ -178,17 +229,19 @@ impl Menu {
         self.cv.words(font, R::new(r.x, r.y + (r.h - h) / 2, r.w, h), col, font.px * 1.36, s);
     }
     pub(super) fn question(&self) -> Option<&'static str> { self.sure.map(|p| match p { Power::Restart => tr("Restart now? Programs with unsaved work will ask first."), Power::SignOut => tr("Sign out now? Programs with unsaved work will ask first."), _ => tr("Shut down now? Programs with unsaved work will ask first.") }) }
-    fn feet(&mut self, r: R) {
+    /// What the name is for that is being typed.
+    pub(super) fn asked_name(&self) -> &'static str { if matches!(self.naming, Some((Naming::Town, _))) { tr("Town or city") } else { tr("Name of the group") } }
+    pub(super) fn feet(&mut self, r: R) {
         self.cv.fill(r, c::sheet()); self.cv.fill(R::new(r.x, r.y, r.w, self.px(1.0)), c::edge()); let mut r = R::new(r.x + self.px(20.0), r.y, r.w - self.px(40.0), r.h);
         let two = |m: &mut Menu, r: &mut R, v: [(&str, Act, bool); 2]| for (t, a, main) in v { let w = m.cv.width(STRONG, t) + m.px(36.0); let b = r.tail(w); let b = R::new(b.x, b.y + m.px(11.0), b.w, b.h - m.px(22.0)); let lit = m.lit(&a); if main { m.cv.round(b, 9.0, if lit { c::ink() } else { c::acc() }); } else { m.cv.boxed(b, 9.0, if lit { c::tint() } else { c::btn() }, c::edge(), 1.0); } m.cv.text_c(STRONG, b, if main { if lit { c::bg() } else { c::on() } } else { c::ink() }, t); m.spot(b, a); r.tail(m.px(10.0)); };
         if let Some((_, name)) = self.naming.clone() {
-            two(self, &mut r, [(tr("Cancel"), Act::Name(false), false), (tr("Keep||a name"), Act::Name(true), true)]); let w = self.cv.text(TEXT, r, c::soft(), tr("Name of the group")); r.lead(w + self.px(14.0)); let b = R::new(r.x, r.y + self.px(10.0), r.w.min(self.px(320.0)), r.h - self.px(20.0)); self.field = b; self.cv.boxed(b, 9.0, c::bg(), c::acc(), 1.0); let t = R::new(b.x + self.px(12.0), b.y, b.w - self.px(24.0), b.h);
+            two(self, &mut r, [(tr("Cancel"), Act::Name(false), false), (tr("Keep||a name"), Act::Name(true), true)]); let w = self.cv.text(TEXT, r, c::soft(), self.asked_name()); r.lead(w + self.px(14.0)); let b = R::new(r.x, r.y + self.px(10.0), r.w.min(self.px(320.0)), r.h - self.px(20.0)); self.field = b; self.cv.boxed(b, 9.0, c::bg(), c::acc(), 1.0); let t = R::new(b.x + self.px(12.0), b.y, b.w - self.px(24.0), b.h);
             let old = self.cv.clip(t); let w = self.cv.width(TEXT, &name) + if name.ends_with(' ') { self.px(4.0) } else { 0 }; let o = (w - t.w + self.px(4.0)).max(0); self.cv.text(TEXT, R::new(t.x - o, t.y, w + 4, t.h), c::ink(), &name); self.type_line(R::new(t.x - o + w + 1, t.y + self.px(9.0), self.px(1.5), t.h - self.px(18.0))); self.cv.unclip(old); self.caret = (t.x - o + w, t.y + self.px(8.0)); return;
         }
         if let Some(p) = self.sure {
             let (q, y) = (self.question().unwrap_or_default(), match p { Power::Restart => tr("Restart"), Power::SignOut => tr("Sign out"), _ => tr("Shut down") }); /* The one that does nothing lies where the click before was. */ two(self, &mut r, [(tr("Stay here"), Act::No, true), (y, Act::Yes, false)]); self.line(r, c::ink(), q); return;
         }
-        if self.look != Look::Classic {
+        if matches!(self.look, Look::Curtain | Look::Hall) {
             let v = [(POWER, tr("Shut down"), Power::ShutDown), (AGAIN, tr("Restart"), Power::Restart), (OUT, tr("Sign out"), Power::SignOut), (MOON, tr("Sleep"), Power::Sleep), (path::LOCK, tr("Lock"), Power::Lock)];
             // All five the same size, and small enough to stand beside each other.
             let free = r.w - self.px(42.0) - if self.look == Look::Hall { self.cv.width(TEXT, tr("All apps")) + self.px(48.0) } else { 0 }; let mut font = TEXT; while font.px > 11.0 && v.iter().map(|x| self.cv.width(font, x.1) + self.px(58.0)).sum::<i32>() > free { font.px -= 0.5; }
@@ -205,7 +258,7 @@ impl Menu {
     // ---- movement ----
 
     /// Whether anything moves when it opens.
-    pub fn sways(&self) -> bool { self.moves && self.view == View::Home && self.look != Look::Classic && self.small.is_none() && self.drag.is_none() }
+    pub fn sways(&self) -> bool { self.moves && self.view == View::Home && matches!(self.look, Look::Curtain | Look::Hall) && self.small.is_none() && self.drag.is_none() }
     /// One picture of the movement, from 0 to 1. It begins and ends exactly as the menu looks at rest. Says what was drawn anew.
     pub fn sway(&mut self, t: f32) -> Option<R> {
         if !self.sways() { return None; } let t = (t.clamp(0.0, 1.0) * std::f32::consts::PI).sin(); let t = if t < 0.001 { 0.0 } else { t }; let n = self.spots.len(); let told = self.cv.told.take(); // those words are known
@@ -220,8 +273,8 @@ impl Menu {
         self.most = ((end - y - r.h).max(0) + step - 1) / step; self.scroll = self.scroll.clamp(0, self.most); if self.most > 0 { let h = r.h * r.h / (end - y).max(1); self.cv.round(R::new(r.right() + self.px(6.0), r.y + (r.h - h) * self.scroll / self.most, self.px(5.0), h), 2.0, c::edge()); }
     }
     fn choose(&mut self, r: &mut R) {
-        let k = self.px(74.0); let gap = self.px(6.0); let mut b = r.top(self.px(42.0)); let l = b.lead(k); self.cv.fit(TEXT, R::new(l.x, l.y, l.w - gap, l.h), c::ink(), tr("Look||settings: curtain, hall or classic")); let w = (b.w - 2 * gap) / 3;
-        for (i, x) in Look::ALL.into_iter().enumerate() { let c = R::new(b.x + i as i32 * (w + gap), b.y, w, b.h); let a = Act::Look(x); let on = self.look == x; self.cv.boxed(c, 9.0, if on { c::tint() } else if self.lit(&a) { c::btn() } else { c::sheet() }, if on { c::acc() } else { c::edge() }, if on { 1.5 } else { 1.0 }); self.cv.fit_c(TEXT, c, c::ink(), tr(x.name())); self.spot(c, a); } r.top(self.px(8.0));
+        let k = self.px(74.0); let gap = self.px(6.0); let mut b = r.top(self.px(42.0)); let l = b.lead(k); self.cv.fit(TEXT, R::new(l.x, l.y, l.w - gap, l.h), c::ink(), tr("Look||settings: curtain, hall or classic")); let n = if b.w < self.px(560.0) { 3 } else { 5 }; let w = (b.w - (n - 1) * gap) / n; if n == 3 { r.top(self.px(48.0)); }
+        for (i, x) in Look::ALL.into_iter().enumerate() { let i = i as i32; let c = R::new(b.x + i % n * (w + gap), b.y + i / n * self.px(48.0), w, b.h); let a = Act::Look(x); let on = self.look == x; self.cv.boxed(c, 9.0, if on { c::tint() } else if self.lit(&a) { c::btn() } else { c::sheet() }, if on { c::acc() } else { c::edge() }, if on { 1.5 } else { 1.0 }); self.cv.fit_c(TEXT, c, c::ink(), tr(x.name())); self.spot(c, a); } r.top(self.px(8.0));
         let per = if r.w < self.px(740.0) { 4 } else { 8 }; let w = (r.w - k - (per - 1) * gap) / per;
         for (n, line) in (0..8usize).collect::<Vec<_>>().chunks(per as usize).enumerate() { let mut b = r.top(self.px(38.0)); let l = b.lead(k); if n == 0 { self.cv.fit(TEXT, R::new(l.x, l.y, l.w - gap, l.h), c::ink(), tr("Colours")); } for (j, &i) in line.iter().enumerate() { let q = R::new(b.x + j as i32 * (w + gap), b.y, w, b.h); let a = Act::Theme(i); let (bg, ink, road) = theme::sample(i); let on = theme::index() == i; self.cv.boxed(q, 9.0, bg, if on || self.lit(&a) { c::acc() } else { c::edge() }, if on { 2.0 } else { 1.0 }); let d = self.px(9.0); self.cv.round(R::new(q.x + self.px(9.0), q.y + (q.h - d) / 2, d, d), 4.5, road); self.cv.fit(TILE, R::new(q.x + self.px(24.0), q.y, q.w - self.px(28.0), q.h), ink, tr(theme::ALL[i].name)); self.spot(q, a); } r.top(gap); } r.top(self.px(2.0));
         self.accents_(r, k); self.steps_(r, k); let shut = !self.clear || self.behind.is_some(); if shut { let mut b = r.top(self.px(20.0)); b.lead(k); self.cv.fit(TILE, b, c::soft(), if self.behind.is_some() { tr("Not together with a picture of your own behind the menu.") } else if !crate::blurs() { tr("Only from Windows 11, version 22H2, on.") } else { tr("Switched off in Windows' settings, under Colours.") }); } r.top(self.px(6.0));
@@ -248,10 +301,12 @@ impl Menu {
         r.top(self.px(10.0));
     }
     fn switches_(&mut self, r: &mut R) {
-        for (t, sub, a, on) in [(tr("The Windows key opens Noren"), tr("Ctrl + Esc opens what it always did."), Act::Key, self.key_on), (tr("The Start button opens Noren"), tr("The right mouse button there does what it always did."), Act::Button, self.button_on), (tr("Noren's own taskbar"), if self.bar_aside && !self.bar_on { tr("Only with Windows' taskbar at the lower edge. Move it there first.") } else { tr("New, and still being tried. Windows' own comes back as soon as ours ends.") }, Act::Bar, self.bar_on), (tr("Seconds on the clock"), tr("On Noren's own taskbar."), Act::Seconds, self.seconds), (tr("Typing finds files on all drives"), tr("By a list of their names, shared with Kaidō. No file is opened for it."), Act::Files, self.files_on), (tr("Show the files opened last"), tr("Windows keeps that list. Noren only reads it."), Act::RecentOn, self.recent_on), (tr("Movement"), tr("Small ones, when it opens, closes and changes. Cut short when the PC can't keep up."), Act::Moves, self.moves), (tr("Your own picture behind the menu"), if self.behind.is_some() { tr("Switched off, Noren's copy of it is gone. The picture itself stays.") } else { tr("Find one by typing its name, then choose it with the right mouse button.") }, Act::Behind, self.behind.is_some()), (tr("Look for updates once a day"), tr("While you use Noren. It asks GitHub and only tells you. Nothing is downloaded without a click."), Act::Daily, self.daily), (tr("Start with Windows"), tr("Right after signing in. The only thing Noren changes in Windows."), Act::SignIn, self.sign_in)] {
-            if a == Act::Seconds && !self.bar_on { continue; }
+        let place: String = self.town.chars().take(24).collect(); let sky = if self.weather { fill!("{p}. Asks open-meteo.com every half hour, with this place alone.", p = place) } else { tr("Asks open-meteo.com every half hour, with the place you name. Off, nothing is asked.").into() };
+        for (t, sub, a, on) in [(tr("The Windows key opens Noren"), tr("Ctrl + Esc opens what it always did."), Act::Key, self.key_on), (tr("The Start button opens Noren"), tr("The right mouse button there does what it always did."), Act::Button, self.button_on), (tr("Noren's own taskbar"), if self.bar_aside && !self.bar_on { tr("Only with Windows' taskbar at the lower edge. Move it there first.") } else { tr("New, and still being tried. Windows' own comes back as soon as ours ends.") }, Act::Bar, self.bar_on), (tr("Seconds on the clock"), tr("On Noren's own taskbar."), Act::Seconds, self.seconds), (tr("Music on the taskbar"), tr("While something plays. A click stops it and goes on, the wheel makes it louder."), Act::Music, self.music), (tr("Weather on the taskbar"), sky.as_str(), Act::Weather, self.weather), (tr("Typing finds files on all drives"), tr("By a list of their names, shared with Kaidō. No file is opened for it."), Act::Files, self.files_on), (tr("Show the files opened last"), tr("Windows keeps that list. Noren only reads it."), Act::RecentOn, self.recent_on), (tr("Movement"), tr("Small ones, when it opens, closes and changes. Cut short when the PC can't keep up."), Act::Moves, self.moves), (tr("Your own picture behind the menu"), if self.behind.is_some() { tr("Switched off, Noren's copy of it is gone. The picture itself stays.") } else { tr("Find one by typing its name, then choose it with the right mouse button.") }, Act::Behind, self.behind.is_some()), (tr("Look for updates once a day"), tr("While you use Noren. It asks GitHub and only tells you. Nothing is downloaded without a click."), Act::Daily, self.daily), (tr("Start with Windows"), tr("Right after signing in. The only thing Noren changes in Windows."), Act::SignIn, self.sign_in)] {
+            if matches!(a, Act::Seconds | Act::Music | Act::Weather) && !self.bar_on { continue; }
             let b = r.top(self.px(52.0)); let b = R::new(b.x, b.y, b.w, b.h - self.px(5.0)); self.cv.boxed(b, 10.0, if self.lit(&a) { c::btn() } else { c::sheet() }, c::edge(), 1.0); let k = self.px(16.0); self.cv.fit(f(14.0, false), R::new(b.x + k, b.y + self.px(3.0), b.w - self.px(96.0), self.px(21.0)), c::ink(), t); self.cv.fit(TILE, R::new(b.x + k, b.y + self.px(23.0), b.w - self.px(96.0), self.px(19.0)), c::soft(), sub);
             let s = R::new(b.right() - self.px(60.0), b.y + (b.h - self.px(24.0)) / 2, self.px(44.0), self.px(24.0)); self.cv.boxed(s, 12.0, if on { c::acc() } else { c::btn() }, if on { c::acc() } else { c::soft() }, 1.0); let d = self.px(16.0); self.cv.round(R::new(if on { s.right() - d - self.px(4.0) } else { s.x + self.px(4.0) }, s.y + self.px(4.0), d, d), 8.0, if on { c::on() } else { c::soft() }); self.spot(b, a.clone());
+            if a == Act::Weather && on { let b = r.top(self.px(40.0)); let t = tr("Another place …"); let q = R::new(b.x, b.y, self.cv.width(TEXT, t) + self.px(32.0), b.h - self.px(5.0)); let a = Act::Town; self.cv.boxed(q, 9.0, if self.lit(&a) { c::tint() } else { c::btn() }, c::edge(), 1.0); self.cv.text_c(TEXT, q, c::ink(), t); self.spot(q, a); }
             if a == Act::Bar && on { let gap = self.px(6.0); let b = r.top(self.px(40.0)); let w = (b.w - 2 * gap) / 3; for (i, x) in crate::bar::Style::ALL.into_iter().enumerate() { let q = R::new(b.x + i as i32 * (w + gap), b.y, w, b.h - self.px(5.0)); let a = Act::Bars(x); let on = self.style == x; self.cv.boxed(q, 9.0, if on { c::tint() } else if self.lit(&a) { c::btn() } else { c::sheet() }, if on { c::acc() } else { c::edge() }, if on { 1.5 } else { 1.0 }); self.cv.fit_c(TEXT, q, c::ink(), x.name()); self.spot(q, a); } if self.style != crate::bar::Style::Islands { let k = self.px(150.0); self.steps_of(r, k, tr("See-through curtain||settings: of the taskbar"), self.veil, crate::bar::VEILS, Act::Veil); } }
         }
     }

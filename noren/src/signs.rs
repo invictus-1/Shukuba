@@ -19,8 +19,8 @@ pub struct Way { pub part: f32, pub kind: u32 }
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Net { #[default] None, Cable, Air }
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
-pub struct Ears { pub net: Net, /** In hundredths. None: nothing to hear with. */ pub loud: Option<u8>, pub mute: bool }
-static SIGNS: Mutex<Vec<Sign>> = Mutex::new(vec![]); static WAYS: Mutex<Option<HashMap<isize, Way>>> = Mutex::new(None); static NOTES: Mutex<Option<HashMap<isize, Arc<Pic>>>> = Mutex::new(None); static EARS: Mutex<Ears> = Mutex::new(Ears { net: Net::None, loud: None, mute: false });
+pub struct Ears { pub net: Net, /** In hundredths. None: nothing to hear with. */ pub loud: Option<u8>, pub mute: bool, /** How full the battery is, and whether it is being filled. None: there is none. */ pub power: Option<(u8, bool)> }
+static SIGNS: Mutex<Vec<Sign>> = Mutex::new(vec![]); static WAYS: Mutex<Option<HashMap<isize, Way>>> = Mutex::new(None); static NOTES: Mutex<Option<HashMap<isize, Arc<Pic>>>> = Mutex::new(None); static EARS: Mutex<Ears> = Mutex::new(Ears { net: Net::None, loud: None, mute: false, power: None });
 static TO: AtomicIsize = AtomicIsize::new(0); static SAYS: AtomicU32 = AtomicU32::new(0); static SIZE: AtomicU32 = AtomicU32::new(16); static SLOW: AtomicI64 = AtomicI64::new(0); static TOLD: AtomicI64 = AtomicI64::new(0); static SECOND: AtomicBool = AtomicBool::new(false);
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 /// Said once, however much changes until it is heard: a program that never stops changing must not keep the bar from everything else.
@@ -164,12 +164,21 @@ static ASK: OnceLock<mpsc::Sender<Do>> = OnceLock::new();
 pub fn sound(d: Do) { if let Some(a) = ASK.get() { let _ = a.send(d); } }
 /// Which way leads out. Only Windows' own table is asked, nothing is sent.
 fn net() -> Net { unsafe { use windows_sys::Win32::NetworkManagement::IpHelper::*; let mut i = 0; if GetBestInterface(u32::from_ne_bytes([1, 1, 1, 1]), &mut i) != 0 { return Net::None; } let mut r: MIB_IF_ROW2 = std::mem::zeroed(); r.InterfaceIndex = i; if GetIfEntry2(&mut r) != 0 { return Net::None; } if r.Type == 71 { Net::Air } else { Net::Cable } } }
+/// What Windows says about the battery. `NOREN_BATTERY` is for tests: "63" or "63+", it takes the place of a real one.
+fn battery() -> Option<(u8, bool)> { static MADE_UP: OnceLock<Option<(u8, bool)>> = OnceLock::new(); if let Some(b) = *MADE_UP.get_or_init(|| { let s = std::env::var("NOREN_BATTERY").ok()?; Some((s.trim_end_matches('+').parse().ok()?, s.ends_with('+'))) }) { return Some(b); } let mut s: windows_sys::Win32::System::Power::SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() }; if unsafe { windows_sys::Win32::System::Power::GetSystemPowerStatus(&mut s) } == 0 { return None; } full(s.BatteryFlag, s.BatteryLifePercent, s.ACLineStatus) }
+/// 128: no battery. 255: not known. A PC with a cable and without a battery has nothing to show.
+fn full(flag: u8, part: u8, line: u8) -> Option<(u8, bool)> { (flag != 255 && flag & 128 == 0 && part <= 100).then_some((part, line == 1)) }
+/// The number of new things a program says in its title: "(3) Name | …" or "Name (3)". Only beside the program's own name: "(2) notes - Editor" is a file, and a page in a browser isn't the browser.
+pub fn count(title: &str, name: &str) -> u32 {
+    let (t, name) = (title.trim(), name.trim().to_lowercase()); if name.is_empty() { return 0; } let own = |s: &str| s.trim().to_lowercase().strip_prefix(&name).is_some_and(|r| !r.starts_with(char::is_alphanumeric)); let num = |s: &str| { let d = s.trim_end_matches('+'); if d.is_empty() || d.len() > 5 || !d.bytes().all(|b| b.is_ascii_digit()) { 0 } else { d.parse().unwrap_or(0) } };
+    for (a, z) in [('(', ')'), ('[', ']')] { if let Some((n, rest)) = t.strip_prefix(a).and_then(|r| r.split_once(z)) { if own(rest) { return num(n); } } if let Some((rest, n)) = t.strip_suffix(z).and_then(|r| r.rsplit_once(a)) { if rest.trim().to_lowercase() == name { return num(n); } } } 0
+}
 fn listen() { unsafe {
     use windows::Win32::{Media::Audio::{*, Endpoints::*}, System::Com::*}; let _ = CoInitializeEx(None, COINIT_MULTITHREADED); let (tx, rx) = mpsc::channel(); let _ = ASK.set(tx);
     // Another device may be the one in use by now, so it is asked for anew each time. That costs next to nothing.
     let e: Option<IMMDeviceEnumerator> = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok(); let ear = || -> Option<IAudioEndpointVolume> { e.as_ref()?.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?.Activate(CLSCTX_ALL, None).ok() }; let mut turn = 0u32; let mut n = Net::None;
     loop {
-        let v = ear(); if turn % 4 == 0 { n = net(); } turn += 1; let new = Ears { net: n, loud: v.as_ref().and_then(|v| v.GetMasterVolumeLevelScalar().ok()).map(|x| (x * 100.0).round() as u8), mute: v.as_ref().and_then(|v| v.GetMute().ok()).is_some_and(|m| m.as_bool()) };
+        let v = ear(); if turn % 4 == 0 { n = net(); } turn += 1; let new = Ears { net: n, loud: v.as_ref().and_then(|v| v.GetMasterVolumeLevelScalar().ok()).map(|x| (x * 100.0).round() as u8), mute: v.as_ref().and_then(|v| v.GetMute().ok()).is_some_and(|m| m.as_bool()), power: battery() };
         let mut e = lock(&EARS); if *e != new { *e = new; drop(e); news(); } else { drop(e); }
         match rx.recv_timeout(Duration::from_millis(1500)) { Ok(mut d) => loop { if let Some(v) = ear() { match d { Do::Louder(by) => { let a = v.GetMasterVolumeLevelScalar().unwrap_or(0.0); let _ = v.SetMasterVolumeLevelScalar((a + by as f32 / 100.0).clamp(0.0, 1.0), std::ptr::null()); if by > 0 { let _ = v.SetMute(false, std::ptr::null()); } } Do::Mute => { let m = v.GetMute().is_ok_and(|m| m.as_bool()); let _ = v.SetMute(!m, std::ptr::null()); } } } match rx.try_recv() { Ok(x) => d = x, Err(_) => break } }, Err(mpsc::RecvTimeoutError::Timeout) => {} Err(_) => return }
     }
@@ -181,6 +190,10 @@ pub fn made(i: usize, pic: Arc<Pic>) -> Sign { Sign { name: format!("s{i}"), wnd
 mod tests {
     use super::*;
     fn note(id: u32, flags: u32) -> Note { let mut n: Note = unsafe { std::mem::zeroed() }; n.wnd = 7; n.id = id; n.flags = flags; n.call = 0x8001; n.icon = 5; n.tip[0] = b'x' as u16; n }
+    #[test]
+    fn a_battery_or_none() { assert_eq!(full(128, 255, 1), None); assert_eq!(full(255, 50, 1), None); assert_eq!(full(0, 255, 0), None); assert_eq!(full(1, 63, 0), Some((63, false))); assert_eq!(full(9, 100, 1), Some((100, true))); }
+    #[test]
+    fn numbers_in_titles() { for (t, n, c) in [("(3) Lantern | harbour", "Lantern", 3), ("(99+) Lantern", "lantern", 99), ("Lantern (5)", "Lantern", 5), ("[2] Lantern", "Lantern", 2), ("Lantern", "Lantern", 0), ("(2) notes - Editor", "Editor", 0), ("notes (2) - Editor", "Editor", 0), ("(3) Films - Browser", "Browser", 0), ("(x) Lantern", "Lantern", 0), ("(3) Lanterns", "Lantern", 0), ("(123456) Lantern", "Lantern", 0), ("(0) Lantern", "Lantern", 0), ("(3)", "", 0), ("(3", "Lantern", 0), ("(4) 港 app", "港 app", 4)] { assert_eq!(count(t, n), c, "{t}"); } }
     #[test]
     fn never_more_than_so_many() { let mut v = vec![]; for i in 0..200 { take(&mut v, 0, &note(i, 7), |_| None, |_| (String::new(), false)); } assert_eq!(v.len(), 64); for w in 0..20 { for i in 0..64 { let mut n = note(i, 7); n.wnd = 100 + w; take(&mut v, 0, &n, |_| None, |_| (String::new(), false)); } } assert_eq!(v.len(), 512); }
     #[test]

@@ -1,4 +1,4 @@
-# Clicks on the first and the second picture, by turns. Beginning as in peek-test: from an icon with two windows to the second picture, as a hand does it: slanting over the icon beside it, and slowly through the gap. For the version before and this one. Only in the throwaway Windows.
+﻿# Clicks on the first and the second picture, by turns. Beginning as in peek-test: from an icon with two windows to the second picture, as a hand does it: slanting over the icon beside it, and slowly through the gap. For the version before and this one. Only in the throwaway Windows.
 . C:\mine\test-tools.ps1
 Add-Type @'
 using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices; public static class P { delegate bool E(IntPtr h, IntPtr l); [DllImport("user32")] static extern bool EnumWindows(E e, IntPtr l); [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n); [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h); struct R { public int l, t, r, b; } [DllImport("user32")] static extern bool GetWindowRect(IntPtr h, out R r); [DllImport("user32")] public static extern uint GetDpiForSystem(); [DllImport("user32")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
@@ -17,4 +17,4 @@ foreach ($v in 'before', 'noren') {
         Go $ix ($a[3] - 20) 40; Go ([int]($a[0] + ($a[2] - $a[0]) * $part)) ([int](($a[1] + $a[3]) / 2)) 150; Start-Sleep -Milliseconds 60; $there = [bool](Pic); [P]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 30; [P]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 500; $n = [K]::GetForegroundWindow(); $got += "$n"; "     ${v}: picture $(1 + ($i + 1) % 2), there $up $there, in front $n $([K]::Front()), pictures gone $(!(Pic))" }
     Verdict $v ($got[0] -eq $got[2] -and $got[2] -eq $got[4] -and $got[1] -eq $got[3] -and $got[3] -eq $got[5] -and $got[0] -ne $got[1]) 'each picture brings its own window'
 }
-Get-Process Noren -EA 0 | Stop-Process -Force; "$script:bad bad"
+Get-Process Noren -EA 0 | Stop-Process -Force; Get-Process plain, other -EA 0 | Stop-Process -Force; $way = Start-Process cmd '/c ""C:\t\Back to Windows.cmd" quiet"' -WindowStyle Hidden -PassThru; $way.WaitForExit(20000) | Out-Null; Start-Sleep 5; "$script:bad bad"

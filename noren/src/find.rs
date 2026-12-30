@@ -69,7 +69,7 @@ fn client(rx: Receiver<Say>, me: Sender<Say>, heard: Arc<dyn Fn(Reply) + Send + 
 // ---- the helper ----
 
 /// Kaidō's own folder. A test of Noren never gets to the real one.
-fn kaido() -> PathBuf { let v = |n: &str| std::env::var_os(n).map(PathBuf::from); v("KAIDO_HOME").or_else(|| v("NOREN_HOME").map(|p| p.join("Kaido"))).unwrap_or_else(|| v("LOCALAPPDATA").unwrap_or_default().join("Kaido")) }
+pub fn kaido() -> PathBuf { let v = |n: &str| std::env::var_os(n).map(PathBuf::from); v("KAIDO_HOME").or_else(|| v("NOREN_HOME").map(|p| p.join("Kaido"))).unwrap_or_else(|| crate::local().join("Kaido")) }
 /// Where the lists are kept: with Kaidō as long as it keeps lists itself, otherwise with us. So the folder of a Kaidō that was taken away never comes back. Asked anew each time.
 fn place(kaido: PathBuf, ours: PathBuf) -> PathBuf { if std::fs::read_dir(kaido.join("Names")).is_ok_and(|d| d.flatten().any(|f| f.path().extension().is_some_and(|x| x == "names"))) { kaido } else { ours } }
 pub fn lists() -> PathBuf { place(kaido(), crate::home()) }

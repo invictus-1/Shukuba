@@ -253,7 +253,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             let mut r = std::mem::zeroed(); GetClientRect(h, &mut r); access::looked(if r.right > 0 && r.bottom > 0 { with(|a| { roomy(h, a); a.draw(r.right, r.bottom); a.describe() }) } else { None }); return 0;
         }
         // A drive came or went, a stick for example.
-        WM_DEVICECHANGE => { if matches!(w, 0x7 | 0x8000 | 0x8004) { with(|a| { a.work.drives(); if !a.work.courier.busy() { a.work.courier.look(); } }); } return 1; }
+        WM_DEVICECHANGE => { if matches!(w, 0x7 | 0x8000 | 0x8004) { with(|a| { a.work.drives(); /* another one may have the letter now */ if matches!(w, 0x8000 | 0x8004) { a.again(); } if !a.work.courier.busy() { a.work.courier.look(); } }); } return 1; }
         WM_SETFOCUS => { access::front(); return 0; }
         // The menu key, or Shift + F10. A click with the right button has its own way.
         WM_CONTEXTMENU if l as i32 == -1 => { with(|a| a.menu_key()); after(h, true); return 0; }

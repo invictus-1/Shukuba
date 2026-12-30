@@ -2,7 +2,7 @@
 use super::*;
 
 #[derive(Default)]
-pub struct Tab { pub path: String, before: Vec<String>, after: Vec<String>, rows: Vec<Row>, shown: Vec<u32>, by: Option<(By, bool)>, sel: HashSet<u32>, at: usize, anchor: usize, scroll: i32, ask: String, /** It was on its way there. */ next: Option<(String, Way)> }
+pub struct Tab { pub path: String, /** The drive that its list was read from. */ card: Option<bin::Card>, before: Vec<String>, after: Vec<String>, rows: Vec<Row>, shown: Vec<u32>, by: Option<(By, bool)>, sel: HashSet<u32>, at: usize, anchor: usize, scroll: i32, ask: String, /** It was on its way there. */ next: Option<(String, Way)> }
 
 const MOST: usize = 40;
 fn same(a: &str, b: &str) -> bool { a.trim_end_matches('\\').to_lowercase() == b.trim_end_matches('\\').to_lowercase() }
@@ -13,10 +13,10 @@ impl App {
         use std::mem::take; self.named(false); self.menu = None; self.look = None; self.aimed = None; self.grip = None; self.late = None; self.ask_on = false; self.new_ticket(); self.waits = None; self.aim = None; self.wanted = None; self.pics.wish(vec![]);
         // What was found below a folder isn't kept, only the folder.
         if self.deep.take().is_some() { self.ask.clear(); self.bare(); } let next = self.going.take().filter(|g| g.1 != Way::Same);
-        self.tabs[self.tab] = Tab { path: take(&mut self.path), before: take(&mut self.before), after: take(&mut self.after), rows: take(&mut self.rows), shown: take(&mut self.shown), by: Some((self.by, self.down)), sel: take(&mut self.sel), at: self.at, anchor: self.anchor, scroll: self.scroll, ask: take(&mut self.ask), next };
+        self.tabs[self.tab] = Tab { path: take(&mut self.path), card: self.card.take(), before: take(&mut self.before), after: take(&mut self.after), rows: take(&mut self.rows), shown: take(&mut self.shown), by: Some((self.by, self.down)), sel: take(&mut self.sel), at: self.at, anchor: self.anchor, scroll: self.scroll, ask: take(&mut self.ask), next };
     }
     fn take_out(&mut self, i: usize) {
-        let t = std::mem::take(&mut self.tabs[i]); self.tab = i; self.path = t.path; self.before = t.before; self.after = t.after; self.rows = t.rows; self.shown = t.shown; if let Some((b, d)) = t.by { self.by = b; self.down = d; } self.sel = t.sel; self.at = t.at; self.anchor = t.anchor; self.scroll = t.scroll; self.ask = t.ask;
+        let t = std::mem::take(&mut self.tabs[i]); self.tab = i; self.path = t.path; self.card = t.card; self.before = t.before; self.after = t.after; self.rows = t.rows; self.shown = t.shown; if let Some((b, d)) = t.by { self.by = b; self.down = d; } self.sel = t.sel; self.at = t.at; self.anchor = t.anchor; self.scroll = t.scroll; self.ask = t.ask;
         self.dress_folder(); self.cols = 1; self.page = Page::Folder; self.title = true; self.hot = None; match t.next { Some((p, w)) => self.look(&p, w), None => self.again() }
     }
     /// What another program's window can be brought to: this folder, the other tabs, and where one was just before.

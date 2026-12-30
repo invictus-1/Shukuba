@@ -13,12 +13,12 @@ pub struct Group { pub size: u64, pub v: Vec<One> }
 impl Group { /** What there is to gain. */ pub fn spare(&self) -> u64 { self.size * (self.v.len() as u64 - 1) } }
 /// How far it is.
 #[derive(Default)]
-pub struct Live { pub files: AtomicU64, pub shut: AtomicU64, /** What is to be read, and what has been. */ pub all: AtomicU64, pub read: AtomicU64, pub stop: AtomicBool, pub done: AtomicBool, pub took: AtomicU64, pub got: Mutex<Option<Vec<Group>>> }
+pub struct Live { pub files: AtomicU64, pub shut: AtomicU64, /** What is to be read, and what has been. */ pub all: AtomicU64, pub read: AtomicU64, pub stop: AtomicBool, pub done: AtomicBool, pub took: AtomicU64, pub got: Mutex<Option<Vec<Group>>>, /** The drive that is looked through. */ pub card: Mutex<Option<crate::bin::Card>> }
 /// Small ones are left out unless somebody wants them: there are very many, and they hold little.
 pub const LEAST: u64 = 100 * 1024;
 const PART: usize = 64 * 1024;
 
-pub fn find(top: String, least: u64, wake: Wake) -> Arc<Live> { let l = Arc::new(Live::default()); let m = l.clone(); thread::spawn(move || { run(&top, least, &m); wake(); }); l }
+pub fn find(top: String, least: u64, wake: Wake) -> Arc<Live> { let l = Arc::new(Live::default()); let m = l.clone(); thread::spawn(move || { *m.card.lock().unwrap() = crate::safe::exactly(&top).ok().and_then(|h| crate::bin::card_in(&h, &top)); run(&top, least, &m); wake(); }); l }
 
 struct Seen { size: u64, time: i64, dir: u32, at: u32, len: u16 }
 #[derive(Default)]

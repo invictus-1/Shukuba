@@ -76,8 +76,9 @@ The bin never empties by itself. Files whose names aren't proper text can only b
 ## How deleting stays safe
 
 - `src/safe.rs` opens every folder as itself and what is in it through that open folder, never again by its path. A link is deleted as a link and never followed.
-- `src/bin.rs` is the only one that deletes for good, and only what lies in Kaidō's bin under a name Kaidō gave.
-- `may` in `bin.rs` refuses drives, whatever lies directly on a drive, Windows, installed programs, Windows' own folders, Kaidō itself and `D:\生活 Suite`.
+- `src/bin.rs` is the only one that deletes for good: what lies in Kaidō's bin under a name Kaidō gave, and what was asked about on a drive that can't have a bin.
+- `may` in `bin.rs` refuses drives, what Windows keeps directly on a drive (`theirs`), Windows, installed programs, Windows' own folders, Kaidō itself and `D:\生活 Suite`.
+- A drive that can't have a bin (`Card::bare` in `bin.rs`: FAT32, exFAT) is asked about every time, with "Keep it" chosen, and what is deleted there is gone (`burn`). The card is noted when a list is read and stays with that list, in every tab and half: if another stick has the letter by now, nothing is deleted. It has its own worker (`Work::burn`), with progress and Stop. Test: `box-test.py <name> <program with the switch> bare-test.ps1`.
 - `src/shift.rs` renames and moves with one step of Windows each, so nothing is half done, and refuses the same things as `may`.
 - **Files that lie only in a cloud** (`torn` in `safe.rs`): a folder with such stand-ins (OneDrive's "online only") is neither put into the bin nor moved out of its cloud, because the stand-ins would be empty once the cloud forgets them. Kaidō says what to do. A single file is fetched by Windows on the way. Test with a made-up cloud: `cloud-test.ps1`.
 - **Folders on another PC** (`far` and `plain` in `safe.rs`): `\\pc\share` becomes `\\?\UNC\pc\share` for long paths. Opening, copying and the path work there; deleting and anything that would need the bin is refused. **Sticks with FAT or exFAT** don't know two of Windows' newer questions (what kind of link something is, deleting at once), so `kind` and `erase` ask the old way there. Test for both, with a full stick and a small screen: `far-test.ps1`, the only one that gets a network in the throwaway Windows.

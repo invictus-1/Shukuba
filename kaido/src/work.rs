@@ -3,17 +3,19 @@ use crate::{bin::{self, *}, courier::{self, Clash, Courier, Left}, list::{self, 
 use std::{collections::HashSet, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::*}, mpsc::*, Arc, Mutex}, thread::{self, JoinHandle}, time::{Duration, Instant}};
 use windows_sys::Win32::Storage::FileSystem::*;
 
-pub enum Do { /** Into the bin; for good if `good`. */ Away { from: String, items: Vec<Item>, good: bool, wait: Option<JoinHandle<()>> }, Back(Batch), /** Duplicates, from many folders at once, and all of them back again. */ Twins(Vec<crate::twins::Group>), Backs(Vec<Batch>), Give(Vec<Batch>), /** A new place or name, or that taken back. */ Shift { from: String, to: String, v: Vec<(Item, String)>, undo: bool }, Make(String), Unmake(String, String), /** A new file of a kind, and that one into the bin again unless somebody worked on it. */ Blank(String, Arc<crate::kin::Blank>), Unblank(String, String, u64), /** Copied and checked: what was to move leaves its old place, into the bin. */ Settle(courier::Done, courier::Away, courier::Busy), /** Copies into the bin again. What was moved comes back first. */ Uncarry { batches: Vec<Batch>, to: String, tops: Vec<(Item, u64)> }, /** The history of the bin, what is over. */ Forget, Tell }
+pub enum Do { /** Into the bin; for good if `good`. */ Away { from: String, items: Vec<Item>, good: bool, /** For good only from the drive that was asked about. */ card: Option<bin::Card>, wait: Option<JoinHandle<()>> }, Back(Batch), /** Duplicates, from many folders at once, and all of them back again. */ Twins(Vec<crate::twins::Group>), Backs(Vec<Batch>), Give(Vec<Batch>), /** A new place or name, or that taken back. */ Shift { from: String, to: String, v: Vec<(Item, String)>, undo: bool }, Make(String), Unmake(String, String), /** A new file of a kind, and that one into the bin again unless somebody worked on it. */ Blank(String, Arc<crate::kin::Blank>), Unblank(String, String, u64), /** Copied and checked: what was to move leaves its old place, into the bin. */ Settle(courier::Done, courier::Away, courier::Busy), /** Copies into the bin again. What was moved comes back first. */ Uncarry { batches: Vec<Batch>, to: String, tops: Vec<(Item, u64)> }, /** The history of the bin, what is over. */ Forget, Tell }
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Did { Away, Good, Back, Give }
+pub enum Did { Away, Good, /** On a drive without a bin. */ Burnt, Back, Give }
 pub struct Drive { pub at: String, pub free: u64, pub all: u64 }
-pub enum News { Listed(u64, Result<(String, Vec<Row>, Option<Why>), Why>), Did(Did, Report, Duration), Twins(crate::twins::Ended), Bin(Vec<Batch>), Drives(Vec<Drive>), /** Something was freed, or not all of it could be. */ Freed { left: u64 }, Unopened, Shifted { from: String, to: String, r: Shifted, undo: bool, v: Vec<Item> }, Made(String, Result<String, Why>), Unmade(Result<(), Why>), Blank(String, Result<(String, u64), Why>), Unblank(Result<(), Why>), /** From the programs behind the right button. */ Others(crate::others::Said), Clash(Clash), Carried(courier::Done), /** What isn't finished and can go on. */ Lefts(Vec<Left>), Uncarried(bool, Result<(), Why>), Seen(String, crate::look::Seen), /** The key for "Save as" was pressed, for this folder. */ Saved(String, crate::saveas::How) }
+pub enum News { Listed(u64, Result<(String, Vec<Row>, Option<Why>), Why>, Option<bin::Card>), Did(Did, Report, Duration), Twins(crate::twins::Ended), Bin(Vec<Batch>), Drives(Vec<Drive>), /** Something was freed, or not all of it could be. */ Freed { left: u64 }, Unopened, Shifted { from: String, to: String, r: Shifted, undo: bool, v: Vec<Item> }, Made(String, Result<String, Why>), Unmade(Result<(), Why>), Blank(String, Result<(String, u64), Why>), Unblank(Result<(), Why>), /** From the programs behind the right button. */ Others(crate::others::Said), Clash(Clash), Carried(courier::Done), /** What isn't finished and can go on. */ Lefts(Vec<Left>), Uncarried(bool, Result<(), Why>), Seen(String, crate::look::Seen), /** The key for "Save as" was pressed, for this folder. */ Saved(String, crate::saveas::How) }
 /// What is being freed right now.
 #[derive(Clone)]
 pub struct Freeing { pub t: Arc<Tally>, pub all: Option<(u64, u64)> }
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
-pub struct Work { pub courier: Courier, /** The menus of other programs. */ pub others: Sender<crate::others::Ask>, pub news: Receiver<News>, tell: Sender<News>, wake: Wake, jobs: Sender<Do>, pending: Arc<AtomicUsize>, counting: Arc<Mutex<Option<Arc<Tally>>>>, moving: Arc<Tally>, sweep: Sender<()>, pub freeing: Arc<Mutex<Option<Freeing>>>, pub paused: Arc<AtomicBool>, over: Arc<AtomicBool>, hands: Vec<JoinHandle<()>> }
+/// To be deleted for good, on a drive that can't have a bin. `all`: how much that is, if it was counted to the end.
+pub struct Burn { pub from: String, pub items: Vec<Item>, pub card: bin::Card, pub all: Option<(u64, u64)>, pub wait: Option<JoinHandle<()>> }
+pub struct Work { burns: Sender<Option<Burn>>, burnt: Arc<AtomicUsize>, /** What is being deleted for good right now. */ pub burning: Arc<Mutex<Option<Freeing>>>, pub courier: Courier, /** The menus of other programs. */ pub others: Sender<crate::others::Ask>, pub news: Receiver<News>, tell: Sender<News>, wake: Wake, jobs: Sender<Do>, pending: Arc<AtomicUsize>, counting: Arc<Mutex<Option<Arc<Tally>>>>, moving: Arc<Tally>, sweep: Sender<()>, pub freeing: Arc<Mutex<Option<Freeing>>>, pub paused: Arc<AtomicBool>, over: Arc<AtomicBool>, hands: Vec<JoinHandle<()>> }
 
 fn wrong(p: Problem, w: Why) { note(p, match w.code() { 0 => Detail::None, c => Detail::System(c as i32) }); }
 
@@ -44,9 +46,9 @@ impl Work {
                     if over.load(Acquire) { break; }
                     let t = Instant::now();
                     let done = match job {
-                        Do::Away { from, items, good, wait } => {
+                        Do::Away { from, items, good, card, wait } => {
                             if let Some(w) = wait { let _ = w.join(); }
-                            let quiet = crate::pics::hold(); let mut r = bin::away_as(&from, &items, &moving, good); drop(quiet);
+                            let quiet = crate::pics::hold(); let mut r = if good && card.is_some_and(|c| !bin::same(&from, c)) { Report { failed: items.iter().map(|i| (i.name.clone(), Why::Changed)).collect(), ..Default::default() } } else { bin::away_as(&from, &items, &moving, good) }; drop(quiet);
                             let d = t.elapsed();
                             for (_, w) in r.failed.iter().filter(|f| !matches!(f.1, Why::Lock(_) | Why::Cloud | Why::NotThere | Why::Stopped)).take(3) { wrong(Problem::Away, *w); }
                             if good && r.moved > 0 { if let Some(b) = bin::all().into_iter().find(|b| b.id == r.id) { match bin::give_up(&b) { Ok(()) => { let _ = sweep.send(()); } Err(w) => { wrong(Problem::Free, w); r.failed.push((String::new(), w)); } } } else { r.failed.push((String::new(), Why::Changed)); } }
@@ -77,6 +79,15 @@ impl Work {
                 }
             }));
         }
+        let (burns, to_burn) = channel::<Option<Burn>>(); let (burnt, burning) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(None::<Freeing>)));
+        { // deleting on a drive without a bin: a slow stick takes minutes, and nothing else has to wait for it
+            let (lists, tell, wake, burning, burnt, over) = (lists.clone(), tell.clone(), wake.clone(), burning.clone(), burnt.clone(), over.clone());
+            hands.push(thread::spawn(move || while let Ok(Some(b)) = to_burn.recv() {
+                if let Some(w) = b.wait { let _ = w.join(); } let t = Arc::new(Tally::default()); *burning.lock().unwrap() = Some(Freeing { t: t.clone(), all: b.all }); if over.load(Acquire) { t.stop.store(true, Release); } wake();
+                let start = Instant::now(); let r = bin::burn(&b.from, &b.items, b.card, &t); *burning.lock().unwrap() = None; for (_, w) in r.failed.iter().filter(|f| !matches!(f.1, Why::Lock(_) | Why::NotThere | Why::Stopped | Why::Part)).take(3) { wrong(Problem::Away, *w); }
+                { let _hold = lists.lock().unwrap(); let _ = tell.send(News::Bin(bin::all())); } let _ = tell.send(News::Did(Did::Burnt, r, start.elapsed())); let _ = tell.send(News::Drives(drives())); burnt.fetch_sub(1, AcqRel); wake();
+            }));
+        }
         { // freeing the space
             let (lists, tell, wake, freeing, paused, over) = (lists.clone(), tell.clone(), wake.clone(), freeing.clone(), paused.clone(), over.clone());
             hands.push(thread::spawn(move || {
@@ -100,12 +111,16 @@ impl Work {
             }));
         }
         let (courier, hand) = Courier::start(tell.clone(), wake.clone(), jobs.clone(), pending.clone()); hands.push(hand); let (others, hand) = crate::others::start(tell.clone(), wake.clone()); hands.push(hand);
-        Work { courier, others, news, tell, wake, jobs, pending, counting, moving, sweep, freeing, paused, over, hands }
+        Work { burns, burnt, burning, courier, others, news, tell, wake, jobs, pending, counting, moving, sweep, freeing, paused, over, hands }
     }
     /// Something is being moved or copied, or waits for its turn.
-    pub fn at_work(&self) -> bool { self.busy() || self.courier.busy() }
+    pub fn at_work(&self) -> bool { self.busy() || self.courier.busy() || self.burns() }
+    /// Something is being deleted for good, or waits for that.
+    pub fn burns(&self) -> bool { self.burnt.load(Acquire) > 0 }
+    pub fn burn(&self, b: Burn) { self.burnt.fetch_add(1, AcqRel); let _ = self.burns.send(Some(b)); }
+    pub fn quench(&self) { if let Some(f) = &*self.burning.lock().unwrap() { f.t.stop.store(true, Release); } }
     pub fn give(&self, d: Do) { self.pending.fetch_add(1, AcqRel); if let Some(t) = &*self.counting.lock().unwrap() { t.stop.store(true, Release); } let _ = self.jobs.send(d); }
-    pub fn look(&self, ticket: u64, path: String, by: By, down: bool) { let (tell, wake) = (self.tell.clone(), self.wake.clone()); thread::spawn(move || { let r = list::read(&path).map(|mut x| { list::sort(&mut x.1, by, down); x }); match &r { Err(w) if !matches!(w, Why::Denied | Why::NotThere) => wrong(Problem::Look, *w), Ok((_, _, Some(w))) => wrong(Problem::Look, *w), _ => {} } let _ = tell.send(News::Listed(ticket, r)); wake(); }); }
+    pub fn look(&self, ticket: u64, path: String, by: By, down: bool) { let (tell, wake) = (self.tell.clone(), self.wake.clone()); thread::spawn(move || { let (r, card) = match list::read_on(&path) { Ok((mut x, c)) => { list::sort(&mut x.1, by, down); (Ok(x), c) } Err(w) => (Err(w), None) }; match &r { Err(w) if !matches!(w, Why::Denied | Why::NotThere) => wrong(Problem::Look, *w), Ok((_, _, Some(w))) => wrong(Problem::Look, *w), _ => {} } let _ = tell.send(News::Listed(ticket, r, card)); wake(); }); }
     /// Whether a job for the bin is waiting or being done.
     pub fn busy(&self) -> bool { self.pending.load(Acquire) > 0 }
     /// Counts what someone is about to delete, for the question.
@@ -164,6 +179,7 @@ impl Work {
         self.over.store(true, Release); self.moving.stop.store(true, Release); self.courier.end();
         if let Some(t) = &*self.counting.lock().unwrap() { t.stop.store(true, Release); }
         if let Some(f) = &*self.freeing.lock().unwrap() { f.t.stop.store(true, Release); }
+        self.quench(); let _ = self.burns.send(None);
         let _ = self.sweep.send(()); let _ = self.jobs.send(Do::Tell); let _ = self.others.send(crate::others::Ask::End);
         let t = Instant::now(); while t.elapsed() < Duration::from_secs(5) && self.hands.iter().any(|h| !h.is_finished()) { thread::sleep(Duration::from_millis(5)); }
     }

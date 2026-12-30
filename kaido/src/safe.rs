@@ -8,7 +8,7 @@ use windows_sys::{
 
 /// Why something was left alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Why { NotThere, /** Its drive was pulled out. */ NoDrive, Taken, InUse, Denied, OtherDrive, /** Not what it was when it was listed. */ Changed, /** Worked on since it was copied. */ Since, Link, /** The path leads somewhere else. */ Elsewhere, /** Never touched, and what it is. */ Lock(&'static str), NoBin, /** A folder into itself. */ Inside, /** Some of it lies only in a cloud, and here is only a stand-in. */ Cloud, Stopped, /** Windows can't read it any more: the drive or its lists are damaged there. Never the same as empty or gone. */ Torn(u32), Other(u32) }
+pub enum Why { NotThere, /** Its drive was pulled out. */ NoDrive, Taken, InUse, Denied, OtherDrive, /** Not what it was when it was listed. */ Changed, /** Worked on since it was copied. */ Since, Link, /** The path leads somewhere else. */ Elsewhere, /** Never touched, and what it is. */ Lock(&'static str), NoBin, /** Some of a folder is gone and some isn't. */ Part, /** A folder into itself. */ Inside, /** Some of it lies only in a cloud, and here is only a stand-in. */ Cloud, Stopped, /** Windows can't read it any more: the drive or its lists are damaged there. Never the same as empty or gone. */ Torn(u32), Other(u32) }
 impl Why {
     pub fn of(code: u32) -> Why { match code {
         ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_DELETE_PENDING => Why::NotThere, ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS => Why::Taken,
@@ -60,6 +60,8 @@ pub fn real(h: &Handle) -> Res<String> { unsafe {
 } }
 /// Opens a folder by its path, wherever that leads. Only for looking around.
 pub fn follow(path: &str) -> Res<Handle> { open(path, 0) }
+/// The number of the drive that something open lies on, and how it is formatted.
+pub fn volume(h: &Handle) -> Option<(u32, String)> { unsafe { let (mut n, mut f) = (0, [0u16; 32]); (GetVolumeInformationByHandleW(h.get(), null_mut(), 0, &mut n, null_mut(), null_mut(), f.as_mut_ptr(), 32) != 0).then(|| (n, String::from_utf16_lossy(&f).trim_end_matches('\0').to_string())) } }
 /// Whether this drive is NTFS and on this PC, so that its table can be read.
 pub fn has_table(c: char) -> bool { unsafe { let p = wide(&format!("{c}:\\")); if !matches!(GetDriveTypeW(p.as_ptr()), 2 | 3) { return false; } let mut n = [0u16; 32]; GetVolumeInformationW(p.as_ptr(), null_mut(), 0, null_mut(), null_mut(), null_mut(), n.as_mut_ptr(), 32) != 0 && String::from_utf16_lossy(&n).trim_end_matches('\0') == "NTFS" } }
 /// When something was made and changed, and what else is noted about it. A link isn't followed.
@@ -131,7 +133,9 @@ pub fn erase(h: &Handle) -> Res<()> { unsafe {
     let i = FILE_DISPOSITION_INFO_EX { Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE };
     let ok = SetFileInformationByHandle(h.get(), FileDispositionInfoEx, &i as *const _ as *const c_void, 4) != 0;
     // Sticks with FAT or exFAT, and many a network drive, only know the old way.
-    let ok = ok || matches!(GetLastError(), ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER) && { let i = FILE_DISPOSITION_INFO { DeleteFile: true as _ }; SetFileInformationByHandle(h.get(), FileDispositionInfo, &i as *const _ as *const c_void, size_of::<FILE_DISPOSITION_INFO>() as u32) != 0 };
+    let ok = ok || matches!(GetLastError(), ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER) && { let i = FILE_DISPOSITION_INFO { DeleteFile: true as _ }; let go = || SetFileInformationByHandle(h.get(), FileDispositionInfo, &i as *const _ as *const c_void, size_of::<FILE_DISPOSITION_INFO>() as u32) != 0;
+        // And that way minds the mark "read-only".
+        go() || GetLastError() == ERROR_ACCESS_DENIED && kind(h).is_ok_and(|k| k.0 & FILE_ATTRIBUTE_READONLY != 0 && real(h).is_ok_and(|p| SetFileAttributesW(long(&p).as_ptr(), k.0 & !FILE_ATTRIBUTE_READONLY) != 0)) && go() };
     let r = if ok { Ok(()) } else { Err(Why::last()) };
     h.close();
     r
@@ -241,7 +245,7 @@ fn through(top: Handle, threads: usize, t: &Tally, delete: bool) {
 }
 /// Work behind the scenes gives way to whatever the person does.
 pub fn calm() { use windows_sys::Win32::System::Threading::*; unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); } }
-/// Deletes an open folder with everything in it, for good. Only `bin.rs` calls this, and only for what lies in our own bin.
+/// Deletes an open folder with everything in it, for good. Only `bin.rs` calls this, for what lies in our own bin, and on a drive without one for what somebody was asked about.
 pub(crate) fn sweep(top: Handle, t: &Tally) { let n = AT_ONCE.load(Relaxed); large_first(&top, n, t); through(top, n, t, true) }
 /// Files from this size on go first, the largest at the very beginning: most of the space is free long before the last small file is gone.
 const LARGE: u64 = 1 << 20;

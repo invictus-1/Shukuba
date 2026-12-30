@@ -1,0 +1,34 @@
+# Deleting directly on a stick: with a bin (NTFS) and without one (exFAT, FAT32). Only in the throwaway Windows; the sticks are made up.
+if ($env:USERNAME -ne 'WDAGUtilityAccount') { "only in the throwaway Windows"; exit 1 }
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+Add-Type @'
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class W { [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32")] public static extern void keybd_event(byte v, byte s, uint f, UIntPtr e);
+[DllImport("user32")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32")] public static extern void mouse_event(uint f, int x, int y, int d, UIntPtr e); [DllImport("user32")] public static extern bool GetWindowRect(IntPtr h, out R r); [DllImport("user32")] public static extern bool ClientToScreen(IntPtr h, ref P p); [DllImport("user32")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+[DllImport("user32")] public static extern bool SetProcessDPIAware(); [DllImport("user32")] public static extern uint GetDpiForWindow(IntPtr h); public struct R { public int l, t, r, b; } public struct P { public int x, y; } }
+'@
+[W]::SetProcessDPIAware() | Out-Null
+$script:bad = 0; function Say($ok, $s) { if ($ok) { "ok   $s" } else { "BAD  $s"; $script:bad++ } }
+function Key($v, [switch]$ctrl, [switch]$shift) { $z = [UIntPtr]::Zero; if ($ctrl) { [W]::keybd_event(17, 0, 0, $z) }; if ($shift) { [W]::keybd_event(16, 0, 0, $z) }; $x = if ($v -in 0x2e, 0x25, 0x26, 0x27, 0x28, 0x24, 0x23) { 1 } else { 0 }; [W]::keybd_event($v, 0, $x, $z); [W]::keybd_event($v, 0, $x -bor 2, $z); if ($shift) { [W]::keybd_event(16, 0, 2, $z) }; if ($ctrl) { [W]::keybd_event(17, 0, 2, $z) }; Start-Sleep -Milliseconds 180 }
+function Put-Text($s) { [Windows.Forms.SendKeys]::SendWait($s); Start-Sleep -Milliseconds 250 }
+function Click($x, $y) { $f = [W]::GetDpiForWindow($h) / 96; $x = [int]($x * $f); $y = [int](($y + 34) * $f); $p = New-Object W+P; $p.x = $x; $p.y = $y; [W]::ClientToScreen($h, [ref]$p) | Out-Null; [W]::SetCursorPos($p.x, $p.y) | Out-Null; Start-Sleep -Milliseconds 80; [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200 }
+function Right-Click($x, $y) { $f = [W]::GetDpiForWindow($h) / 96; $p = New-Object W+P; $p.x = [int]($x * $f); $p.y = [int](($y + 34) * $f); [W]::ClientToScreen($h, [ref]$p) | Out-Null; [W]::SetCursorPos($p.x, $p.y) | Out-Null; Start-Sleep -Milliseconds 80; [W]::mouse_event(8, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 300 }
+function Shot($n) { $r = New-Object W+R; [W]::GetWindowRect($h, [ref]$r) | Out-Null; $b = New-Object Drawing.Bitmap ($r.r - $r.l), ($r.b - $r.t); $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen($r.l, $r.t, 0, 0, $b.Size); $b.Save("C:\out\$n.png"); $g.Dispose(); $b.Dispose() }
+function Start-It($folder) { $script:p = Start-Process C:\mine\kaido.exe -ArgumentList "`"$folder`"" -PassThru; for ($i = 0; $i -lt 60 -and [int64]$p.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 100; $p.Refresh() }; $script:h = $p.MainWindowHandle; [W]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 700 }
+function Wait-For($s, $f) { for ($i = 0; $i -lt 100; $i++) { if (& $f) { return $true }; Start-Sleep -Milliseconds 100 }; $false }
+
+
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+function Named($s) { foreach ($i in 1..20) { $e = [Windows.Automation.AutomationElement]::FromHandle($h).FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ? { $_.Current.Name -like $s } | Select-Object -First 1; if ($e) { return $e }; Start-Sleep -Milliseconds 100 }; Say $false "no button $s" }
+function Press($s) { $e = Named $s; if ($e) { $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep -Milliseconds 700 } }
+function Words { ([Windows.Automation.AutomationElement]::FromHandle($h).FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | % { $_.Current.Name }) -join ' | ' }
+md C:\t -Force | Out-Null; $sticks = [ordered]@{ exfat = 'V'; fat32 = 'U'; ntfs = 'W' }
+foreach ($k in $sticks.Keys) { $c = $sticks[$k]; "create vdisk file=C:\t\$k.vhdx maximum=300 type=expandable`nselect vdisk file=C:\t\$k.vhdx`nattach vdisk`ncreate partition primary`nformat fs=$k quick label=Stick`nassign letter=$c" | Set-Content C:\t\d.txt; diskpart /s C:\t\d.txt | Out-Null; $v = [IO.DriveInfo]::new($c).DriveFormat; Say ($v -eq $k) "a made-up stick with $v"
+    $env:KAIDO_HOME = "C:\t\home $k"; md $env:KAIDO_HOME -Force | Out-Null; $env:KAIDO_ROOT = "${c}:\"; $r = cmd /c 'C:\mine\tests.exe --ignored --exact safe_test::directly_on_a_drive --nocapture 2>&1' | Out-String; Say ($r -match 'and nothing else') 'new folder, name, deleting, all directly on it'; $r -split "`n" | Select-String '^ok|panicked|left|right' | Select-Object -First 8 | % { "     $_".TrimEnd() } }
+Remove-Item Env:KAIDO_HOME, Env:KAIDO_ROOT
+function Fill($c) { md "${c}:\Harbour\Boats" -Force | Out-Null; 1..40 | % { [IO.File]::WriteAllText("${c}:\Harbour\Boats\$_.txt", 'x') }; [IO.File]::WriteAllText("${c}:\tide.txt", 'words'); (Get-Item "${c}:\tide.txt").IsReadOnly = $true }
+function There($c) { (Test-Path "${c}:\Harbour\Boats\40.txt") -and (Test-Path "${c}:\tide.txt") }; function Gone($c) { !(Test-Path "${c}:\Harbour") -and !(Test-Path "${c}:\tide.txt") }
+foreach ($k in 'exfat', 'fat32') { $c = $sticks[$k]; "--- the real Kaidō, $k"; Fill $c; Start-It "${c}:\"; Key 0x41 -ctrl; Key 0x2e; Start-Sleep 1; Shot "$k 1 asks"; "     $(Words)"; Say ((Words) -like "*can't have a bin*") 'it says that nothing comes back'; Key 0x0d; Start-Sleep 1; Say (There $c) 'Enter alone deletes nothing'; Key 0x41 -ctrl; Key 0x2e; Start-Sleep 1; Press 'Delete for good'; Say (Wait-For 'x' { Gone $c }) 'gone, the read-only file too'; Start-Sleep 1; Shot "$k 2 gone"; "     $(Words)"; $p.CloseMainWindow() | Out-Null; $p.WaitForExit(6000) | Out-Null }
+'--- the real Kaidō, ntfs'; Fill 'W'; Start-It 'W:\'; Key 0x41 -ctrl; Key 0x2e; Start-Sleep 1; Shot 'ntfs 1 asks'; Press 'Delete'; Say (Wait-For 'x' { Gone 'W' }) 'into the bin'; Start-Sleep 1; Shot 'ntfs 2 gone'; "     $(Words)"; Key 0x5a -ctrl; Say (Wait-For 'x' { There 'W' }) 'Ctrl + Z brings both back'; Start-Sleep 1; Shot 'ntfs 3 back'; Say ((Test-Path W:\.kaido) -and (Words) -notlike '*.kaido*') "its bin isn't in the list"; Key 0x41 -ctrl; Key 0x2e; Start-Sleep 1; Press 'Delete'; Say (Wait-For 'x' { Gone 'W' }) 'all of it once more, with the bin there'; Start-Sleep 1; Shot 'ntfs 4 empty'; $p.CloseMainWindow() | Out-Null; $p.WaitForExit(6000) | Out-Null
+Get-Content "$env:LOCALAPPDATA\Kaido\Problems\*" -EA 0 | Select-Object -Last 5 | % { "     $_" }
+"$($script:bad) bad"

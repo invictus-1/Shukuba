@@ -42,12 +42,15 @@ pub enum By { Name, Kind, Time, Size, /** When it was made and opened last, its 
 pub fn marks(a: u32) -> String { let v: Vec<&str> = [(FILE_ATTRIBUTE_READONLY, tr("Read-only||of a file")), (FILE_ATTRIBUTE_HIDDEN, tr("Hidden||of a file")), (FILE_ATTRIBUTE_SYSTEM, tr("System||of a file: it belongs to Windows")), (FILE_ATTRIBUTE_COMPRESSED, tr("Compressed||of a file")), (FILE_ATTRIBUTE_ENCRYPTED, tr("Encrypted||of a file")), (crate::look::AWAY, tr("Only online||of a file in a cloud"))].into_iter().filter(|m| a & m.0 != 0).map(|m| m.1).collect(); v.join(", ") }
 /// Reads a folder. Also says where it really is.
 /// The third is there when only a part of it could be read. If nothing could, that is an error, never an empty folder.
-pub fn read(path: &str) -> Res<(String, Vec<Row>, Option<Why>)> {
+pub fn read(path: &str) -> Res<(String, Vec<Row>, Option<Why>)> { read_on(path).map(|r| r.0) }
+/// And which drive it was read from.
+#[allow(clippy::type_complexity)]
+pub fn read_on(path: &str) -> Res<((String, Vec<Row>, Option<Why>), Option<crate::bin::Card>)> {
     let h = safe::follow(path)?;
     let real = safe::real(&h)?;
-    let mut v = vec![];
-    let no = like::get(K::Hidden) == 1; let r = safe::list(&h, |e| { let r = Row::new(&e); if !r.system() && !(no && r.hidden()) { v.push(r); } }); let torn = match r { Err(w) if w.torn() && !v.is_empty() => Some(w), r => { r?; None } };
-    Ok((real, v, torn))
+    let mut v = vec![]; let card = crate::bin::card_in(&h, &real);
+    let no = like::get(K::Hidden) == 1; let r = safe::list(&h, |e| { let r = Row::new(&e); if !r.system() && !(no && r.hidden()) && !crate::bin::ours(&real, &r.name) { v.push(r); } }); let torn = match r { Err(w) if w.torn() && !v.is_empty() => Some(w), r => { r?; None } };
+    Ok(((real, v, torn), card))
 }
 const SHOWN: u32 = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_ENCRYPTED | crate::look::AWAY;
 /// Folders first, whatever it is sorted by, unless somebody wants them mixed.

@@ -54,6 +54,8 @@ fn able(d: char) -> bool { unsafe {
 } }
 /// Where the bin of a drive lies. The tests have one of their own, each run another: they empty bins, and whoever builds this has a real one.
 pub fn top(d: char) -> String { if cfg!(test) { format!(r"{d}:\.kaido test {}", std::process::id()) } else { format!(r"{d}:\.kaido") } }
+/// The folder with the bin of a drive. It isn't shown, like Windows' own: with "choose all" it would come along, and then nothing could be deleted.
+pub fn ours(dir: &str, name: &str) -> bool { dir.trim_end_matches('\\').len() == 2 && name == ".kaido" }
 /// The bin on a drive, open, and where it is. `make` makes it if it isn't there yet.
 pub fn open_bin(d: char, make: bool) -> Res<(String, Handle)> {
     let own = fs::canonicalize(home()).ok().and_then(|p| p.to_str().map(|s| s.trim_start_matches(r"\\?\").to_string()));
@@ -95,11 +97,19 @@ pub fn may(path: &str) -> Result<(), Why> {
     if drive_of(path).is_none() || path.starts_with(r"\\") { return Err(Why::Lock(key("it is not on a drive of this PC"))); }
     let parts = p[2..].split('\\').filter(|s| !s.is_empty()).count();
     if parts == 0 { return Err(Why::Lock(key("it is a whole drive"))); }
-    if parts == 1 { return Err(Why::Lock(key("it lies directly on a drive"))); }
-    let low = p.to_lowercase();
+    let low = p.to_lowercase(); if parts == 1 && theirs(&low) { return Err(Why::Lock(key("it belongs to Windows"))); }
     let is = |q: &str| low == q; let inside = |q: &str| low.strip_prefix(q).is_some_and(|r| r.starts_with('\\')); let above = |q: &str| q.strip_prefix(&low).is_some_and(|r| r.starts_with('\\'));
     for (q, whole, name) in locks() { if is(q) || above(q) || *whole && inside(q) { return Err(Why::Lock(name)); } }
     Ok(())
+}
+/// What Windows keeps directly on a drive: on every one, and more on one it is installed on, also if that isn't the one that runs. All else there is the person's,
+/// and on a stick nearly everything lies there.
+fn theirs(low: &str) -> bool {
+    let n = &low[3..]; if matches!(n, "system volume information" | "$recycle.bin" | "$extend" | "pagefile.sys" | "hiberfil.sys" | "swapfile.sys" | "dumpstack.log" | "dumpstack.log.tmp") { return true; }
+    // Programs can be on any drive, but on a stick these are only copies. And a drive to start from can have a letter.
+    let has = |p: &str| std::path::Path::new(&format!(r"{}\{p}", &low[..2])).exists(); let stick = unsafe { GetDriveTypeW(safe::wide(&format!("{}\\", &low[..2])).as_ptr()) } == 2;
+    if !stick && (matches!(n, "program files" | "program files (x86)" | "windowsapps") || matches!(n, "boot" | "bootmgr" | "bootnxt" | "efi" | "recovery") && (has("bootmgr") || has(r"EFI\Microsoft"))) { return true; }
+    (n.starts_with('$') || matches!(n, "windows" | "windows.old" | "program files" | "program files (x86)" | "windowsapps" | "programdata" | "users" | "documents and settings" | "recovery" | "boot" | "bootmgr" | "bootnxt" | "bootsect.bak" | "efi" | "perflogs" | "config.msi" | "msocache" | "inetpub")) && has(r"Windows\System32\ntoskrnl.exe")
 }
 /// What is locked, in small letters: only itself and what it lies in, or also everything in it.
 fn locks() -> &'static Vec<(String, bool, &'static str)> { static L: OnceLock<Vec<(String, bool, &'static str)>> = OnceLock::new(); L.get_or_init(|| {
@@ -179,6 +189,37 @@ pub fn away_as(from: &str, items: &[Item], stop: &Tally, good: bool) -> Report {
     for (i, r) in r.into_iter().enumerate() { match r { Ok(()) => rep.moved += 1, Err(w) => rep.failed.push((b.items[i].name.clone(), w)) } }
     if rep.moved == 0 { clear(&to); } else { rep.id = b.id; }
     rep
+}
+/// What was in a drive when a folder on it was read: which one, by its number, and whether it can't have a bin, like a stick with FAT32 or exFAT.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Card { pub number: u32, pub bare: bool }
+/// It is asked whenever a list is read, so away from the window: a drive that sleeps takes seconds. And it stays with that list: another stick can have the same letter a moment later.
+/// None: nobody knows, and then it is never taken for one without a bin.
+pub fn card_in(h: &Handle, path: &str) -> Option<Card> { let d = drive_of(path)?; let (number, kind) = safe::volume(h)?; let own = matches!(unsafe { GetDriveTypeW(safe::wide(&format!("{d}:\\")).as_ptr()) }, 2 | 3); Some(Card { number, bare: own && !matches!(kind.as_str(), "NTFS" | "ReFS") || cfg!(test) && path.ends_with("(no bin)") }) }
+/// Whether the drive that was asked about is still the one that is in.
+pub fn same(path: &str, c: Card) -> bool { exactly(path).ok().and_then(|h| card_in(&h, path)) == Some(c) }
+/// Deletes for good, only on a drive that can't have a bin, only on the very one that was asked about (`card`) and only what was asked about. Folders one after the other, files side by side.
+pub fn burn(from: &str, items: &[Item], card: Card, t: &Tally) -> Report {
+    let mut rep = Report::default(); let all = |w: Why| Report { failed: items.iter().map(|i| (i.name.clone(), w)).collect(), ..Default::default() }; if !card.bare { return all(Why::NoBin); }
+    let src = match exactly(from) { Ok(h) => h, Err(w) => return all(w) }; if card_in(&src, from) != Some(card) { return all(Why::Changed); }
+    let (files, bytes) = (std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)); let had = || t.files.load(Relaxed) + t.folders.load(Relaxed) + t.links.load(Relaxed);
+    let one = |it: &Item| -> Res<()> {
+        if it.name.is_empty() || it.name.chars().any(|c| (c as u32) < 32 || c == '\\' || c == '/') { return Err(Why::Other(123)); } may(&format!(r"{}\{}", from.trim_end_matches('\\'), it.name))?; let start = Instant::now(); let was = (t.files.load(Relaxed), t.bytes.load(Relaxed), had()); let mut begun = false;
+        loop {
+            // Whatever ends it: once something of a folder is gone, nobody may hear that nothing was deleted.
+            let end = |w: Why| Err(if it.dir && had() > was.2 { Why::Part } else { w }); if t.stopped() { return end(Why::Stopped); }
+            let r = if it.dir { match safe::child_dir(&src, &it.name) { Err(Why::NotThere) if begun => Ok(()), Err(w) => Err(w), Ok(h) => { begun = true; sweep(h, t); match safe::child(&src, &it.name) { Err(Why::NotThere) => Ok(()), Err(w) => Err(w), Ok(_) => Err(Why::InUse) } } } }
+                else { safe::child(&src, &it.name).and_then(|h| { if safe::kind(&h)?.0 & safe::DIR != 0 { return Err(Why::Changed); } erase(&h) }) };
+            match r {
+                Ok(()) => { let (f, b) = if it.dir { (t.files.load(Relaxed) - was.0, t.bytes.load(Relaxed) - was.1) } else { t.files.fetch_add(1, Relaxed); t.bytes.fetch_add(it.size, Relaxed); (1, it.size) }; files.fetch_add(f, Relaxed); bytes.fetch_add(b, Relaxed); return Ok(()); }
+                // A virus scanner or the search may be looking at it for a moment.
+                Err(Why::Denied | Why::InUse) if start.elapsed() < Duration::from_secs(2) => thread::sleep(Duration::from_millis(100)), Err(w) => return end(w)
+            }
+        }
+    };
+    let (dirs, single): (Vec<&Item>, Vec<&Item>) = items.iter().partition(|i| i.dir); let mut r = many(single.len(), |i| one(single[i])); r.extend(dirs.iter().map(|i| one(i))); let mut gone = vec![];
+    for (i, r) in single.into_iter().chain(dirs).zip(r) { match r { Ok(()) => { rep.moved += 1; gone.push(i.clone()); } Err(w) => rep.failed.push((i.name.clone(), w)) } }
+    if !gone.is_empty() { let n = now(); remember(&Batch { id: new_id(), bin: String::new(), from: from.into(), when: n, items: gone, state: State::Gone(n), sum: Some((files.into_inner(), bytes.into_inner())) }); } rep
 }
 /// Does many small things side by side, and gives every answer in its place.
 fn many(n: usize, f: impl Fn(usize) -> Res<()> + Sync) -> Vec<Res<()>> {

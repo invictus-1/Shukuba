@@ -2,7 +2,7 @@
 //! here with everything that belongs to it. To draw it, or to do something with it, the two change places for that moment.
 use super::*;
 
-pub struct Half { /** Where it stands in the window, its tabs included. */ frame: R, pub path: String, before: Vec<String>, after: Vec<String>, rows: Vec<Row>, shown: Vec<u32>, by: By, down: bool, pub sel: HashSet<u32>, at: usize, anchor: usize, scroll: i32, ask: String, ticket: u64, waits: Option<Instant>, going: Option<(String, Way)>, deep: Option<Deep>, view: View, other: View, cols: usize, torn: bool, cells: Cells, names: Vec<(usize, R)>, room: (i32, i32, R), pub list_at: R, reveal: bool, tabs: Vec<tabs::Tab>, tab: usize, gone: Vec<String>, wanted: Option<(String, bool)>, aim: Option<(String, String)>, also: Vec<String>, naming: Option<Naming>, address: Option<Naming>, look: Option<Look> }
+pub struct Half { /** Where it stands in the window, its tabs included. */ frame: R, pub path: String, card: Option<crate::bin::Card>, before: Vec<String>, after: Vec<String>, rows: Vec<Row>, shown: Vec<u32>, by: By, down: bool, pub sel: HashSet<u32>, at: usize, anchor: usize, scroll: i32, ask: String, ticket: u64, waits: Option<Instant>, going: Option<(String, Way)>, deep: Option<Deep>, view: View, other: View, cols: usize, torn: bool, cells: Cells, names: Vec<(usize, R)>, room: (i32, i32, R), pub list_at: R, reveal: bool, tabs: Vec<tabs::Tab>, tab: usize, gone: Vec<String>, wanted: Option<(String, bool)>, aim: Option<(String, String)>, also: Vec<String>, naming: Option<Naming>, address: Option<Naming>, look: Option<Look> }
 /// The other half, whether both are wanted and there is room for them, which of them is in front, and how much of the width the left one has.
 pub struct Pair { pub far: Option<Box<Half>>, pub on: bool, pub fits: bool, pub second: bool, pub share: f32, /** The other one is being drawn. */ pub drawing: bool, pub frame: R, /** The line between them is being moved. */ pub pulled: bool, all: R }
 impl Default for Pair { fn default() -> Pair { Pair { far: None, on: false, fits: false, second: false, share: 0.5, drawing: false, frame: R::default(), pulled: false, all: R::default() } } }
@@ -15,7 +15,7 @@ impl App {
     pub fn whose(&self, a: Act) -> Act { if self.pair.drawing { Act::Far(Box::new(a)) } else { a } }
     fn exchange(&mut self) {
         let Some(mut o) = self.pair.far.take() else { return }; macro_rules! each { ($($f:ident)*) => { $(std::mem::swap(&mut self.$f, &mut o.$f);)* } }
-        each!(path before after rows shown by down sel at anchor scroll ask ticket waits going deep view other cols torn cells names room list_at reveal tabs tab gone wanted aim also naming address look); std::mem::swap(&mut self.pair.frame, &mut o.frame); self.pair.far = Some(o);
+        each!(card path before after rows shown by down sel at anchor scroll ask ticket waits going deep view other cols torn cells names room list_at reveal tabs tab gone wanted aim also naming address look); std::mem::swap(&mut self.pair.frame, &mut o.frame); self.pair.far = Some(o);
     }
     /// The two change places, and so do their buttons.
     fn swap(&mut self) {
@@ -37,7 +37,7 @@ impl App {
     /// Opens a folder in the other half.
     pub fn next_to(&mut self, p: &str) {
         if p.is_empty() { return; } self.page = Page::Folder; let new = self.pair.far.is_none();
-        if new { self.pair.far = Some(Box::new(Half { frame: R::default(), path: String::new(), before: vec![], after: vec![], rows: vec![], shown: vec![], by: self.by, down: self.down, sel: HashSet::new(), at: 0, anchor: 0, scroll: 0, ask: String::new(), ticket: 0, waits: None, going: None, deep: None, view: View::Details, other: View::Large, cols: 1, torn: false, cells: Cells::default(), names: vec![], room: (1, 0, R::default()), list_at: R::default(), reveal: false, tabs: vec![tabs::Tab::default()], tab: 0, gone: vec![], wanted: None, aim: None, also: vec![], naming: None, address: None, look: None })); }
+        if new { self.pair.far = Some(Box::new(Half { frame: R::default(), path: String::new(), card: None, before: vec![], after: vec![], rows: vec![], shown: vec![], by: self.by, down: self.down, sel: HashSet::new(), at: 0, anchor: 0, scroll: 0, ask: String::new(), ticket: 0, waits: None, going: None, deep: None, view: View::Details, other: View::Large, cols: 1, torn: false, cells: Cells::default(), names: vec![], room: (1, 0, R::default()), list_at: R::default(), reveal: false, tabs: vec![tabs::Tab::default()], tab: 0, gone: vec![], wanted: None, aim: None, also: vec![], naming: None, address: None, look: None })); }
         self.pair.on = true; self.over_there(|a| if new { a.go(p) } else { a.visit_here(p) });
     }
     /// The last tab of a half was closed, and the other one has the window for itself.

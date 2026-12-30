@@ -77,9 +77,10 @@ fn never_through_a_link_put_there_meanwhile() {
 fn never_the_wrong_folder() {
     let (_g, d) = ground("wrong");
     let sys = std::env::var("SystemRoot").unwrap(); let me = std::env::var("USERPROFILE").unwrap();
-    for p in [r"C:\", "C:", r"D:\", r"C:\Something", r"D:\生活 Suite", r"d:\生活 suite", r"D:\生活 Suite\Zakki", r"D:\生活 Suite\街道\src", r"\\server\share\x", r"\\?\C:\a\b", r"relative\x", "", &sys, &format!(r"{sys}\System32"), r"C:\Program Files\X", r"C:\ProgramData\X", &me, &format!(r"{me}\Desktop"), &format!(r"{me}\Documents"), &format!(r"{me}\AppData"), &format!(r"{me}\AppData\Local"), s(home()), &format!(r"{}\Bin\x", s(home())), r"D:\.kaido\x", std::env::current_exe().unwrap().parent().unwrap().to_str().unwrap()] { assert!(may(p).is_err(), "{p}"); }
+    for p in [r"C:\", "C:", r"D:\", r"C:\Windows", r"C:\Users", r"C:\ProgramData", r"C:\pagefile.sys", r"C:\$WinREAgent", r"C:\Recovery", r"C:\WindowsApps", r"C:\bootmgr", r"C:\EFI", r"D:\System Volume Information", r"D:\$RECYCLE.BIN", r"D:\生活 Suite", r"d:\生活 suite", r"D:\生活 Suite\Zakki", r"D:\生活 Suite\街道\src", r"\\server\share\x", r"\\?\C:\a\b", r"relative\x", "", &sys, &format!(r"{sys}\System32"), r"C:\Program Files\X", r"C:\ProgramData\X", &me, &format!(r"{me}\Desktop"), &format!(r"{me}\Documents"), &format!(r"{me}\AppData"), &format!(r"{me}\AppData\Local"), s(home()), &format!(r"{}\Bin\x", s(home())), r"D:\.kaido\x", std::env::current_exe().unwrap().parent().unwrap().to_str().unwrap()] { assert!(may(p).is_err(), "{p}"); }
     // The one it's for, and things with nearly the same name.
-    for p in [&format!(r"{me}\Desktop\生活 Suite") as &str, r"D:\生活 Suite 2\x", r"D:\Other\生活 Suite", &format!(r"{me}\Desktop\x")] { assert_eq!(may(p), Ok(()), "{p}"); }
+    for p in [&format!(r"{me}\Desktop\生活 Suite") as &str, /* directly on a drive, a stick to install Windows from among them */ r"C:\Something", r"D:\Something", r"D:\recovery notes.txt", r"D:\boot", r"D:\efi", r"D:\生活 Suite 2\x", r"D:\Other\生活 Suite", &format!(r"{me}\Desktop\x")] { assert_eq!(may(p), Ok(()), "{p}"); }
+    assert!(ours(r"G:\", ".kaido") && ours("G:", ".kaido") && !ours(r"G:\x", ".kaido") && !ours(r"G:\", ".kaido 2") && may(r"G:\.kaido").is_err());
     // A path through a link, a link as the folder, a file as the folder, one that isn't there.
     fs::create_dir_all(d.join("real").join("x")).unwrap(); junction(&d.join("way"), &d.join("real"));
     let r = away(s(&d.join("way")), &[item("x", true)], &Tally::default()); assert_eq!(r.failed[0].1, Why::Link);
@@ -109,6 +110,43 @@ fn a_folder_on_another_pc() {
     for (p, f) in [(r"C:\a", r"\\?\C:\a"), (r"\\harbour\boats\a", r"\\?\UNC\harbour\boats\a")] { assert_eq!(far(p), f); assert_eq!(far(f), f); assert_eq!(plain(f), p); assert_eq!(plain(p), p); }
     use crate::app::parent; assert_eq!(parent(r"\\harbour\boats\a\b").as_deref(), Some(r"\\harbour\boats\a")); assert_eq!(parent(r"\\harbour\boats\a").as_deref(), Some(r"\\harbour\boats")); assert_eq!(parent(r"\\harbour\boats"), None); assert_eq!(parent(r"C:\a").as_deref(), Some("C:\\")); assert_eq!(parent("C:\\"), None);
     assert!(may(r"\\harbour\boats\a\b").is_err());
+}
+/// A drive without a bin: what is deleted there is gone at once, also what is marked read-only, and only what was meant. Elsewhere it never works.
+#[test]
+fn gone_where_no_bin_is() {
+    let (_g, d) = ground("bare"); let t = Tally::default(); fs::write(d.join("x"), "x").unwrap(); let here = known_here(&d); assert!(!here.bare); for (c, w) in [(here, Why::NoBin), (Card { bare: true, ..here }, Why::Changed)] { let r = burn(s(&d), &[item("x", false)], c, &t); assert_eq!((r.moved, r.failed[0].1), (0, w)); } assert!(d.join("x").exists());
+    let d = d.join("stick (no bin)"); burnt(&d); let c = known_here(&d); assert!(c.bare && same(s(&d), c));
+    // Another stick is in by now, with a folder of the same name.
+    fs::write(d.join("z"), "x").unwrap(); let other = Card { number: c.number ^ 1, ..c }; assert!(!same(s(&d), other)); assert_eq!(burn(s(&d), &[item("z", false)], other, &t).failed[0].1, Why::Changed); assert!(d.join("z").exists());
+    // Held by another program: that one stays, and it is said.
+    use std::os::windows::fs::OpenOptionsExt; fs::create_dir_all(d.join("held")).unwrap(); fs::write(d.join("held").join("a"), "x").unwrap(); fs::write(d.join("held").join("b"), "x").unwrap(); let f = fs::OpenOptions::new().read(true).share_mode(1).open(d.join("held").join("a")).unwrap();
+    let r = burn(s(&d), &[item("z", false), item("held", true)], c, &t); assert_eq!((r.moved, r.failed[0].1), (1, Why::Part)); assert_eq!(all().into_iter().find(|b| b.items.iter().any(|i| i.name == "z")).unwrap().sum, Some((1, 0)), "what stayed in part isn't counted"); assert!(d.join("held").join("a").exists() && !d.join("held").join("b").exists()); drop(f); assert_eq!(burn(s(&d), &[item("held", true)], c, &t).moved, 1);
+    let stop = Tally::default(); stop.stop.store(true, std::sync::atomic::Ordering::Relaxed); fs::write(d.join("y"), "y").unwrap(); assert_eq!(burn(s(&d), &[item("y", false)], c, &stop).failed[0].1, Why::Stopped); assert!(d.join("y").exists());
+}
+fn known_here(d: &Path) -> Card { crate::list::read_on(s(d)).unwrap().1.unwrap() }
+/// Made-up things in `d`, deleted where no bin is.
+fn burnt(d: &Path) {
+    fs::create_dir_all(d.join("kaido test a").join("b")).unwrap(); for i in 0..70 { fs::write(d.join("kaido test a").join(format!("{i}.png")), "12345").unwrap(); fs::write(d.join("kaido test a").join("b").join(format!("{i} 桜")), "x").unwrap(); } fs::write(d.join("kaido test c.txt"), "words").unwrap(); fs::write(d.join("kaido test stays"), "words").unwrap();
+    for p in [d.join("kaido test c.txt"), d.join("kaido test a").join("3.png")] { let mut m = fs::metadata(&p).unwrap().permissions(); m.set_readonly(true); fs::set_permissions(&p, m).unwrap(); }
+    let t = Tally::default(); let r = burn(s(d), &[item("kaido test a", true), Item { name: "kaido test c.txt".into(), dir: false, size: 5 }, item("not there", false), item("kaido test stays", true)], known_here(d), &t);
+    assert_eq!(r.moved, 2, "{:?}", r.failed); assert!(!d.join("kaido test a").exists() && !d.join("kaido test c.txt").exists() && d.join("kaido test stays").exists()); assert_eq!(r.failed.len(), 2, "one isn't there, the other is no folder");
+    let b = all().into_iter().find(|b| b.from == s(d)).unwrap(); assert!(matches!(b.state, State::Gone(_)) && b.items.len() == 2 && b.sum == Some((141, 5 * 70 + 70 + 5)), "{:?}", b.sum); assert_eq!(burn(s(d), &[item("kaido test stays", false)], known_here(d), &t).moved, 1);
+}
+/// By hand, on a real stick: KAIDO_ROOT is its drive, like G:\. Everything in it is made up and lies directly on the drive; whatever else is there stays as it is.
+#[test] #[ignore]
+fn directly_on_a_drive() {
+    let (_g, _d) = ground("root"); let root = PathBuf::from(std::env::var("KAIDO_ROOT").unwrap()); let p = s(&root); let there = || { let mut v: Vec<_> = fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name()).filter(|n| !n.to_string_lossy().starts_with(".kaido")).collect(); v.sort(); v }; let before = there(); assert!(p.len() == 3 && !before.iter().any(|n| n.to_string_lossy().starts_with("kaido test")));
+    let n = crate::shift::make(p).unwrap(); let r = crate::shift::shift(p, p, &[(item(&n, true), "kaido test n".into())]); assert!(r.failed.is_empty(), "{:?}", r.failed); crate::shift::unmake(p, "kaido test n").unwrap(); println!("ok   a new folder, a new name, and gone again");
+    for n in ["System Volume Information", "$RECYCLE.BIN"] { assert!(may(&root.join(n).to_string_lossy()).is_err()); }
+    if known_here(&root).bare { let t = std::time::Instant::now(); burnt(&root); println!("ok   no bin here, gone for good: {} ms", t.elapsed().as_millis()); }
+    else {
+        let big = root.join("kaido test a"); fs::create_dir_all(big.join("b")).unwrap(); for i in 0..200 { fs::write(big.join("b").join(format!("{i} 桜.png")), vec![7; 4000]).unwrap(); } fs::write(root.join("kaido test c.txt"), "words").unwrap();
+        let t = std::time::Instant::now(); let r = away(p, &[item("kaido test a", true), item("kaido test c.txt", false)], &Tally::default()); let ms = t.elapsed().as_millis(); assert_eq!((r.moved, r.failed.len()), (2, 0), "{:?}", r.failed); assert!(!big.exists()); let b = find(&r.id); assert_eq!(b.from, p); println!("ok   into the stick's bin: {ms} ms");
+        let q = back(&b); assert_eq!((q.moved, q.failed.len()), (2, 0), "{:?}", q.failed); assert!(fs::read(big.join("b").join("199 桜.png")).unwrap() == vec![7; 4000] && fs::read_to_string(root.join("kaido test c.txt")).unwrap() == "words"); println!("ok   and back again");
+        let r = away(p, &[item("kaido test a", true), item("kaido test c.txt", false)], &Tally::default()); let t = std::time::Instant::now(); for_good(&r.id); println!("ok   and for good: {} ms", t.elapsed().as_millis());
+        let own = top(p.chars().next().unwrap()); for d in fs::read_dir(&own).unwrap().flatten() { fs::remove_dir(d.path()).unwrap(); } fs::remove_dir(own).unwrap();
+    }
+    assert_eq!(there(), before); println!("ok   all that was there before is there, and nothing else");
 }
 /// In the throwaway Windows only (far-test.ps1): a stick with exFAT, full to the brim, and a folder on another PC.
 #[test] #[ignore]

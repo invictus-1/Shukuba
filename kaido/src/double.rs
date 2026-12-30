@@ -27,7 +27,7 @@ impl App {
     }
     /// All but the oldest of each, or none.
     pub(super) fn twins_all(&mut self, on: bool) { let Some(t) = &mut self.twins else { return }; if self.twin_run { return; } for g in t.got.iter_mut().flatten() { /* What may not go is the one that stays. */ let locked: Vec<bool> = g.v.iter().map(|o| on && bin::may(&o.path).is_err()).collect(); let keep = locked.iter().position(|l| *l).unwrap_or(0); for (i, o) in g.v.iter_mut().enumerate() { o.on = on && i != keep && !locked[i]; } } self.twins_lines(); }
-    pub(super) fn twins_ask(&mut self) { let Some(t) = &self.twins else { return }; if t.on.0 == 0 || self.twin_run { return; } self.question = Some(Question { about: About::Twins { n: t.on.0, bytes: t.on.1, top: t.top.clone() }, yes: true }); }
+    pub(super) fn twins_ask(&mut self) { let Some(t) = &self.twins else { return }; if t.on.0 == 0 || self.twin_run { return; } if t.live.card.lock().unwrap().is_some_and(|c| c.bare) { return self.say(why(crate::safe::Why::NoBin), Tone::Bad); } self.question = Some(Question { about: About::Twins { n: t.on.0, bytes: t.on.1, top: t.top.clone() }, yes: true }); }
     pub(super) fn twins_go(&mut self) { let Some(t) = &self.twins else { return }; let v: Vec<Group> = t.got.iter().flatten().filter(|g| g.v.iter().any(|o| o.on)).cloned().collect(); self.twin_run = true; self.work.give(crate::work::Do::Twins(v)); }
     /// They are gone, or not all of them. It is said for all of them together, and they can be put back together.
     pub(super) fn twins_did(&mut self, n: twins::Ended) {

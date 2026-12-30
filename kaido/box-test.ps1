@@ -24,6 +24,7 @@ $env:KAIDO_HOME = $null
 $g = "$env:USERPROFILE\Desktop\Harbor"; $out = 'C:\t\outside'; md "$g\Old copy\deep", "$g\Keep", "$g\With links", $out -Force | Out-Null; 1..5 | % { "stays" > "$out\$_.txt" }
 1..4000 | % { [IO.File]::WriteAllText("$g\Old copy\deep\item $_.png", 'x') }; 1..40 | % { [IO.File]::WriteAllText("$g\Keep\k $_.txt", 'x') }; [IO.File]::WriteAllText("$g\one.txt", 'words')
 cmd /c mklink /J "$g\With links\way" $out | Out-Null; cmd /c mklink /D "$g\With links\sym" $out | Out-Null
+[IO.File]::WriteAllText("$env:LOCALAPPDATA\Kaido\side.txt", "Kaido side 1`ngroup buttons open`n") # the clicks below need the buttons one below the other
 $t = [Diagnostics.Stopwatch]::StartNew(); Start-It $g; Say ([int64]$h -ne 0) "it opens, window there after $($t.ElapsedMilliseconds) ms with the waiting"; Say ([W]::GetForegroundWindow() -eq $h) 'it is in front'; Shot 'a folder'
 Say ((Start-Process C:\mine\kaido.exe -PassThru).WaitForExit(5000) -and -not $p.HasExited) 'a second start only shows the first one'; [W]::SetForegroundWindow($h) | Out-Null
 Put-Text 'one'; Key 0x0d; Key 0x2e; Say (Wait-For 'x' { -not (Test-Path "$g\one.txt") }) 'typed a name, Enter, Delete: gone'; Key 0x5a -ctrl; Say (Wait-For 'x' { (Get-Content "$g\one.txt") -eq 'words' }) 'Ctrl + Z: back'

@@ -7,8 +7,10 @@ use std::time::Duration;
 /// What only goes with one kind of file: a program with the rights of an administrator, a picture of a disc as a drive, a picture behind the desktop, the place a shortcut leads to.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Deed { Admin, Mount, Paper, Leads }
-fn deeds(end: &str) -> Vec<Line> { match end {
-    "exe" | "bat" | "cmd" => vec![line(tr("Run as administrator"), Act::Deed(Deed::Admin), "", path::LOCK)], "lnk" => vec![line(tr("Go where it leads||a shortcut"), Act::Deed(Deed::Leads), "", path::SHORTCUT)],
+fn deeds(end: &str, p: &str) -> Vec<Line> { let admin = || line(tr("Run as administrator"), Act::Deed(Deed::Admin), "", path::LOCK); match end {
+    "exe" | "bat" | "cmd" => vec![admin()],
+    // A shortcut to a program is one as well. Only what stands in it is read, the place it leads to isn't asked.
+    "lnk" => { let mut v = vec![line(tr("Go where it leads||a shortcut"), Act::Deed(Deed::Leads), "", path::SHORTCUT)]; if crate::setup::leads_to(std::path::Path::new(p)).is_some_and(|t| t.rsplit_once('.').is_some_and(|e| ["exe", "bat", "cmd"].iter().any(|x| e.1.eq_ignore_ascii_case(x)))) { v.insert(0, admin()); } v }
     "jpg" | "jpeg" | "png" | "bmp" => vec![line(tr("Use as desktop background"), Act::Deed(Deed::Paper), "", path::DESK)], "iso" | "img" => vec![line(tr("Open as a drive||a picture of a disc"), Act::Deed(Deed::Mount), "", path::PIE)], _ => vec![] } }
 /// Those of ours for this kind of file: who opens it stands right below "Open", Shoko in a part of its own. What it does with an archive stands there at once, the rest behind its name.
 fn kins(v: Vec<kin::Kin>, ours: &mut Vec<String>, there: Option<String>) -> (Vec<Line>, Vec<Line>) {
@@ -101,7 +103,7 @@ impl App {
     /// The menu of one file or folder.
     fn about_one(&mut self, x: i32, y: i32, p: &str, dir: bool) {
         let mut v = self.hands(); let here = self.page == Page::Folder && !self.below(); let link = here && self.chosen().first().is_some_and(|r| r.link); let name = last(p).to_lowercase(); let end = name.rsplit_once('.').filter(|e| !e.0.is_empty() && !dir).map_or("", |e| e.1).to_string(); v.push(line(tr("Open"), Act::Open, "Enter", path::OPEN));
-        let mut ours: Vec<String> = NAMES.map(String::from).to_vec(); let (top, own) = kins(kin::all(&end, if dir { list::Sort::Folder } else { list::sort_of(&end) }).into_iter().filter(|k| k.name != "Shimatsu" || end != "exe" || like_a_setup(&name)).collect(), &mut ours, self.over_to().map(String::from)); v.extend(top); if !dir { v.extend(deeds(&end)); }
+        let mut ours: Vec<String> = NAMES.map(String::from).to_vec(); let (top, own) = kins(kin::all(&end, if dir { list::Sort::Folder } else { list::sort_of(&end) }).into_iter().filter(|k| k.name != "Shimatsu" || end != "exe" || like_a_setup(&name)).collect(), &mut ours, self.over_to().map(String::from)); v.extend(top); if !dir { v.extend(deeds(&end, p)); }
         if dir { v.push(line(tr("Open in a new tab"), Act::NewTab(p.into()), "Middle button", path::TAB)); v.push(line(tr("Open on the other side"), Act::Beside(p.into()), "", path::TWO)); } else { v.push(line(tr("Open with"), Act::OpenWith, "", path::GRID).more(More::Asked(WITH))); }
         v.extend(own);
         if self.page == Page::Folder { v.push(line(tr("Quick look"), Act::Look, "Space", path::PICTURE).gap()); } if !here { let l = line(tr("Go to its folder"), Act::Where, if self.page == Page::Find { "Ctrl + Enter" } else { "" }, path::FOLDER); v.push(if self.page == Page::Find { l.gap() } else { l }); }

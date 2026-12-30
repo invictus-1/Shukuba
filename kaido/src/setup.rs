@@ -227,7 +227,7 @@ pub fn run() -> Option<i32> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     fn made_up(n: &str) -> (PathBuf, Place) { let b = bin::home().join(n); fs::create_dir_all(&b).unwrap(); let p = Place { program: b.join("Programs").join("Kaido"), home: b.join("Kaido"), menu: b.join("Menu").join("Kaidō.lnk"), desktop: Some(b.join("Kaidō.lnk")) }; (b, p) }
     /// Each picture has its turn, and nobody sees the same one twice in a row.
@@ -238,7 +238,7 @@ mod tests {
         let m = |a: &[&str], e: &str| mode(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>(), Path::new(e)); assert_eq!(m(&[], r"C:\d\Kaido Setup 0.9.0.exe"), Some(Mode::Install)); assert_eq!(m(&["--uninstall"], r"C:\p\Kaido.exe"), Some(Mode::Remove)); assert_eq!(m(&[], r"C:\Setups\Kaido.exe"), None); assert_eq!(m(&["--open", r"C:\setup"], r"C:\p\Kaido.exe"), None);
         assert!(numbers("1.10.0") > numbers("1.9.9") && numbers("1.0") < numbers("1.0.1"));
     }
-    fn foreign(to: &Path, at: &Path) { let (t, a) = (wide(&to.to_string_lossy()), wide(&at.to_string_lossy())); com(move || unsafe { let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?; l.SetPath(PCWSTR(t.as_ptr()))?; l.cast::<IPersistFile>()?.Save(PCWSTR(a.as_ptr()), true) }).unwrap(); }
+    pub fn foreign(to: &Path, at: &Path) { let (t, a) = (wide(&to.to_string_lossy()), wide(&at.to_string_lossy())); com(move || unsafe { let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?; l.SetPath(PCWSTR(t.as_ptr()))?; l.cast::<IPersistFile>()?.Save(PCWSTR(a.as_ptr()), true) }).unwrap(); }
     #[test]
     fn puts_in_and_takes_out_only_its_own() {
         let (b, p) = made_up("setup"); let me = b.join("Kaido Setup.exe"); fs::write(&me, b"made up, one").unwrap(); let r = install(&p, &me, Some(true)).unwrap(); assert!(r.was == Was::Closed && r.whole); assert_eq!(fs::read(p.exe()).unwrap(), b"made up, one"); assert!(p.menu.is_file() && p.on_desktop() && p.program.join(BACK).is_file() && !p.fresh().exists());

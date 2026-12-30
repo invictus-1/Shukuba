@@ -125,8 +125,10 @@ fn the_menu_opens_at_the_mouse() {
 fn every_kind_has_its_own() {
     let (_g, d) = ground("Kinds"); let out = d.join("pictures"); let t = d.join("Town"); fs::create_dir_all(&out).unwrap(); fs::create_dir(&t).unwrap(); fs::create_dir(t.join("Harbour")).unwrap(); let none = Mods::default();
     for n in ["a.mp4", "b.mkv", "c.png", "d.flac", "e.pdf", "f.zip", "g.7z", "h.exe", "i.lnk", "j.iso", "k.txt", "l.xyz"] { fs::write(t.join(n), "made up").unwrap(); }
+    // To a program, to a text, and to a program that isn't there any more.
+    for (n, to) in [("m.lnk", "C:\\Windows\\System32\\cmd.exe".to_string()), ("n.lnk", t.join("k.txt").to_str().unwrap().into()), ("o.lnk", t.join("gone.BAT").to_str().unwrap().into())] { crate::setup::tests::foreign(Path::new(&to), &t.join(n)); }
     let mut a = App::new(Arc::new(|| {}), 1.0); a.go(t.to_str().unwrap()); calm(&mut a);
-    for (n, w) in [("a.mp4", vec!["Play in Dōga"]), ("c.png", vec!["Look at it in Gazou", "Use as desktop background"]), ("d.flac", vec!["Play in Ongaku"]), ("e.pdf", vec!["Read in Shorui"]), ("h.exe", vec!["Run as administrator"]), ("i.lnk", vec!["Go where it leads"]), ("j.iso", vec!["Open as a drive"]), ("k.txt", vec!["Edit in Zakki"]), ("l.xyz", vec![])] {
+    for (n, w) in [("m.lnk", vec!["Run as administrator", "Go where it leads"]), ("n.lnk", vec!["Go where it leads"]), ("o.lnk", vec!["Run as administrator", "Go where it leads"]), ("a.mp4", vec!["Play in Dōga"]), ("c.png", vec!["Look at it in Gazou", "Use as desktop background"]), ("d.flac", vec!["Play in Ongaku"]), ("e.pdf", vec!["Read in Shorui"]), ("h.exe", vec!["Run as administrator"]), ("i.lnk", vec!["Go where it leads"]), ("j.iso", vec!["Open as a drive"]), ("k.txt", vec!["Edit in Zakki"]), ("l.xyz", vec![])] {
         on(&mut a, n); let all = words(&a, 0); let mut want = w.clone(); want.push("Open with"); assert_eq!(all[5..5 + want.len()], want[..], "{n}: {all:?}"); shot(&mut a, &out, &format!("kind {n}")); a.menu = None;
     }
     on(&mut a, "f.zip"); let all = words(&a, 0); assert_eq!(all[6..9], ["Extract here", "Extract to its own folder", "Extract to …"]); shot(&mut a, &out, "kind f.zip"); a.menu = None; on(&mut a, "Harbour"); assert!(words(&a, 0).contains(&"Compress".into()));  a.menu = None;

@@ -191,9 +191,11 @@ mod inside {
 
     /// Windows' own menu at the mouse, drawn by Windows. It closes by itself when somebody clicks elsewhere, and for that its window has to be in front.
     unsafe fn whole() -> i32 { unsafe {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState; let h = HWND(WINDOW.load(Acquire) as _); let Some(m) = NOW.with(|n| n.borrow().as_ref().map(|n| n.handle)) else { return GONE }; let mut at = POINT::default(); let _ = GetCursorPos(&mut at); let _ = SetForegroundWindow(h);
-        let k = TrackPopupMenuEx(m, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, at.x, at.y, h, None).0; let _ = PostMessageW(Some(h), WM_NULL, WPARAM(0), LPARAM(0)); if k <= 0 { return 0; }
-        let r = go(Some(k as u32), "", (GetKeyState(0x10) < 0) as u32 | ((GetKeyState(0x11) < 0) as u32) << 1); /* What it copied stays on the clipboard after this helper has gone. */ let _ = windows::Win32::System::Ole::OleFlushClipboard(); r
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState; let h = HWND(WINDOW.load(Acquire) as _); let Some(m) = NOW.with(|n| n.borrow().as_ref().map(|n| n.handle)) else { return GONE }; let mut at = POINT::default(); let _ = GetCursorPos(&mut at); let was = GetForegroundWindow(); let _ = SetForegroundWindow(h);
+        // Whoever was in front is so again, unless something else has come there meanwhile.
+        let back = || if GetForegroundWindow() == h && !was.is_invalid() { let _ = SetForegroundWindow(was); };
+        let k = TrackPopupMenuEx(m, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, at.x, at.y, h, None).0; let _ = PostMessageW(Some(h), WM_NULL, WPARAM(0), LPARAM(0)); if k <= 0 { back(); return 0; }
+        let r = go(Some(k as u32), "", (GetKeyState(0x10) < 0) as u32 | ((GetKeyState(0x11) < 0) as u32) << 1); /* What it copied stays on the clipboard after this helper has gone. */ let _ = windows::Win32::System::Ole::OleFlushClipboard(); back(); r
     } }
 
     // ---- the small pictures ----

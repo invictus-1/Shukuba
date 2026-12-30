@@ -19,7 +19,7 @@ function Wait-For($s, $f) { for ($i = 0; $i -lt 100; $i++) { if (& $f) { return 
 
 
 md C:\t -Force | Out-Null; $n = 0
-foreach ($k in 'exfat', 'fat32') { $c = @{ exfat = 'V'; fat32 = 'U' }[$k]; "create vdisk file=C:\t\$k.vhdx maximum=600 type=expandable`nselect vdisk file=C:\t\$k.vhdx`nattach vdisk`ncreate partition primary`nformat fs=$k quick label=Stick`nassign letter=$c" | Set-Content C:\t\d.txt; diskpart /s C:\t\d.txt | Out-Null; $v = Get-Volume $c; Say ($v.FileSystem -eq $k) "a made-up stick with $($v.FileSystem)"
+foreach ($k in 'exfat', 'fat32') { $c = @{ exfat = 'V'; fat32 = 'U' }[$k]; "create vdisk file=C:\t\$k.vhdx maximum=600 type=expandable`nselect vdisk file=C:\t\$k.vhdx`nattach vdisk`ncreate partition primary`nformat fs=$k quick label=Stick`nassign letter=$c" | Set-Content C:\t\d.txt; diskpart /s C:\t\d.txt | Out-Null; $v = [IO.DriveInfo]::new($c).DriveFormat; Say ($v -eq $k) "a made-up stick with $v"
     $env:KAIDO_HOME = "C:\t\home $k"; md $env:KAIDO_HOME -Force | Out-Null; $env:KAIDO_LOOK = $c; $r = cmd /c 'C:\mine\tests.exe --ignored --exact hunt::tests::a_real_stick --nocapture 2>&1' | Out-String; Say ($r -match 'all found') "everything on it is found"; ($r -split "`n" | Select-String 'ready|panicked|left|right|_|Some' | Select-Object -First 8) -replace '\s+$' | % { "     $_" } }
 Remove-Item Env:KAIDO_HOME, Env:KAIDO_LOOK
 function Vd($k, $do) { "select vdisk file=C:\t\$k.vhdx`n$do vdisk" | Set-Content C:\t\d.txt; diskpart /s C:\t\d.txt | Out-Null; Start-Sleep 3 }

@@ -7,7 +7,8 @@ fn until(a: &mut App, what: impl Fn(&App) -> bool) { let t = Instant::now(); whi
 /// Many looks one after the other with nothing going on. Time alone says nothing: on a busy PC a single look can take that long.
 fn calm(a: &mut App) { let t = Instant::now(); let (mut quiet, mut looks) = (Instant::now(), 0); while looks < 40 || quiet.elapsed() < Duration::from_millis(250) { let s = Instant::now(); let n = a.news(); a.alive(); if s.elapsed() > Duration::from_millis(100) { println!("a slow step: {:?}", s.elapsed()); } looks += 1; if n || rest(a) { quiet = Instant::now(); looks = 0; } assert!(t.elapsed() < Duration::from_secs(20), "never came to rest"); std::thread::sleep(Duration::from_millis(2)); } }
 fn shot(a: &mut App, d: &Path, n: &str) { a.draw(1180, 760); a.cv.png(&d.join(format!("{n}.png"))); }
-fn pick(a: &mut App, n: &str) { let i = a.shown.iter().position(|i| a.rows[*i as usize].name == n).unwrap_or_else(|| panic!("no row {n}")); a.act(Act::Row(i), Mods::default()); }
+#[track_caller]
+fn pick(a: &mut App, n: &str) { let i = a.shown.iter().position(|i| a.rows[*i as usize].name == n).unwrap_or_else(|| panic!("no row {n} in {}: {:?}, {}", a.path, a.rows.iter().map(|r| &r.name).collect::<Vec<_>>(), said(a))); a.act(Act::Row(i), Mods::default()); }
 fn said(a: &App) -> String { a.said.as_ref().map_or(String::new(), |s| s.0.clone()) }
 /// A scanner may hold a new file for a moment. One that isn't there is no question of time.
 fn patient(p: impl AsRef<Path>) -> String { let t = Instant::now(); loop { match fs::read_to_string(&p) { Ok(s) => return s, Err(e) if e.kind() == std::io::ErrorKind::NotFound || t.elapsed() > Duration::from_secs(3) => return format!("{e}"), Err(_) => std::thread::sleep(Duration::from_millis(20)) } } }
@@ -16,6 +17,44 @@ fn open(d: &Path) -> App { let mut a = App::new(Arc::new(|| {}), 1.0); a.places 
 fn order(from: &Path, names: &[&str], to: &Path) -> Order { Order { groups: vec![(from.to_str().unwrap().into(), names.iter().map(|n| Item { name: n.to_string(), dir: from.join(n).is_dir(), size: 0 }).collect())], to: to.to_str().unwrap().into(), gone: true } }
 fn undo(a: &mut App) { a.act(Act::Undo, Mods::default()); calm(a); }
 const CTRL: Mods = Mods { ctrl: true, shift: false, alt: false };
+
+/// Every file and folder below, with what is in it.
+fn tree(d: &Path) -> Vec<String> { let mut v = vec![]; let mut todo = vec![d.to_path_buf()]; while let Some(p) = todo.pop() { for e in fs::read_dir(p).unwrap().flatten() { let p = e.path(); let n = p.strip_prefix(d).unwrap().to_string_lossy().replace('\\', "/"); if p.is_dir() { v.push(format!("{n}/")); todo.push(p); } else { v.push(format!("{n}={}", patient(&p))); } } } v.sort(); v }
+
+/// Two folders of one name on one drive become one. Nothing is replaced, and one Ctrl + Z takes all of it back.
+#[test]
+fn folders_become_one() {
+    crate::theme::load(); let (_g, d) = ground("Quay"); let out = d.parent().unwrap().parent().unwrap().join("shots"); fs::create_dir_all(&out).unwrap(); let no = Mods::default();
+    let make = |v: &[(&str, &str)]| for (p, t) in v { let p = d.join(p); fs::create_dir_all(p.parent().unwrap()).unwrap(); fs::write(p, t).unwrap(); };
+    // Written differently, with folders in it that are there, that aren't, and an empty one. Windows' own file for a folder asks nobody.
+    make(&[("Phone/Images/a.png", "a"), ("Phone/Images/Trip/b.png", "b"), ("Phone/Images/New/c.png", "c"), ("Phone/Images/desktop.ini", "x"), ("Phone/note.txt", "note"), ("images/z.png", "z"), ("images/trip/y.png", "y"), ("images/desktop.ini", "mine")]); fs::create_dir(d.join("Phone/Images/Empty")).unwrap(); let before = tree(&d);
+    let mut a = open(&d.join("Phone")); let to = |a: &mut App, p: &Path| { a.go(p.to_str().unwrap()); calm(a); }; pick(&mut a, "Images"); let i = a.shown.iter().position(|i| a.rows[*i as usize].name == "note.txt").unwrap(); a.act(Act::Row(i), CTRL); a.key(Key::Letter('X'), CTRL); to(&mut a, &d); a.act(Act::Paste, no); calm(&mut a);
+    assert!(a.question.is_none() && said(&a) == "Moved “Images” and 1 more. Folders with the same name were put together." && a.name_here() == "images", "{}", said(&a)); shot(&mut a, &out, "44 put together"); assert_eq!(tree(&d), ["Phone/", "images/", "images/Empty/", "images/New/", "images/New/c.png=c", "images/a.png=a", "images/desktop (2).ini=x", "images/desktop.ini=mine", "images/trip/", "images/trip/b.png=b", "images/trip/y.png=y", "images/z.png=z", "note.txt=note"]);
+    assert_eq!(a.undo_words().unwrap(), "Undo moving"); undo(&mut a); assert_eq!(tree(&d), before, "{}", said(&a)); assert!(said(&a).starts_with("Taken back"), "{}", said(&a)); assert_eq!(a.undo_words(), None);
+    // Files of the same name: asked once. Cancel, leave out, keep both.
+    make(&[("images/trip/b.png", "other"), ("images/a.png", "other")]); let before = tree(&d); let cut = |a: &mut App| { to(a, &d.join("Phone")); pick(a, "Images"); a.key(Key::Letter('X'), CTRL); to(a, &d); a.act(Act::Paste, no); until(a, |a| a.question.is_some()); };
+    cut(&mut a); shot(&mut a, &out, "45 two of a name"); assert!(matches!(&a.question, Some(Question { about: About::Clash(c), .. }) if c.n == 2)); a.act(Act::Cancel, no); calm(&mut a); assert!(a.question.is_none()); assert_eq!(tree(&d), before);
+    cut(&mut a); a.act(Act::No, no); calm(&mut a); assert!(said(&a).contains("2 files were left out"), "{}", said(&a)); let t = tree(&d); for f in ["Phone/Images/a.png=a", "Phone/Images/Trip/b.png=b", "images/a.png=other", "images/trip/b.png=other", "images/New/c.png=c"] { assert!(t.contains(&f.to_string()), "{f} {t:?}"); } undo(&mut a); assert_eq!(tree(&d), before, "{}", said(&a));
+    cut(&mut a); a.act(Act::Yes, no); calm(&mut a); let t = tree(&d); assert!(!d.join("Phone/Images").exists()); for f in ["images/a (2).png=a", "images/trip/b (2).png=b", "images/a.png=other", "images/trip/b.png=other"] { assert!(t.contains(&f.to_string()), "{f} {t:?}"); } undo(&mut a); assert_eq!(tree(&d), before, "{}", said(&a));
+    // One that is held stays, with its folder, and says so. The rest goes, and comes back.
+    fs::remove_file(d.join("images/a.png")).unwrap(); fs::remove_file(d.join("images/trip/b.png")).unwrap(); let before = tree(&d); let held = fs::OpenOptions::new().read(true).share_mode(1).open(d.join("Phone/Images/Trip/b.png")).unwrap(); to(&mut a, &d.join("Phone")); pick(&mut a, "Images"); a.key(Key::Letter('X'), CTRL); to(&mut a, &d); a.act(Act::Paste, no); calm(&mut a); assert!(said(&a).contains("“b.png” stayed"), "{}", said(&a)); assert!(d.join("Phone/Images/Trip/b.png").exists() && d.join("images/a.png").exists()); drop(held); undo(&mut a); assert_eq!(tree(&d), before, "{}", said(&a));
+    // A folder gets the name of another one: asked first, and neither is lost.
+    pick(&mut a, "Phone"); a.key(Key::F2, no); a.paste("images"); a.key(Key::Enter, no); until(&mut a, |a| a.question.is_some()); shot(&mut a, &out, "46 put both together"); a.act(Act::No, no); calm(&mut a); assert_eq!(tree(&d), before); pick(&mut a, "Phone"); a.key(Key::F2, no); a.paste("images"); a.key(Key::Enter, no); until(&mut a, |a| a.question.is_some()); a.act(Act::Yes, no); calm(&mut a); assert_eq!(said(&a), "Put together: “images” and what was there already."); assert!(!d.join("Phone").exists() && d.join("images/Images/a.png").exists() && d.join("images/note.txt").exists(), "{}", said(&a)); undo(&mut a); assert_eq!(tree(&d), before, "{}", said(&a));
+    // A link is never gone into: it gets a number, and what it leads to stays as it is.
+    fs::create_dir(d.join("Far")).unwrap(); make(&[("Far/f.txt", "f")]); let l = d.join("Phone").join("Links"); fs::create_dir(&l).unwrap(); assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(l.join("Images")).arg(d.join("Far")).output().unwrap().status.success());
+    to(&mut a, &l); pick(&mut a, "Images"); a.key(Key::Letter('X'), CTRL); to(&mut a, &d); a.act(Act::Paste, no); until(&mut a, |a| a.question.is_some()); a.act(Act::Yes, no); calm(&mut a); assert!(fs::symlink_metadata(d.join("Images (2)")).unwrap().file_type().is_symlink() && text(d.join("Far/f.txt")) == "f" && !d.join("images/f.txt").exists(), "{}", said(&a));
+    a.work.end(); a.pics.end();
+}
+/// What was copied or cut and is gone since isn't offered any more, wherever it was deleted. Back again, it is.
+#[test]
+fn nothing_gone_is_offered() {
+    let (_g, d) = ground("Gone"); let no = Mods::default(); fs::create_dir(d.join("Yard")).unwrap(); for f in ["a.zip", "b.zip"] { fs::write(d.join(f), f).unwrap(); } let mut a = open(&d);
+    pick(&mut a, "a.zip"); a.key(Key::Letter('C'), CTRL); assert!(a.can_paste()); a.key(Key::Delete, no); calm(&mut a); assert!(!d.join("a.zip").exists() && !a.can_paste(), "{}", said(&a)); undo(&mut a); assert!(d.join("a.zip").exists() && a.can_paste());
+    // One of two, by another program, while another folder is open.
+    pick(&mut a, "a.zip"); let i = a.shown.iter().position(|i| a.rows[*i as usize].name == "b.zip").unwrap(); a.act(Act::Row(i), CTRL); a.key(Key::Letter('X'), CTRL); a.go(d.join("Yard").to_str().unwrap()); calm(&mut a); assert_eq!(a.cut_words(), "Paste “a.zip” and 1 more"); fs::remove_file(d.join("a.zip")).unwrap(); a.key(Key::F5, no); calm(&mut a); assert_eq!(a.cut_words(), "Paste “b.zip”"); a.act(Act::Paste, no); calm(&mut a); assert!(d.join("Yard/b.zip").exists() && said(&a) == "Moved “b.zip”.", "{}", said(&a));
+    // The folder around it goes.
+    pick(&mut a, "b.zip"); a.key(Key::Letter('C'), CTRL); a.go(d.to_str().unwrap()); calm(&mut a); assert!(a.can_paste()); pick(&mut a, "Yard"); a.key(Key::Delete, no); if a.question.is_some() { a.act(Act::Yes, no); } calm(&mut a); assert!(!d.join("Yard").exists() && !a.can_paste(), "{}", said(&a)); a.work.end(); a.pics.end();
+}
 
 #[test]
 fn copying() {

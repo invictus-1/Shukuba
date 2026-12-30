@@ -956,6 +956,13 @@
  "Delete {n} duplicates?": [
   "중복 파일 {n}개를 삭제할까요?"
  ],
+ "Folders with the same name were put together.": "이름이 같은 폴더는 합쳤습니다.",
+ "Leave both": "둘 다 그대로",
+ "Nothing is ever replaced. Files with the same name get a number.": "기존 항목을 덮어쓰지 않습니다. 이름이 같은 파일에는 번호가 붙습니다.",
+ "Put both together? What is in “{a}” goes into it.": "둘을 합칠까요? “{a}”의 내용이 그 안으로 들어갑니다.",
+ "Put together": "합치기",
+ "Put together: {what} and what was there already.": "이미 있던 것과 합쳤습니다: {what}.",
+ "There is a folder “{a}” already": "“{a}” 폴더가 이미 있습니다",
  "{n} duplicates went into the bin.": [
   "중복 파일 {n}개를 휴지통에 넣었습니다."
  ],

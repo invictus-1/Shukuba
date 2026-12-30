@@ -994,6 +994,13 @@
   "¿Eliminar {n} duplicado?",
   "¿Eliminar {n} duplicados?"
  ],
+ "Folders with the same name were put together.": "Las carpetas con el mismo nombre se han juntado.",
+ "Leave both": "Dejar ambas",
+ "Nothing is ever replaced. Files with the same name get a number.": "Nunca se reemplaza nada. Los archivos con el mismo nombre reciben un número.",
+ "Put both together? What is in “{a}” goes into it.": "¿Juntar las dos? Lo que hay en “{a}” pasa a ella.",
+ "Put together": "Juntar",
+ "Put together: {what} and what was there already.": "Juntado: {what} y lo que ya estaba ahí.",
+ "There is a folder “{a}” already": "Ya hay una carpeta “{a}”",
  "{n} duplicates went into the bin.": [
   "{n} duplicado fue a la papelera.",
   "{n} duplicados fueron a la papelera."

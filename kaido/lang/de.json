@@ -994,6 +994,13 @@
   "{n} doppelte Datei löschen?",
   "{n} doppelte Dateien löschen?"
  ],
+ "Folders with the same name were put together.": "Ordner mit gleichem Namen wurden zusammengelegt.",
+ "Leave both": "Beide lassen",
+ "Nothing is ever replaced. Files with the same name get a number.": "Es wird nie etwas ersetzt. Dateien mit gleichem Namen bekommen eine Nummer.",
+ "Put both together? What is in “{a}” goes into it.": "Beide zusammenlegen? Was in „{a}“ ist, kommt hinein.",
+ "Put together": "Zusammenlegen",
+ "Put together: {what} and what was there already.": "Zusammengelegt: {what} und was schon da war.",
+ "There is a folder “{a}” already": "Es gibt schon einen Ordner „{a}“",
  "{n} duplicates went into the bin.": [
   "{n} doppelte Datei ist jetzt im Papierkorb.",
   "{n} doppelte Dateien sind jetzt im Papierkorb."

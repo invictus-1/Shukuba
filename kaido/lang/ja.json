@@ -956,6 +956,13 @@
  "Delete {n} duplicates?": [
   "重複ファイル{n}件を削除しますか？"
  ],
+ "Folders with the same name were put together.": "同じ名前のフォルダーはまとめました。",
+ "Leave both": "両方そのまま",
+ "Nothing is ever replaced. Files with the same name get a number.": "置き換えることはありません。同じ名前のファイルには番号が付きます。",
+ "Put both together? What is in “{a}” goes into it.": "1つにまとめますか？「{a}」の中身がそこに入ります。",
+ "Put together": "まとめる",
+ "Put together: {what} and what was there already.": "{what}を、すでにあったものとまとめました。",
+ "There is a folder “{a}” already": "フォルダー「{a}」はすでにあります",
  "{n} duplicates went into the bin.": [
   "重複ファイル{n}件をごみ箱に入れました。"
  ],

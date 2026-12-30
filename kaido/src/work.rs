@@ -1,13 +1,13 @@
 //! What happens behind the window, so that it never waits: one thread for the bin, one that frees the space, short ones for looking.
-use crate::{bin::{self, *}, courier::{self, Clash, Courier, Left}, list::{self, By, Row}, problem_list::Problem, problems::{note, Detail}, safe::{self, Tally, Why}, shift::{self, Shifted}};
+use crate::{bin::{self, *}, courier::{self, Clash, Courier, Left, Tell}, meet::{self, Meet, Met, Move}, list::{self, By, Row}, problem_list::Problem, problems::{note, Detail}, safe::{self, Tally, Why}, shift::{self, Shifted}};
 use std::{collections::HashSet, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::*}, mpsc::*, Arc, Mutex}, thread::{self, JoinHandle}, time::{Duration, Instant}};
 use windows_sys::Win32::Storage::FileSystem::*;
 
-pub enum Do { /** Into the bin; for good if `good`. */ Away { from: String, items: Vec<Item>, good: bool, /** For good only from the drive that was asked about. */ card: Option<bin::Card>, wait: Option<JoinHandle<()>> }, Back(Batch), /** Duplicates, from many folders at once, and all of them back again. */ Twins(Vec<crate::twins::Group>), Backs(Vec<Batch>), Give(Vec<Batch>), /** A new place or name, or that taken back. */ Shift { from: String, to: String, v: Vec<(Item, String)>, undo: bool }, Make(String), Unmake(String, String), /** A new file of a kind, and that one into the bin again unless somebody worked on it. */ Blank(String, Arc<crate::kin::Blank>), Unblank(String, String, u64), /** Copied and checked: what was to move leaves its old place, into the bin. */ Settle(courier::Done, courier::Away, courier::Busy), /** Copies into the bin again. What was moved comes back first. */ Uncarry { batches: Vec<Batch>, to: String, tops: Vec<(Item, u64)> }, /** The history of the bin, what is over. */ Forget, Tell }
+pub enum Do { /** Into the bin; for good if `good`. */ Away { from: String, items: Vec<Item>, good: bool, /** For good only from the drive that was asked about. */ card: Option<bin::Card>, wait: Option<JoinHandle<()>> }, Back(Batch), /** Duplicates, from many folders at once, and all of them back again. */ Twins(Vec<crate::twins::Group>), Backs(Vec<Batch>), Give(Vec<Batch>), /** A new place or name, or that taken back. */ Shift { from: String, to: String, v: Vec<(Item, String)>, undo: bool }, /** To where the names are taken, and that taken back. */ Meet(Meet, bool), Part(Vec<Item>, Vec<Move>, Vec<String>), Make(String), Unmake(String, String), /** A new file of a kind, and that one into the bin again unless somebody worked on it. */ Blank(String, Arc<crate::kin::Blank>), Unblank(String, String, u64), /** Copied and checked: what was to move leaves its old place, into the bin. */ Settle(courier::Done, courier::Away, courier::Busy), /** Copies into the bin again. What was moved comes back first. */ Uncarry { batches: Vec<Batch>, to: String, tops: Vec<(Item, u64)> }, /** The history of the bin, what is over. */ Forget, Tell }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Did { Away, Good, /** On a drive without a bin. */ Burnt, Back, Give }
 pub struct Drive { pub at: String, pub free: u64, pub all: u64 }
-pub enum News { Listed(u64, Result<(String, Vec<Row>, Option<Why>), Why>, Option<bin::Card>), Did(Did, Report, Duration), Twins(crate::twins::Ended), Bin(Vec<Batch>), Drives(Vec<Drive>), /** Something was freed, or not all of it could be. */ Freed { left: u64 }, Unopened, Shifted { from: String, to: String, r: Shifted, undo: bool, v: Vec<Item> }, Made(String, Result<String, Why>), Unmade(Result<(), Why>), Blank(String, Result<(String, u64), Why>), Unblank(Result<(), Why>), /** From the programs behind the right button. */ Others(crate::others::Said), Clash(Clash), Carried(courier::Done), /** What isn't finished and can go on. */ Lefts(Vec<Left>), Uncarried(bool, Result<(), Why>), Seen(String, crate::look::Seen), /** The key for "Save as" was pressed, for this folder. */ Saved(String, crate::saveas::How) }
+pub enum News { Listed(u64, Result<(String, Vec<Row>, Option<Why>), Why>, Option<bin::Card>), Did(Did, Report, Duration), Twins(crate::twins::Ended), Bin(Vec<Batch>), Drives(Vec<Drive>), /** Something was freed, or not all of it could be. */ Freed { left: u64 }, Unopened, Shifted { from: String, to: String, r: Shifted, undo: bool, v: Vec<Item> }, /** Put together with what was there, or taken apart again. */ Met { to: String, m: Met, undo: bool }, /** One folder got the name of another. */ Join(Meet), /** Of what was cut or copied, these are gone. */ Lost(HashSet<String>), Made(String, Result<String, Why>), Unmade(Result<(), Why>), Blank(String, Result<(String, u64), Why>), Unblank(Result<(), Why>), /** From the programs behind the right button. */ Others(crate::others::Said), Clash(Clash), Carried(courier::Done), /** What isn't finished and can go on. */ Lefts(Vec<Left>), Uncarried(bool, Result<(), Why>), Seen(String, crate::look::Seen), /** The key for "Save as" was pressed, for this folder. */ Saved(String, crate::saveas::How) }
 /// What is being freed right now.
 #[derive(Clone)]
 pub struct Freeing { pub t: Arc<Tally>, pub all: Option<(u64, u64)> }
@@ -44,7 +44,7 @@ impl Work {
                         match todo.recv() { Ok(j) => j, Err(_) => break }
                     } };
                     if over.load(Acquire) { break; }
-                    let t = Instant::now();
+                    let t = Instant::now(); let mut then = None;
                     let done = match job {
                         Do::Away { from, items, good, card, wait } => {
                             if let Some(w) = wait { let _ = w.join(); }
@@ -58,7 +58,17 @@ impl Work {
                         Do::Twins(v) => { let quiet = crate::pics::hold(); let r = crate::twins::away(&v, &moving); drop(quiet); if let Some(w) = r.why.filter(|w| !matches!(w, Why::Lock(_) | Why::Cloud | Why::NotThere | Why::Stopped)) { wrong(Problem::Away, w); } Some(News::Twins(r)) }
                         Do::Backs(v) => { let mut r = Report::default(); for b in &v { let mut x = bin::back(b); r.moved += x.moved; r.made |= x.made; r.failed.append(&mut x.failed); r.lost.append(&mut x.lost); } for (_, w) in r.failed.iter().filter(|f| f.1 != Why::Taken).take(3) { wrong(Problem::Back, *w); } Some(News::Did(Did::Back, r, t.elapsed())) }
                         Do::Give(v) => { let mut r = Report::default(); for b in &v { match bin::give_up(b) { Ok(()) => r.moved += 1, Err(w) => { wrong(Problem::Free, w); r.failed.push((b.items[0].name.clone(), w)); } } } let _ = sweep.send(()); Some(News::Did(Did::Give, r, t.elapsed())) }
-                        Do::Shift { from, to, v, undo } => { let quiet = crate::pics::hold(); let r = shift::shift(&from, &to, &v); drop(quiet); for (_, w) in r.failed.iter().filter(|f| matches!(f.1, Why::Denied | Why::InUse | Why::Other(_))).take(3) { wrong(Problem::Shift, *w); } Some(News::Shifted { from, to, r, undo, v: v.into_iter().map(|x| x.0).collect() }) }
+                        Do::Shift { from, to, v, undo } => { let quiet = crate::pics::hold(); let mut r = shift::shift(&from, &to, &v); let mut met = None;
+                            // Its name is taken over there. Folders become one, and only files that meet another of the same name are asked about.
+                            if !undo && r.failed.iter().any(|f| f.1 == Why::Taken) && !r.failed.iter().any(|f| f.1 == Why::OtherDrive) {
+                                let names: HashSet<&str> = r.failed.iter().filter(|f| f.1 == Why::Taken).map(|f| f.0.as_str()).collect(); let m = Meet { from: from.clone(), to: to.clone(), v: v.iter().filter(|x| names.contains(x.0.name.as_str())).cloned().collect() };
+                                if from != to { r.failed.retain(|f| f.1 != Why::Taken); let (n, first) = meet::clashes(&m); if n > 0 { then = Some(News::Clash(Clash { n, first, gone: true, to: to.clone(), tell: Tell::Near(m) })); } else { let mut x = meet::meet(&m, false); x.what = v.iter().map(|x| x.0.clone()).collect(); x.failed.append(&mut r.failed); if !r.done.is_empty() { x.moves.insert(0, (from.clone(), to.clone(), std::mem::take(&mut r.done))); } met = Some(x); } }
+                                else if v.len() == 1 && v[0].0.dir && meet::is_folder(&from, &v[0].0.name) && meet::is_folder(&to, &v[0].1) { r.failed.clear(); then = Some(News::Join(m)); }
+                            }
+                            drop(quiet); for (_, w) in r.failed.iter().chain(met.iter().flat_map(|m| &m.failed)).filter(|f| matches!(f.1, Why::Denied | Why::InUse | Why::Other(_))).take(3) { wrong(Problem::Shift, *w); }
+                            if let Some(m) = met { Some(News::Met { to, m, undo }) } else if then.is_some() && r.done.is_empty() && r.failed.is_empty() { None } else { Some(News::Shifted { from, to, r, undo, v: v.into_iter().map(|x| x.0).collect() }) } }
+                        Do::Meet(m, both) => { let quiet = crate::pics::hold(); let r = meet::meet(&m, both); drop(quiet); for (_, w) in r.failed.iter().filter(|f| matches!(f.1, Why::Denied | Why::InUse | Why::Other(_))).take(3) { wrong(Problem::Shift, *w); } Some(News::Met { to: m.to, m: r, undo: false }) }
+                        Do::Part(what, moves, gone) => { let quiet = crate::pics::hold(); let r = meet::part(what, &moves, &gone); drop(quiet); for (_, w) in r.failed.iter().filter(|f| matches!(f.1, Why::Denied | Why::InUse | Why::Other(_))).take(3) { wrong(Problem::Shift, *w); } Some(News::Met { to: moves.first().map_or(String::new(), |m| m.0.clone()), m: r, undo: true }) }
                         Do::Make(d) => { let r = shift::make(&d); if let Err(w @ (Why::Denied | Why::Other(_))) = r { wrong(Problem::Shift, w); } Some(News::Made(d, r)) }
                         Do::Blank(d, b) => { let r = crate::kin::make(&d, &b).and_then(|n| courier::mark(&d, &n).ok_or(Why::NotThere).map(|m| (n, m))); if let Err(w @ (Why::Denied | Why::Other(_))) = r { wrong(Problem::Shift, w); } Some(News::Blank(d, r)) }
                         Do::Unblank(d, n, m) => Some(News::Unblank(if courier::mark(&d, &n) != Some(m) { Err(Why::Since) } else { bin::away(&d, &[Item { name: n, dir: false, size: 0 }], &moving).failed.first().map_or(Ok(()), |f| Err(f.1)) })),
@@ -75,7 +85,7 @@ impl Work {
                     let hold = lists.lock().unwrap(); let all = bin::all();
                     uncounted = all.iter().filter(|b| b.state == State::Here && b.sum.is_none()).rev().cloned().collect();
                     // The bin first: whoever hears that it is done must never put back an older thing instead.
-                    say(News::Bin(all)); drop(hold); if let Some(d) = done { say(d); } say(News::Drives(drives())); pending.fetch_sub(1, AcqRel); wake();
+                    say(News::Bin(all)); drop(hold); if let Some(d) = done { say(d); } if let Some(d) = then { say(d); } say(News::Drives(drives())); pending.fetch_sub(1, AcqRel); wake();
                 }
             }));
         }
@@ -175,6 +185,8 @@ impl Work {
     pub fn drives(&self) { let (tell, wake) = (self.tell.clone(), self.wake.clone()); thread::spawn(move || { let _ = tell.send(News::Drives(drives())); wake(); }); }
     pub fn pause(&self, on: bool) { self.paused.store(on, Release); if on { if let Some(f) = &*self.freeing.lock().unwrap() { f.t.stop.store(true, Release); } } else { let _ = self.sweep.send(()); } }
     /// Ends everything soon. What isn't done goes on at the next start.
+    /// Which of these aren't there any more. A drive may sleep, so nobody waits for the answer. Another PC isn't asked.
+    pub fn missing(&self, v: Vec<String>) { let (tell, wake) = (self.tell.clone(), self.wake.clone()); thread::spawn(move || { safe::calm(); let gone = v.into_iter().filter(|p| !p.starts_with(r"\\") && std::fs::symlink_metadata(safe::far(p)).is_err_and(|e| matches!(Why::of(e.raw_os_error().unwrap_or(0) as u32), Why::NotThere | Why::NoDrive))).map(|p| p.to_lowercase()).collect(); let _ = tell.send(News::Lost(gone)); wake(); }); }
     pub fn end(&mut self) {
         self.over.store(true, Release); self.moving.stop.store(true, Release); self.courier.end();
         if let Some(t) = &*self.counting.lock().unwrap() { t.stop.store(true, Release); }

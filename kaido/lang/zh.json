@@ -956,6 +956,13 @@
  "Delete {n} duplicates?": [
   "删除 {n} 个重复文件？"
  ],
+ "Folders with the same name were put together.": "同名文件夹已合并。",
+ "Leave both": "都保持原样",
+ "Nothing is ever replaced. Files with the same name get a number.": "从不替换任何内容。同名文件会加上编号。",
+ "Put both together? What is in “{a}” goes into it.": "要合并这两个文件夹吗？“{a}”中的内容会放进去。",
+ "Put together": "合并",
+ "Put together: {what} and what was there already.": "已将{what}与原有内容合并。",
+ "There is a folder “{a}” already": "文件夹“{a}”已经存在",
  "{n} duplicates went into the bin.": [
   "{n} 个重复文件已进入回收站。"
  ],

@@ -23,7 +23,9 @@ impl Left {
 }
 enum Load { New(Order), On(Left), Forget(Left), Look }
 /// Files with these names are there already. The engine waits for the answer.
-pub struct Clash { pub n: usize, pub first: String, pub gone: bool, pub to: String, pub tell: Sender<Conflict> }
+pub struct Clash { pub n: usize, pub first: String, pub gone: bool, pub to: String, pub tell: Tell }
+/// Who waits for the answer: the engine, or nobody, and then it begins with it.
+pub enum Tell { Engine(Sender<Conflict>), Near(crate::meet::Meet) }
 #[derive(Debug)]
 pub struct Done { pub order: Order, pub files: usize, pub bytes: u64, pub took: Duration, pub stopped: bool, pub failed: usize, /** The first that failed, and why. */ pub first: Option<(String, String)>, pub skipped: usize, /** Why it ended early. */ pub wrong: Option<String>,
     /** What is new at the destination, for taking it back, each with its mark. Empty if something was there before. */ pub tops: Vec<(Item, u64)>, /** The deletions the originals are in. */ pub batches: Vec<String>, /** Things that stayed where they were, although they were to move. */ pub stayed: usize, /** One that carries something the other drive can't hold. */ pub lacks: Option<String>, /** Gone from a drive without a bin, so nothing can bring them back there. */ pub shed: usize, /** Arrived whole, but their originals couldn't go, or not all of them. */ pub left: usize, /** The same, because something in them is new or different from its copy. */ pub newer: usize, /** Whether anything at all went for good. */ pub went: bool }
@@ -136,7 +138,7 @@ fn carry(mut o: Order, on: Option<&Left>, h: &Haul, dir: &Path, tell: &Sender<Ne
         // The last word is only a note for later: with "Bin" it was a move, and the engine itself never touches an original.
         None => transfer::run_interactive(&Job { sources: sources.clone(), destination: PathBuf::from(exact(&o.to)), mode: Mode::Copy, conflict: Conflict::Ask, algorithm: "BLAKE3".into(), workers: 0, expected: String::new(), originals: if o.gone { Originals::Bin } else { Originals::Keep } }, c, dir, &|rows| {
             let (tx, rx) = channel(); let first = rows.first().and_then(|r| r.target.file_name()).map_or(String::new(), |n| n.to_string_lossy().into_owned());
-            let _ = tell.send(News::Clash(Clash { n: rows.len(), first, gone: o.gone, to: o.to.clone(), tell: tx })); wake(); Ok(rx.recv().unwrap_or(Conflict::Ask))
+            let _ = tell.send(News::Clash(Clash { n: rows.len(), first, gone: o.gone, to: o.to.clone(), tell: Tell::Engine(tx) })); wake(); Ok(rx.recv().unwrap_or(Conflict::Ask))
         }),
     });
     let log = std::mem::take(&mut *c.log.lock().unwrap()); 
@@ -230,7 +232,7 @@ fn near(m: &fs::Metadata, t: u64) -> bool { use std::os::windows::fs::MetadataEx
 
 /// What is attached to a file or folder beside its content, with its size. The note that it came from the internet doesn't count.
 /// None: Windows didn't say, a scanner holds it for example. That is not the same as nothing, so whoever asks leaves it where it is.
-fn extras(p: &Path) -> Option<Vec<(String, i64)>> { let end = Instant::now() + Duration::from_secs(2); loop { match extras_now(p) { Ok(v) => return Some(v), Err(_) if Instant::now() < end => thread::sleep(Duration::from_millis(50)), Err(_) => return None } } }
+pub(crate) fn extras(p: &Path) -> Option<Vec<(String, i64)>> { let end = Instant::now() + Duration::from_secs(2); loop { match extras_now(p) { Ok(v) => return Some(v), Err(_) if Instant::now() < end => thread::sleep(Duration::from_millis(50)), Err(_) => return None } } }
 fn extras_now(p: &Path) -> Result<Vec<(String, i64)>, u32> { unsafe {
     use windows_sys::Win32::{Foundation::*, Storage::FileSystem::{FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard, WIN32_FIND_STREAM_DATA}};
     // The end of the list, or a drive that knows no such thing.

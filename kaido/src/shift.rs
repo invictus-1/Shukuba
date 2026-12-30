@@ -12,8 +12,8 @@ pub fn good(n: &str) -> bool {
     let own = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") || (stem.chars().count() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && (b[3].is_ascii_digit() || stem.ends_with(['¹', '²', '³'])));
     !n.trim().is_empty() && !own && n.encode_utf16().count() <= 255 && !n.ends_with([' ', '.']) && !n.starts_with(' ') && !n.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
 }
-fn at(dir: &str, n: &str) -> String { format!(r"{}\{n}", dir.trim_end_matches('\\')) }
-fn hold<T>(t: Instant, f: impl Fn() -> Res<T>) -> Res<T> { loop { let r = f(); if matches!(r, Err(Why::Denied | Why::InUse)) && t.elapsed() < Duration::from_secs(1) { thread::sleep(Duration::from_millis(50)); continue; } return r; } }
+pub(crate) fn at(dir: &str, n: &str) -> String { format!(r"{}\{n}", dir.trim_end_matches('\\')) }
+pub(crate) fn hold<T>(t: Instant, f: impl Fn() -> Res<T>) -> Res<T> { loop { let r = f(); if matches!(r, Err(Why::Denied | Why::InUse)) && t.elapsed() < Duration::from_secs(1) { thread::sleep(Duration::from_millis(50)); continue; } return r; } }
 
 /// Gives things from one folder a place in another, or a new name in the same one.
 pub fn shift(from: &str, to: &str, v: &[(Item, String)]) -> Shifted {
@@ -22,13 +22,15 @@ pub fn shift(from: &str, to: &str, v: &[(Item, String)]) -> Shifted {
     let (src, dst) = match (exactly(from), exactly(to)) { (Ok(a), Ok(b)) => (a, b), (Err(w), _) | (_, Err(w)) => return all(w) };
     let t = std::cell::Cell::new(Instant::now()); let low = format!("{}\\", to.trim_end_matches('\\')).to_lowercase(); let same = v.len() > 1 && from.eq_ignore_ascii_case(to);
     let torn: std::collections::HashSet<&str> = if from.eq_ignore_ascii_case(to) { Default::default() } else { let dirs: Vec<&str> = v.iter().filter(|i| i.0.dir).map(|i| i.0.name.as_str()).collect(); let t = safe::torn(from, &dirs, Some(to)); dirs.into_iter().zip(t).filter(|x| x.1).map(|x| x.0).collect() };
+    // With something open in the folder, Windows says "not allowed" before it says that the name is taken.
+    let other = |new: &str, old: &str| !(from.eq_ignore_ascii_case(to) && new.to_lowercase() == old.to_lowercase()) && std::fs::symlink_metadata(safe::far(&at(to, new))).is_ok();
     let one = |i: &Item, new: &String| -> Res<()> {
         (|| {
             if !good(new) && *new != i.name { return Err(Why::Other(123)); }
             may(&at(from, &i.name))?; may(&at(to, new))?;
             if i.dir && low.starts_with(&format!("{}\\", at(from, &i.name)).to_lowercase()) { return Err(Why::Inside); }
             if torn.contains(i.name.as_str()) { return Err(Why::Cloud); }
-            hold(t.get(), || { let h = child(&src, &i.name)?; if (safe::kind(&h)?.0 & safe::DIR != 0) != i.dir { return Err(Why::Changed); } put(&h, &dst, new) })
+            hold(t.get(), || { let h = child(&src, &i.name)?; if (safe::kind(&h)?.0 & safe::DIR != 0) != i.dir { return Err(Why::Changed); } put(&h, &dst, new).map_err(|w| if w == Why::Denied && i.dir && other(new, &i.name) { Why::Taken } else { w }) })
         })()
     };
     let mut note = |k: usize, r: Res<()>| match r { Ok(()) => out.done.push((k, v[k].1.clone())), Err(w) => out.failed.push((v[k].0.name.clone(), w)) }; let mut lost = vec![]; let mut o = Shifted::default();
@@ -79,6 +81,12 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt; let held = fs::OpenOptions::new().read(true).share_mode(0).open(d.join("c")).unwrap(); let r = shift(s, s, &to(&[("a", "b"), ("b", "c"), ("c", "a")])); assert_eq!((r.done.len(), r.failed.len()), (0, 3)); drop(held); assert_eq!((is("a"), is("b"), is("c")), ("a".into(), "b".into(), "c".into())); assert_eq!(fs::read_dir(&d).unwrap().count(), 8);
         // Nothing is replaced, and whoever waited for that name stays too.
         let r = shift(s, s, &to(&[("a", "b"), ("b", "Z")])); assert_eq!((r.done.len(), r.failed.len()), (0, 2)); assert_eq!((is("a"), is("b"), is("z")), ("a".into(), "b".into(), "z".into()));
+    }
+    /// A folder whose name is taken by another one: said as that, also when something in it is open.
+    #[test]
+    fn a_folder_where_one_is() {
+        let (_g, d) = ground("taken"); let s = d.to_str().unwrap(); for p in ["a/In", "b/in", "a/Bare", "b/Bare"] { fs::create_dir_all(d.join(p)).unwrap(); } fs::write(d.join("a/In/x.txt"), "x").unwrap(); let go = |n: &str| { let t = Instant::now(); let r = shift(&format!(r"{s}\a"), &format!(r"{s}\b"), &[(it(n, true), n.into())]); println!("{n}: {:?} {:?}", r.failed, t.elapsed()); r.failed };
+        assert_eq!(go("Bare")[0].1, Why::Taken); assert_eq!(go("In")[0].1, Why::Taken); let held = fs::File::open(d.join("a/In/x.txt")).unwrap(); assert_eq!(go("In")[0].1, Why::Taken); drop(held);
     }
     /// Nothing is ever replaced, nothing goes to the wrong place, and links are links.
     #[test]

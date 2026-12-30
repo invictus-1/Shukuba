@@ -1032,6 +1032,13 @@
   "Удалить {n} дубликата?",
   "Удалить {n} дубликатов?"
  ],
+ "Folders with the same name were put together.": "Папки с одинаковым именем объединены.",
+ "Leave both": "Оставить обе",
+ "Nothing is ever replaced. Files with the same name get a number.": "Ничего никогда не заменяется. Файлы с одинаковым именем получают номер.",
+ "Put both together? What is in “{a}” goes into it.": "Объединить обе? Содержимое «{a}» перейдёт в неё.",
+ "Put together": "Объединить",
+ "Put together: {what} and what was there already.": "Объединено: {what} и то, что там уже было.",
+ "There is a folder “{a}” already": "Папка «{a}» уже есть",
  "{n} duplicates went into the bin.": [
   "{n} дубликат отправлен в корзину.",
   "{n} дубликата отправлены в корзину.",

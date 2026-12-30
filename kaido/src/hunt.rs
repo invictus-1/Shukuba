@@ -119,6 +119,7 @@ mod tests {
         let ready = |h: &Hunt, w: How| { for _ in 0..500 { if h.how().iter().any(|x| x.0 == c && x.1 == w) { return; } thread::sleep(Duration::from_millis(20)); } panic!("{:?}", h.how()); };
         let t = Instant::now(); let mut h = Hunt::with(vec![c], Arc::new(|| {})); ready(&h, How::Still); println!("ready in {:.2} s", t.elapsed().as_secs_f64()); assert_eq!(find(&mut h, "stick\\ item").len(), 1500); assert_eq!(find(&mut h, "写真"), [format!("{c}:\\stick\\写真.png 1")]); assert_eq!(find(&mut h, "\"item 7 3\""), [format!("{c}:\\stick\\set 7\\deep\\Item 7 3.txt 2")]);
         now_there(&h.s, &[]); std::fs::write(top.join("lantern.txt"), "x").unwrap(); std::fs::rename(top.join("set 7"), top.join("set 8/set 7")).unwrap(); now_there(&h.s, &[c]); ready(&h, How::Still); assert_eq!(find(&mut h, "lantern").len(), 1); assert_eq!(find(&mut h, "\"item 7 3\"")[0], format!("{c}:\\stick\\set 8\\set 7\\deep\\Item 7 3.txt 2"));
-        std::fs::remove_file(top.join("lantern.txt")).unwrap(); h.again(); thread::sleep(Duration::from_millis(1500)); ready(&h, How::Still); assert!(find(&mut h, "lantern").is_empty()); println!("all found");
+        std::fs::remove_file(top.join("lantern.txt")).unwrap(); h.again(); thread::sleep(Duration::from_millis(1500)); ready(&h, How::Still); assert!(find(&mut h, "lantern").is_empty()); // Duplicates are found there as well.
+        for n in ["one.bin", "set 9/two.bin", "set 10/deep/three.bin"] { std::fs::write(top.join(n), vec![7u8; 300_000]).unwrap(); } let l = crate::twins::Live::default(); crate::twins::run(top.to_str().unwrap(), crate::twins::LEAST, &l); let g = l.got.lock().unwrap().take().unwrap(); assert_eq!((g.len(), g[0].v.len()), (1, 3)); println!("all found");
     }
 }

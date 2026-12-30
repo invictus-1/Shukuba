@@ -25,7 +25,8 @@ static TO: AtomicIsize = AtomicIsize::new(0); static SAYS: AtomicU32 = AtomicU32
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 /// Said once, however much changes until it is heard: a program that never stops changing must not keep the bar from everything else.
 static SAID: AtomicBool = AtomicBool::new(false); pub fn heard() { SAID.store(false, SeqCst); }
-pub fn news() { unsafe { if !SAID.swap(true, SeqCst) && PostMessageW(TO.load(SeqCst) as HWND, SAYS.load(SeqCst), 0, 0) == 0 { heard(); } } }
+/// Before anybody listens nothing is said: Windows takes a message to nobody without a complaint, and then nothing would ever be heard again.
+pub fn news() { unsafe { if TO.load(SeqCst) == 0 { return; } if !SAID.swap(true, SeqCst) && PostMessageW(TO.load(SeqCst) as HWND, SAYS.load(SeqCst), 0, 0) == 0 { heard(); } } }
 /// All there are, those Windows shows without the arrow last, beside the clock.
 pub fn all() -> Vec<Sign> { let mut v: Vec<Sign> = lock(&SIGNS).iter().filter(|s| !s.hidden && s.pic.is_some()).cloned().collect(); ordered(&mut v, &lock(&MINE)); v }
 /// What somebody put in its place by hand, in that order: its name, and whether it stands beside the clock. Kept in a file of ours, Windows' own list stays as it is.
@@ -124,7 +125,7 @@ unsafe fn stand(h: HWND) { unsafe { let c = wide("Shell_TrayWnd"); if FindWindow
 fn ask() { TOLD.store(now(), SeqCst); unsafe { SendNotifyMessageW(HWND_BROADCAST, RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), 0, 0); } }
 /// `to` gets `says` whenever something changed.
 pub fn begin(to: HWND, says: u32, size: i32, (x, y, w, h): (i32, i32, i32, i32)) {
-    TO.store(to as isize, SeqCst); SAYS.store(says, SeqCst); SIZE.store(size as u32, SeqCst); *lock(&MINE) = kept(&std::fs::read_to_string(list()).unwrap_or_default());
+    SAYS.store(says, SeqCst); SIZE.store(size as u32, SeqCst); *lock(&MINE) = kept(&std::fs::read_to_string(list()).unwrap_or_default()); TO.store(to as isize, SeqCst); /* Music and weather may have come already. */ news();
     std::thread::spawn(move || unsafe {
         let me = GetModuleHandleW(null()); let (a, b) = (wide("Shell_TrayWnd"), wide("TrayNotifyWnd")); let e = wide("MSTaskSwWClass"); for (c, does) in [(&a, proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT), (&b, proc), (&e, row)] { RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(does), hInstance: me, lpszClassName: c.as_ptr(), ..std::mem::zeroed() }); }
         loop {
@@ -190,6 +191,8 @@ pub fn made(i: usize, pic: Arc<Pic>) -> Sign { Sign { name: format!("s{i}"), wnd
 mod tests {
     use super::*;
     fn note(id: u32, flags: u32) -> Note { let mut n: Note = unsafe { std::mem::zeroed() }; n.wnd = 7; n.id = id; n.flags = flags; n.call = 0x8001; n.icon = 5; n.tip[0] = b'x' as u16; n }
+    #[test]
+    fn what_is_said_before_anybody_listens_blocks_nothing() { news(); assert!(!SAID.load(SeqCst)); }
     #[test]
     fn a_battery_or_none() { assert_eq!(full(128, 255, 1), None); assert_eq!(full(255, 50, 1), None); assert_eq!(full(0, 255, 0), None); assert_eq!(full(1, 63, 0), Some((63, false))); assert_eq!(full(9, 100, 1), Some((100, true))); }
     #[test]

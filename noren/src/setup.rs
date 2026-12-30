@@ -86,8 +86,11 @@ fn runs_of(exe: &Path, other: Option<&Path>) -> Vec<u32> { let me = std::process
 /// Asks it to end, and waits until all of it has. True if one was running. The taskbar is asked too: it may still be there when the menu has given up. If something of it
 /// doesn't end, what was asked to leave comes back.
 fn end(p: &Place) -> Result<bool, Stop> { if cfg!(test) { return Ok(false); } unsafe {
-    let m = menu(); let other = m.and_then(|m| path_of(m.1)).filter(|o| !same(o, &p.exe())); let v = runs_of(&p.exe(), other.as_deref()); if v.is_empty() { return Ok(false); } if let Some((h, _)) = m { PostMessageW(h, crate::LEAVE, 0, 0); } crate::bar::leave();
-    let end = Instant::now() + Duration::from_secs(15); for id in v { let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, id); if !h.is_null() { WaitForSingleObject(h, end.saturating_duration_since(Instant::now()).as_millis() as u32); CloseHandle(h); } } if runs_of(&p.exe(), other.as_deref()).is_empty() { Ok(true) } else { if m.is_some() { begin(p); } Err(Stop::Open) }
+    let m = menu(); let other = m.and_then(|m| path_of(m.1)).filter(|o| !same(o, &p.exe())); let left = || runs_of(&p.exe(), other.as_deref()); if left().is_empty() { return Ok(false); }
+    // Asked again and again: a taskbar that only just starts doesn't hear the first time, and the one of 1.0.1 and before may be started once more by its watcher while it ends.
+    let end = Instant::now() + Duration::from_secs(30); while Instant::now() < end { if let Some((h, _)) = menu() { PostMessageW(h, crate::LEAVE, 0, 0); } crate::bar::leave(); let next = (Instant::now() + Duration::from_millis(700)).min(end);
+        let v = left(); if v.is_empty() { break; } for id in v { let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, id); if !h.is_null() { WaitForSingleObject(h, next.saturating_duration_since(Instant::now()).as_millis() as u32); CloseHandle(h); } } }
+    if runs_of(&p.exe(), other.as_deref()).is_empty() { Ok(true) } else { if m.is_some() { begin(p); } Err(Stop::Open) }
 } }
 /// Starts it without opening the menu.
 pub fn begin(p: &Place) -> bool { std::process::Command::new(p.exe()).arg(door::QUIET).current_dir(&p.program).spawn().is_ok() }

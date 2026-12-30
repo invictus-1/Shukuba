@@ -170,7 +170,7 @@ const MUTE: &str = "M4 9h4l5-4v14l-5-4h-4zM16 10l5 5M21 10l-5 5"; const QUIET: &
 
 /// Whether our taskbar is there and wants to hear of Windows + T and Windows + B. For the listener for the keyboard: it takes no time.
 pub fn walks() -> bool { unsafe { let c = wide(&class()); let mark = wide(WALKS); let mut h = null_mut(); for _ in 0..24 { h = FindWindowExW(null_mut(), h, c.as_ptr(), null()); if h.is_null() { return false; } if !GetPropW(h, mark.as_ptr()).is_null() { return true; } } false } }
-const WALKS: &str = "Noren walks";
+const WALKS: &str = "Noren walks"; /** It was asked to end. Bringing Windows' own back can take seconds, and it answers nobody meanwhile: that is no fault. */ const LEAVES: &str = "Noren leaves";
 fn class() -> String { crate::class().replacen("Noren-", "NorenBar-", 1) }
 fn owner(h: HWND) -> u32 { let mut p = 0; unsafe { GetWindowThreadProcessId(h, &mut p); } p }
 /// Windows' own: the one of the first screen, then those of the others. Never our window that goes by the same name.
@@ -213,10 +213,13 @@ pub fn watch(kept: bool) { unsafe {
     let t = Instant::now(); while !door::first("bar-door") { if !kept || !wanted() || t.elapsed() > Duration::from_secs(40) { return; } std::thread::sleep(Duration::from_millis(100)); } let me = std::env::current_exe().unwrap_or_default(); let mut ended: Vec<Instant> = vec![];
     loop {
         if kept && !wanted() { return; }
-        let Ok(mut p) = std::os::windows::process::CommandExt::creation_flags(std::process::Command::new(&me).args([RUN, &std::process::id().to_string(), if kept { KEPT } else { "" }]), ABOVE_NORMAL_PRIORITY_CLASS).spawn() else { bring_back(); return }; let since = Instant::now(); let mut silent = 0; let mut its_own: HWND = null_mut();
+        let Ok(mut p) = std::os::windows::process::CommandExt::creation_flags(std::process::Command::new(&me).args([RUN, &std::process::id().to_string(), if kept { KEPT } else { "" }]), ABOVE_NORMAL_PRIORITY_CLASS).spawn() else { bring_back(); return }; let since = Instant::now(); let mut silent = 0; let mut its_own: HWND = null_mut(); let mut leaves: Option<Instant> = None;
         let good = loop {
-            if let Ok(Some(s)) = p.try_wait() { break s.success(); } use std::os::windows::io::AsRawHandle; WaitForSingleObject(p.as_raw_handle() as _, 1000);
+            if let Ok(Some(s)) = p.try_wait() { break s.success() || leaves.is_some(); } use std::os::windows::io::AsRawHandle; WaitForSingleObject(p.as_raw_handle() as _, 1000);
             let mut f: (u32, HWND) = (p.id(), its_own); /* Looked for once, not every second. */ if f.1.is_null() || IsWindow(f.1) == 0 || owner(f.1) != f.0 { f.1 = null_mut(); EnumWindows(Some(its), &mut f as *mut _ as LPARAM); its_own = f.1; } let mut r = 0; /* Its windows are there long before it listens, and right after signing in everything is slow. */ let ok = if since.elapsed() < Duration::from_secs(15) { true } else if f.1.is_null() { false } else { SendMessageTimeoutW(f.1, BEAT, 0, 0, SMTO_BLOCK, 2000, &mut r) != 0 && r == 1 };
+            // One that was asked to end isn't started again, however it ends.
+            if leaves.is_none() && !f.1.is_null() && !GetPropW(f.1, wide(LEAVES).as_ptr()).is_null() { leaves = Some(Instant::now()); }
+            if let Some(t) = leaves { if t.elapsed() > Duration::from_secs(8) { let _ = p.kill(); let _ = p.wait(); break true; } continue; }
             silent = if ok { 0 } else { silent + 1 }; if silent >= 2 { let _ = p.kill(); let _ = p.wait(); break false; }
         };
         crate::log("bar ended", &[now() as i64, std::process::id() as i64, good as i64, since.elapsed().as_millis() as i64]); bring_back(); if good { return; } ended.push(Instant::now()); ended.retain(|t| t.elapsed().as_secs() < 120); if ended.len() >= 3 { set(false); tell("gave up"); return; } tell("ended"); std::thread::sleep(Duration::from_millis(300));
@@ -626,7 +629,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         WM_LBUTTONUP if drop_it(true) => { if GetCapture() == h { ReleaseCapture(); } return 0; }
         WM_LBUTTONUP | WM_MBUTTONUP => { let u = under(); if m == WM_LBUTTONUP && GetCapture() == h { ReleaseCapture(); } let d = with(|a| a.bar.down.take()).flatten(); place(); if let Some(u) = u { if m == WM_MBUTTONUP { match u { Act::Item(_) => does(h, u, true), Act::Sign(i) => press(i, Hand::Middle), Act::Quick => signs::sound(Do::Mute), _ => {} } } else if d == Some(u) { crate::log("bar click", &[now()]); does(h, u, GetKeyState(VK_SHIFT as i32) < 0); } } return 0; }
         WM_RBUTTONUP => { shut(); let u = under(); if let Some(Act::Sign(i)) = u { STAYS_OPEN.store(true, SeqCst); /* Heard here, so it is no click elsewhere: the menu may lie under the mouse by the next look. */ GetAsyncKeyState(VK_RBUTTON as i32); press(i, Hand::Right); return 0; } right(h, u); with(|a| a.bar.hot = None); place(); return 0; }
-        LEAVE => { PostQuitMessage(0); return 0; }
+        LEAVE => { let first = with(|a| a.wins[0].h).unwrap_or(h); for w in [h, first] { SetPropW(w, wide(LEAVES).as_ptr(), 1 as _); } PostQuitMessage(0); return 0; }
         WM_CLOSE => return 0, WM_ENDSESSION if w != 0 => { bring_back_in(Duration::from_millis(700)); std::process::exit(0); }
         _ => {}
     } DefWindowProcW(h, m, w, l)

@@ -240,7 +240,7 @@ impl Menu {
         // The steps for transparency follow the mouse while it is held.
         if new { if let (Some(Act::Glass(_)), Some(a @ Act::Glass(_))) | (Some(Act::Veil(_)), Some(a @ Act::Veil(_))) = (&self.down, &self.hot) { let a = a.clone(); self.down = Some(a.clone()); self.act(a); } } new
     }
-    pub fn press(&mut self, x: i32, y: i32) { self.ring = None; self.mouse = (x, y); self.hot = self.under(x, y); /* Other lines came just under the mouse: that click was meant for the old ones. */ if matches!(self.hot, Some(Act::Item(_))) && self.came.is_some_and(|t| t.elapsed() < self.calm) { self.down = None; return; } if self.small.is_some() && !matches!(self.hot, Some(Act::Item(_))) { self.small = None; self.down = None; return; } self.field_on = self.hot.is_none() && self.sure.is_none() && self.naming.is_none() && self.field.has(x, y); if self.field_on && self.view != View::Find { self.sel = None; } self.down = self.hot.clone(); if let Some(Act::Pin(i)) = self.down { self.drag = Some((i, x, y, false)); } }
+    pub fn press(&mut self, x: i32, y: i32) { self.ring = None; self.mouse = (x, y); self.hot = self.under(x, y); /* Other lines came just under the mouse: that click was meant for the old ones. */ if matches!(self.hot, Some(Act::Item(_))) && self.came.is_some_and(|t| t.elapsed() < self.calm) { self.down = None; return; } /* It was read. */ self.said = None; if self.small.is_some() && !matches!(self.hot, Some(Act::Item(_))) { self.small = None; self.down = None; return; } self.field_on = self.hot.is_none() && self.sure.is_none() && self.naming.is_none() && self.field.has(x, y); if self.field_on && self.view != View::Find { self.sel = None; } self.down = self.hot.clone(); if let Some(Act::Pin(i)) = self.down { self.drag = Some((i, x, y, false)); } }
     pub fn release(&mut self, x: i32, y: i32) {
         let (d, a) = (self.down.take(), self.under(x, y));
         if let Some((i, _, _, true)) = self.drag.take() { self.land(i, x, y); return; }
@@ -248,7 +248,7 @@ impl Menu {
     }
     pub fn lost(&mut self) { self.down = None; self.drag = None; }
     pub fn right(&mut self, x: i32, y: i32) {
-        self.small = None; let a = self.under(x, y); if self.sure.is_some() || self.naming.is_some() { return; }
+        self.small = None; self.said = None; let a = self.under(x, y); if self.sure.is_some() || self.naming.is_some() { return; }
         match a { Some(Act::Recent(i)) => { self.small = Some(Small { x, y, on: Row::Recent(i), items: { let Some(r) = self.recent.get(i).cloned() else { return }; self.of_file(&r.name, r.path, r.dir) }, pick: None }); return; } Some(Act::Place(i)) => { let Some(p) = self.places.get(i).map(|p| p.1.clone()) else { return }; let mut v = vec![Item::Open]; if p.contains(":\\") { v.extend([Item::Path, Item::Desk, Item::Props, Item::Others]); } else if p.starts_with("shell:") { v.extend([Item::Desk, Item::Others]); } self.called = tr(self.places[i].0).into(); self.about = p; self.kins.clear(); self.small = Some(Small { x, y, on: Row::Place(i), items: v, pick: None }); return; } Some(Act::Group(i)) => { self.small = Some(Small { x, y, on: Row::Group(i), items: vec![Item::Rename, Item::Apart], pick: None }); return; } Some(Act::App(app)) if app < self.apps.len() => { let v = self.app_lines(app); self.small = Some(Small { x, y, on: Row::App(app), items: v, pick: None }); return; } Some(Act::Pin(i) | Act::Arrow(i)) if self.app_of(i).is_some() => { self.of_pin(i, x, y, false); return; } _ => {} }
         let Some((i, pin)) = (match a { Some(Act::Pin(i)) => Some((i, true)), Some(Act::Row(i)) => Some((i, false)), _ => None }) else { return };
         if self.view == View::Find && self.heading(i) { return; } self.sel = Some(i);
@@ -421,6 +421,12 @@ impl Menu {
     /// For tests: where something is on the screen.
     #[cfg(test)]
     pub fn acts(&self) -> Vec<Act> { self.spots.iter().map(|s| s.1.clone()).filter(|a| !matches!(a, Act::Row(_) | Act::App(_) | Act::Pin(_) | Act::Arrow(_) | Act::Nothing | Act::Item(_))).collect() }
+    #[cfg(test)]
+    pub fn pin_line(&self) -> usize { self.small.as_ref().unwrap().items.iter().position(|i| *i == Item::Pin).unwrap() }
+    #[cfg(test)]
+    pub fn spots_at(&self, x: i32, y: i32) -> Option<Act> { self.under(x, y) }
+    #[cfg(test)]
+    pub fn row_named(&self, n: &str) -> usize { self.lines.iter().position(|l| matches!(l, Line::App(a) if self.apps[*a].name == n)).unwrap() }
     #[cfg(test)]
     pub fn rows(&self) -> &[Row] { &self.found }
     #[cfg(test)]

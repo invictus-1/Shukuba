@@ -257,6 +257,19 @@ fn first_start_here() {
     let mut m = Menu::new(1.5); m.pins = pins; m.places = places(); m.set_apps(v); show(&mut m); m.cv.png(&d.join("here.png")); m.go(View::All); show(&mut m); m.cv.png(&d.join("here all.png"));
 }
 
+/// What was done is said, and the search can still be clicked: in three looks it is at the bottom, where the word stood on top of it until the menu was shut (up to 1.1.5).
+#[test]
+fn a_word_never_lies_on_the_search() {
+    for k in [1.0, 1.5] { for l in Look::ALL { for (what, bad) in [("", false), ("Studio of Seven Lamps 2026 is pinned, and this goes on for much longer than there is room.", false), ("The pinned programs couldn't be saved.", true)] {
+        let mut m = made(k); m.look = l; show(&mut m);
+        // Pinned as a hand does it, from the little menu.
+        if what.is_empty() { let i = m.pins.iter().position(|p| p.name == "Browser").unwrap(); m.pins.remove(i); m.go(View::All); show(&mut m); let r = m.spot_of(&Act::Row(m.row_named("Browser"))).unwrap(); m.right(r.x + 40, r.y + 9); let pin = m.pin_line(); click(&mut m, Act::Item(pin)); assert!(m.said.as_ref().is_some_and(|s| s.0 == "Browser is pinned." && !s.1)); m.view = View::Home; } else { m.said = Some((what.into(), bad)); }
+        m.cv.told = Some(vec![]); show(&mut m); let said = m.said.clone().unwrap().0; assert!(m.cv.told.as_ref().unwrap().iter().any(|t| said.starts_with(t.1.trim_end_matches('…')) && !t.1.is_empty()), "{l:?}: it isn't to be seen");
+        m.cv.png(&out().join(format!("word {} {} {k}.png", l.name(), if what.is_empty() { "pinned" } else if bad { "bad" } else { "long" })));
+        let (x, y) = m.caret; for (dx, dy) in [(4, 2), (120, 10)] { assert!(m.spots_at(x + m.cv.px(dx as f32), y + m.cv.px(dy as f32)).is_none(), "{l:?} {k}: something lies on the search"); }
+        m.press(x + 30, y + 6); m.release(x + 30, y + 6); show(&mut m); assert!(m.has_line() && m.said.is_none(), "{l:?} {k}: a click into the search"); typed(&mut m, "har"); assert!(m.view == View::Find && !m.rows().is_empty());
+    } } }
+}
 /// A click into the empty field: the hint goes, a line comes and blinks, and all of it is as before once one goes elsewhere.
 #[test]
 fn the_field_shows_where_one_types() {

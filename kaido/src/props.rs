@@ -25,6 +25,8 @@ impl Sums {
 /// The checksum in a text that was copied, if it is one: 32, 40 or 64 signs, as pages write them, also with the kind before it or the name behind it.
 fn sum_in(s: &str) -> Option<String> { if s.len() > 2000 { return None; } s.split(|c: char| c.is_whitespace() || matches!(c, ':' | '=' | '*' | '(' | ')')).find(|w| matches!(w.len(), 32 | 40 | 64) && w.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_lowercase) }
 
+/// The lines about the room on a drive.
+fn has_left(d: &crate::work::Drive) -> [(&'static str, String); 3] { [(tr("Room for||in Properties"), exact(d.all)), (tr("Used||in Properties"), exact(d.all - d.free.min(d.all))), (tr("Free||in Properties"), exact(d.free))] }
 impl App {
     pub(super) fn properties(&mut self) {
         let (from, items): (String, Vec<Item>) = match self.page {
@@ -35,9 +37,14 @@ impl App {
         };
         self.know(from, items);
     }
+    fn drive_at(&self, p: &str) -> Option<usize> { self.drives.iter().position(|d| d.at.trim_end_matches('\\') == p.trim_end_matches('\\')) }
+    /// The drive whose Properties are open.
+    pub(super) fn props_drive(&self) -> Option<usize> { self.drive_at(self.props.as_ref()?.place.as_ref()?) }
+    /// What it has left changed meanwhile.
+    pub(super) fn props_left(&mut self) { let Some(i) = self.props_drive() else { return }; let new = has_left(&self.drives[i]); if let Some(p) = &mut self.props { for r in &mut p.rows { if let Some(n) = new.iter().find(|n| n.0 == r.0) { r.1 = n.1.clone(); } } } }
     /// The same for one folder or drive, by its path.
-    fn about(&mut self, p: String) { match parent(&p) { Some(q) => self.know(q, vec![Item { name: last(&p).into(), dir: true, size: 0 }]), None => {
-        let mut rows = vec![(tr("Kind||in Properties"), tr("Drive||what this is").to_string())]; if let Some(d) = self.drives.iter().find(|d| d.at.trim_end_matches('\\') == p.trim_end_matches('\\')) { rows.extend([(tr("Room for||in Properties"), exact(d.all)), (tr("Used||in Properties"), exact(d.all - d.free.min(d.all))), (tr("Free||in Properties"), exact(d.free))]); }
+    pub(super) fn about(&mut self, p: String) { match parent(&p) { Some(q) => self.know(q, vec![Item { name: last(&p).into(), dir: true, size: 0 }]), None => {
+        let mut rows = vec![(tr("Kind||in Properties"), tr("Drive||what this is").to_string())]; if let Some(i) = self.drive_at(&p) { rows.extend(has_left(&self.drives[i])); }
         rows.extend(drive_says(&p)); self.menu = None; self.props = Some(Props::new(p[..2].to_string(), rows, Some(space::count(vec![p.clone()], false, self.wake.clone())), (0, 0), Some(p), None)); } } }
     fn know(&mut self, from: String, items: Vec<Item>) {
         let mut rows = vec![]; let mut about = None;

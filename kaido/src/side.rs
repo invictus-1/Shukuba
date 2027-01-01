@@ -213,6 +213,7 @@ impl App {
     fn act_of(&self, l: &Line) -> Option<Act> { Some(match l { Line::Head(g) => Act::Group(*g), Line::One(_, _, a) => a.clone(), Line::Often(p, true, _) => Act::Run(p.clone()), Line::Often(p, false, _) => Act::Go(p.clone()), Line::Drive(i) => Act::Go(self.drives[*i].at.clone()), Line::Word(_) => return None }) }
     /// What a drive has left and how large it is, in as many words as there is room for. Second: all the words.
     fn left_of(&mut self, d: usize, w: i32) -> (String, String) {
+        self.left.seen.push(self.drives[d].at.clone());
         let (free, all) = (list::size(self.drives[d].free), list::size(self.drives[d].all)); let few = fill!("{s} free", s = free); if self.drives[d].all == 0 { return (few.clone(), few); } let full = fill!("{a} free of {b}||a drive", a = free, b = all);
         for s in [full.clone(), format!("{free} / {all}")] { if self.cv.width(CAPTION, &s) <= w { return (s, full); } } (few, full)
     }

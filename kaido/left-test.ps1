@@ -1,0 +1,51 @@
+# Free space that keeps itself right, and Ctrl + R, with the real program. Only in the throwaway Windows; everything in it is made up. The big files are only room set aside (fsutil), nothing is written.
+if ($env:USERNAME -ne 'WDAGUtilityAccount') { "only in the throwaway Windows"; exit 1 }
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+Add-Type @'
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class W { [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32")] public static extern void keybd_event(byte v, byte s, uint f, UIntPtr e);
+[DllImport("user32")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32")] public static extern void mouse_event(uint f, int x, int y, int d, UIntPtr e); [DllImport("user32")] public static extern bool GetWindowRect(IntPtr h, out R r); [DllImport("user32")] public static extern bool ClientToScreen(IntPtr h, ref P p); [DllImport("user32")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+[DllImport("user32")] public static extern bool SetProcessDPIAware(); [DllImport("user32")] public static extern uint GetDpiForWindow(IntPtr h); public struct R { public int l, t, r, b; } public struct P { public int x, y; } }
+'@
+[W]::SetProcessDPIAware() | Out-Null
+$script:bad = 0; function Say($ok, $s) { if ($ok) { "ok   $s" } else { "BAD  $s"; $script:bad++ } }
+function Key($v, [switch]$ctrl, [switch]$shift) { $z = [UIntPtr]::Zero; if ($ctrl) { [W]::keybd_event(17, 0, 0, $z) }; if ($shift) { [W]::keybd_event(16, 0, 0, $z) }; $x = if ($v -in 0x2e, 0x25, 0x26, 0x27, 0x28, 0x24, 0x23) { 1 } else { 0 }; [W]::keybd_event($v, 0, $x, $z); [W]::keybd_event($v, 0, $x -bor 2, $z); if ($shift) { [W]::keybd_event(16, 0, 2, $z) }; if ($ctrl) { [W]::keybd_event(17, 0, 2, $z) }; Start-Sleep -Milliseconds 180 }
+function Put-Text($s) { [Windows.Forms.SendKeys]::SendWait($s); Start-Sleep -Milliseconds 250 }
+function Click($x, $y) { $f = [W]::GetDpiForWindow($h) / 96; $x = [int]($x * $f); $y = [int](($y + 34) * $f); $p = New-Object W+P; $p.x = $x; $p.y = $y; [W]::ClientToScreen($h, [ref]$p) | Out-Null; [W]::SetCursorPos($p.x, $p.y) | Out-Null; Start-Sleep -Milliseconds 80; [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200 }
+function Right-Click($x, $y) { $f = [W]::GetDpiForWindow($h) / 96; $p = New-Object W+P; $p.x = [int]($x * $f); $p.y = [int](($y + 34) * $f); [W]::ClientToScreen($h, [ref]$p) | Out-Null; [W]::SetCursorPos($p.x, $p.y) | Out-Null; Start-Sleep -Milliseconds 80; [W]::mouse_event(8, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 300 }
+function Shot($n) { $r = New-Object W+R; [W]::GetWindowRect($h, [ref]$r) | Out-Null; $b = New-Object Drawing.Bitmap ($r.r - $r.l), ($r.b - $r.t); $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen($r.l, $r.t, 0, 0, $b.Size); $b.Save("C:\out\$n.png"); $g.Dispose(); $b.Dispose() }
+function Start-It($folder) { $script:p = Start-Process C:\mine\kaido.exe -ArgumentList "`"$folder`"" -PassThru; for ($i = 0; $i -lt 60 -and [int64]$p.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 100; $p.Refresh() }; $script:h = $p.MainWindowHandle; [W]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 700 }
+function Wait-For($s, $f) { for ($i = 0; $i -lt 100; $i++) { if (& $f) { return $true }; Start-Sleep -Milliseconds 100 }; $false }
+
+# The left side with a real mouse: taken along, folded, taken off and brought back, and the same after a new start. Everything is made up.
+Add-Type @"
+using System; using System.Runtime.InteropServices; public static class M { [DllImport("user32")] public static extern void mouse_event(uint f, int x, int y, int d, UIntPtr e); [DllImport("user32")] public static extern bool SetCursorPos(int x, int y); }
+"@
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase; $z = [UIntPtr]::Zero
+function Glide($a, $b, [switch]$ctrl) { [M]::SetCursorPos($a[0], $a[1]) | Out-Null; Start-Sleep -Milliseconds 150; [M]::mouse_event(2, 0, 0, 0, $z); Start-Sleep -Milliseconds 120; if ($ctrl) { [W]::keybd_event(17, 0, 0, $z) }; foreach ($i in 1..16) { [M]::SetCursorPos([int]($a[0] + ($b[0] - $a[0]) * $i / 16), [int]($a[1] + ($b[1] - $a[1]) * $i / 16)) | Out-Null; [M]::mouse_event(1, 1, 0, 0, $z); [M]::mouse_event(1, -1, 0, 0, $z); Start-Sleep -Milliseconds 35 }; Start-Sleep -Milliseconds 350 }
+function Let-Go([switch]$ctrl) { [M]::mouse_event(4, 0, 0, 0, $z); Start-Sleep -Milliseconds 150; if ($ctrl) { [W]::keybd_event(17, 0, 2, $z) }; Start-Sleep -Milliseconds 700 }
+# Everything on the left as it stands, from the top: name, middle.
+function Left { $o = @(); $r = New-Object W+R; [W]::GetWindowRect($h, [ref]$r) | Out-Null; $f = [W]::GetDpiForWindow($h) / 96; foreach ($e in [Windows.Automation.AutomationElement]::FromHandle($h).FindAll('Descendants', (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty), ([Windows.Automation.ControlType]::Button)))) { $b = $e.Current.BoundingRectangle; if (!$b.IsEmpty -and $b.X - $r.l -lt 40 * $f -and $b.Width -gt 150 * $f -and $b.Y - $r.t -gt 80 * $f) { $o += [pscustomobject]@{ n = $e.Current.Name; x = [int]($b.X + 60 * $f); y = [int]($b.Y + $b.Height / 2); top = [int]$b.Y } } }; $o | Sort-Object y }
+# The one that runs gets it, in a tab of its own.
+function Go-To($d) { Start-Process C:\mine\kaido.exe -ArgumentList "`"$d`""; Start-Sleep -Milliseconds 900; [W]::SetForegroundWindow($h) | Out-Null }
+function Names { (Left | % { $_.n }) -join ' | ' }
+function Spot($n) { foreach ($i in 1..20) { $q = Left | ? { $_.n -eq $n -or $_.n -like "$n,*" } | Select-Object -First 1; if ($q) { return $q }; Start-Sleep -Milliseconds 100 }; "     nothing called $n on the left" | Out-Host; [pscustomobject]@{ n = ''; x = 0; y = 0; top = 0 } }
+function Tap($q, [switch]$right) { [M]::SetCursorPos($q.x, $q.y) | Out-Null; Start-Sleep -Milliseconds 120; if ($right) { [M]::mouse_event(8, 0, 0, 0, $z); [M]::mouse_event(16, 0, 0, 0, $z) } else { [M]::mouse_event(2, 0, 0, 0, $z); [M]::mouse_event(4, 0, 0, 0, $z) }; Start-Sleep -Milliseconds 450 }
+function Line($n) { foreach ($i in 1..20) { $e = [Windows.Automation.AutomationElement]::FromHandle($h).FindFirst('Descendants', (New-Object Windows.Automation.AndCondition (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), $n), (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty), ([Windows.Automation.ControlType]::MenuItem)))); if ($e) { $b = $e.Current.BoundingRectangle; return Tap ([pscustomobject]@{ x = [int]($b.X + 30); y = [int]($b.Y + $b.Height / 2) }) }; Start-Sleep -Milliseconds 100 }; "     no line $n in the menu" | Out-Host }
+function Row($i) { $f = [W]::GetDpiForWindow($h) / 96; $q = New-Object W+P; $q.x = [int](288 * $f); $q.y = [int]((155 + 32 * $i) * $f); [W]::ClientToScreen($h, [ref]$q) | Out-Null; , @($q.x, $q.y) }
+$k = 'C:\t\Bay'; md "$k\Boats" -Force | Out-Null; 1..40 | % { Set-Content "$k\log $_.txt" 'log' }; Start-It $k; Tap (Spot 'Drives')
+Add-Type -Namespace X -Name U -MemberDefinition '[DllImport("user32")] public static extern bool ShowWindow(IntPtr h, int n);'
+function Words { ([Windows.Automation.AutomationElement]::FromHandle($h).FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | % { $_.Current.Name }) -join ' | ' }
+function Free { if ((Words) -match '([\d.]+) ([GT]B) free of') { [double]$matches[1] * $(if ($matches[2] -eq 'TB') { 1024 } else { 1 }) } else { -1 } }
+function Real { (New-Object IO.DriveInfo 'C').AvailableFreeSpace / 1GB }
+function Right-Now($s) { $t = [Diagnostics.Stopwatch]::StartNew(); while ($t.Elapsed.TotalSeconds -lt 8 -and [Math]::Abs((Free) - (Real)) -gt 0.2) { Start-Sleep -Milliseconds 50 }; Say ([Math]::Abs((Free) - (Real)) -le 0.2) "$s (after $([Math]::Round($t.Elapsed.TotalSeconds, 1)) s: shown $(Free), real $([Math]::Round((Real), 2)))" }
+function Big($n) { fsutil file createnew "C:\else$n.bin" (3GB) | Out-Null }
+md C:\t\else -Force | Out-Null; $a = Free; Say ($a -gt 0) "it says what is left: $a"; Right-Now 'as it came'; Shot '1 before'
+Big 1; Say ($a - (Real) -gt 2.5) 'another program took 3 GB'; Right-Now 'it shows that by itself'; Shot '2 taken'; [IO.File]::Delete('C:\else1.bin'); Right-Now 'and that it is back'
+'--- out of sight'; [X.U]::ShowWindow($h, 6) | Out-Null; Start-Sleep 2; $p.Refresh(); $c = $p.TotalProcessorTime.TotalMilliseconds; Big 2; Start-Sleep 8; $p.Refresh(); "     8 seconds out of sight took $($p.TotalProcessorTime.TotalMilliseconds - $c) ms of the processor"; [X.U]::ShowWindow($h, 9) | Out-Null; [W]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 400; Right-Now 'right again when it comes back'
+$p.Refresh(); $c = $p.TotalProcessorTime.TotalMilliseconds; Start-Sleep 10; $p.Refresh(); "     10 quiet seconds in sight took $($p.TotalProcessorTime.TotalMilliseconds - $c) ms of the processor"
+'--- with a menu open'; Tap (Spot 'Home'); Go-To $k; Start-Sleep 1; $r = Row 3; Tap ([pscustomobject]@{ x = $r[0]; y = $r[1] }) -right; Shot '3 menu before'; [IO.File]::Delete('C:\else2.bin'); Start-Sleep -Milliseconds 1800; Shot '3 menu'; Say ((Words) -like '*Properties*') 'the menu stays open'; Key 0x1b; $now = Free; Say ([Math]::Abs($now - (Real)) -le 0.2) "and behind it the number changed: $now"
+'--- Ctrl + R'; function Seen($s) { (Words) -like "*$s*" }; Key 0x46 -ctrl; Put-Text 'log 4'; Start-Sleep -Milliseconds 500; $w = Words; Key 0x52 -ctrl; Start-Sleep 1; Say ((Words) -eq $w) 'while something is typed, no letter lands there and the list stays'
+# What was looked for in all folders below isn't watched, so only the key can show what is new.
+Key 0x0d -ctrl; Start-Sleep 1; Set-Content "$k\Boats\log 4 later.txt" 'x'; Start-Sleep 2; Say (!(Seen 'log 4 later')) 'nobody knows of the new file yet'; Key 0x52 -ctrl; Start-Sleep 1; Shot '4 below'; Say (Seen 'log 4 later') 'Ctrl + R finds it'; Say (!$p.HasExited) 'still there'
+Stop-Process -Id $p.Id -Force; "$($script:bad) bad"

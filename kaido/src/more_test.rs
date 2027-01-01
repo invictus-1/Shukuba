@@ -101,3 +101,21 @@ fn names_are_text() {
     // The path is such a text as well.
     a.act(Act::Address, none); a.draw(1180, 760); let r = a.hits.iter().find(|h| h.1 == Act::Address).unwrap().0; let e = a.address_x + { let s: String = a.address.as_ref().unwrap().text.iter().collect(); a.cv.width(crate::gfx::BODY, &s) }; a.press(e - 3, r.y + 9, none, true); a.release(); a.key(Key::Letter('C'), ctrl); let n = a.copy.take().unwrap(); assert!(!n.is_empty() && a.path.ends_with(&n) && !n.contains(std::path::MAIN_SEPARATOR), "{n}"); a.key(Key::Escape, none); end(a);
 }
+
+/// Ctrl + R is F5: in a folder, in what was looked for below it, in Space and among the duplicates. Where something is being written it does nothing at all.
+#[test]
+fn ctrl_and_r_look_again() {
+    let (_g, d) = ground("Again"); let (none, r) = (Mods::default(), Mods { ctrl: true, ..Default::default() }); let p = |n: &str| d.join(n).to_str().unwrap().to_string(); let file = |n: &str| fs::write(d.join(n), "x").unwrap(); let again = |a: &mut App| { a.key(Key::Letter('R'), r); calm(a); }; fs::create_dir(d.join("Nets")).unwrap(); file("one.txt"); file(r"Nets\one.txt");
+    let mut a = new(); a.go(&p("")); calm(&mut a); let n = a.rows.len(); file("two.txt"); again(&mut a); assert_eq!(a.rows.len(), n + 1);
+    // With a letter more it is something else, and no letter lands in a field.
+    file("three.txt"); for m in [Mods { shift: true, ..r }, Mods { alt: true, ..r }] { a.key(Key::Letter('R'), m); calm(&mut a); assert_eq!(a.rows.len(), n + 1); }
+    let i = a.shown.iter().position(|i| a.rows[*i as usize].name == "two.txt").unwrap(); a.act(Act::Row(i), none); a.act(Act::Rename, none); let word = |a: &App| a.naming.as_ref().map(|n| n.text.iter().collect::<String>()); let was = word(&a); assert!(was.is_some()); again(&mut a); assert_eq!((word(&a), a.rows.len()), (was, n + 1)); a.key(Key::Escape, none);
+    a.act(Act::Address, none); let t = |a: &App| a.address.as_ref().map(|n| n.text.iter().collect::<String>()); let was = t(&a); assert!(was.is_some()); again(&mut a); assert_eq!(t(&a), was); a.key(Key::Escape, none); again(&mut a); assert_eq!(a.rows.len(), n + 2);
+    // What is typed to find something stays, and what is chosen too.
+    for c in "one".encode_utf16() { a.letter(c); } a.act(Act::Row(0), none); again(&mut a); assert_eq!((a.ask.as_str(), a.shown.len(), a.sel.len()), ("one", 1, 1)); a.act(Act::Deep, none); calm(&mut a); assert_eq!(a.shown.len(), 2); file(r"Nets\one more.txt"); again(&mut a); assert_eq!((a.ask.as_str(), a.shown.len()), ("one", 3)); a.key(Key::Escape, none); calm(&mut a);
+    // Space and duplicates count again.
+    a.act(Act::Space(p("")), none); calm(&mut a); let files = |a: &App| a.space.as_ref().unwrap().live.files.load(std::sync::atomic::Ordering::Relaxed); let f = files(&a); file("four.txt"); again(&mut a); assert_eq!((files(&a), a.page == Page::Space), (f + 1, true)); a.page = Page::Folder;
+    let big = |n: &str| fs::write(d.join(n), vec![7u8; 300_000]).unwrap(); big("a.bin"); big("b.bin"); a.act(Act::Twins(p("")), none); calm(&mut a); let same = |a: &App| a.twins.as_ref().unwrap().got.as_ref().unwrap().iter().map(|g| g.v.len()).max(); assert_eq!(same(&a), Some(2)); big("c.bin"); again(&mut a); assert_eq!(same(&a), Some(3)); a.page = Page::Folder;
+    // The menu says both.
+    a.act(Act::Refresh, none); calm(&mut a); let l = a.list_at; a.context(l.x + 200, l.bottom() - 20); let m = a.menu.as_ref().unwrap(); assert_eq!(m.items().iter().find(|l| l.act == Act::Refresh).map(|l| l.key), Some("F5 / Ctrl + R")); let d = d.parent().unwrap().parent().unwrap().join("shots"); fs::create_dir_all(&d).unwrap(); shot(&mut a, &d, "ctrl r"); end(a);
+}

@@ -231,7 +231,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         WM_NCMOUSELEAVE => { DOWN.store(9, Relaxed); let (x, y) = still_on(h); if with(|a| a.moved(x, y)).unwrap_or(false) { InvalidateRect(h, null(), 0); } return 0; }
         // Windows' switch for transparency, for example.
         WM_SETTINGCHANGE => { if may_shine(h) { dress(h); InvalidateRect(h, null(), 0); } else { dress(h); } }
-        WM_SIZE => { with(|a| { a.whole = w == SIZE_MAXIMIZED as usize; if w == SIZE_MINIMIZED as usize { a.heed.rest(); } }); InvalidateRect(h, null(), 0); return 0; }
+        WM_SIZE => { with(|a| { a.whole = w == SIZE_MAXIMIZED as usize; if w == SIZE_MINIMIZED as usize { a.heed.rest(); a.left.rest(); } }); InvalidateRect(h, null(), 0); return 0; }
         WM_GETMINMAXINFO => { let s = scale(h); (*(l as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: (640.0 * s) as i32, y: (420.0 * s) as i32 }; return 0; }
         WM_WINDOWPOSCHANGING => { let p = &*(l as *const WINDOWPOS); if p.flags & SWP_NOMOVE == 0 { rise::moving(p.x, p.y); } }
         WM_DPICHANGED => { with(|a| a.cv.set_scale((w & 0xffff) as f32 / 96.0 * like::scale())); let r = &*(l as *const RECT); SetWindowPos(h, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE); if mark::wear(h) { catch::same_sign(h); } return 0; }
@@ -240,8 +240,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         NEWS => { let d = with(|a| a.news()).unwrap_or(false); after(h, d); return 0; }
         WM_TIMER => { catch::kept(h); static AWAY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); if IsWindowVisible(h) != 0 { AWAY.store(0, Relaxed); } else if AWAY.fetch_add(1, Relaxed) == 60 { with(|a| a.lighten()); } if with(|a| a.alive()).unwrap_or(false) { InvalidateRect(h, null(), 0); } return 0; }
         // Somebody may have changed something in the meantime.
-        WM_SHOWWINDOW if w == 0 => { with(|a| a.heed.rest()); }
-        WM_ACTIVATE => { /* A menu goes when another program is in front, as everywhere. */ if w & 0xffff == 0 && with(|a| a.menu.take().is_some()) == Some(true) { after(h, true); } if w & 0xffff != 0 { clipboard(h); if setup::pinned_anew() { setup::follow(); } with(|a| if a.page == Page::Folder { a.again(); }); } return 0; }
+        WM_SHOWWINDOW if w == 0 => { with(|a| { a.heed.rest(); a.left.rest(); }); }
+        WM_ACTIVATE => { /* A menu goes when another program is in front, as everywhere. */ if w & 0xffff == 0 && with(|a| a.menu.take().is_some()) == Some(true) { after(h, true); } if w & 0xffff != 0 { clipboard(h); if setup::pinned_anew() { setup::follow(); } with(|a| { a.left.now(); if a.page == Page::Folder { a.again(); } }); } return 0; }
         WM_SETCURSOR if l & 0xffff == HTCLIENT as LPARAM => { let mut p = POINT { x: 0, y: 0 }; GetCursorPos(&mut p); ScreenToClient(h, &mut p); if with(|a| a.on_edge(p.x, p.y)) == Some(true) { SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE)); return 1; } if with(|a| a.on_text(p.x, p.y)) == Some(true) { SetCursor(LoadCursorW(null_mut(), IDC_IBEAM)); return 1; } }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => { SetCapture(h); with(|a| a.press(x, y, mods(), m == WM_LBUTTONDBLCLK)); after(h, true); return 0; }
         WM_LBUTTONUP => { with(|a| a.release()); ReleaseCapture(); after(h, true); return 0; }

@@ -126,7 +126,7 @@ fn put(text: &str, with: &[(&str, &dyn Display)]) -> String {
 pub fn is(said: &str, key: &'static str) -> bool { Lang::ALL.into_iter().any(|l| tr_in(l, key) == said) }
 /// A shortcut as the keys are called on that language's keyboard: Strg + S. Or which button of the mouse.
 pub fn keys(shortcut: &str) -> String {
-    if lang() == Lang::En { return shortcut.into(); }
+    if lang() == Lang::En { return shortcut.into(); } if let Some((a, b)) = shortcut.split_once(" / ") { return format!("{} / {}", keys(a), keys(b)); }
     shortcut.split(" + ").map(|k| match k { "Ctrl" => tr("Ctrl||key"), "Shift" => tr("Shift||key"), "Alt" => tr("Alt||key"), "Enter" => tr("Enter||key"), "Space" => tr("Space||key"), "Delete" => tr("Delete||key"), "Win" => tr("Win||key"), "Middle button" => tr("Middle button||of the mouse"), k => k }).collect::<Vec<_>>().join(" + ")
 }
 /// Whole sentences, one after the other. Those left empty don't count.
@@ -184,7 +184,7 @@ mod tests {
     #[test]
     fn keys_have_their_own_names() {
         assert_eq!(keys("Ctrl + Shift + N"), "Ctrl + Shift + N"); set(Lang::De);
-        assert_eq!((keys("Ctrl + Shift + N"), keys("Delete"), keys("F2")), ("Strg + Umschalt + N".into(), "Entf".into(), "F2".into()));
+        assert_eq!((keys("Ctrl + Shift + N"), keys("Delete"), keys("F2"), keys("F5 / Ctrl + R")), ("Strg + Umschalt + N".into(), "Entf".into(), "F2".into(), "F5 / Strg + R".into()));
     }
     #[test]
     fn numbers_and_sizes() {

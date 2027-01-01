@@ -798,8 +798,7 @@
   "{a} из {n} элементов"
  ],
  "{b} of {z} is free, {files} gone||so many of so many files": "{b} из {z} свободно, удалено {files}",
- "{d} {m} {y}||day, month, year": "{d} {m} {y}",
- "{d} {m}, {t}||day, month, time": "{d} {m}, {t}",
+ "{d} {m} {y}, {t}||day, month, year, time": "{d} {m} {y}, {t}",
  "{e} file||kind of file, such as XYZ": "Файл {e}",
  "{files} copied, then it ended. {why}": "Скопировано: {files}. Затем всё прервалось. {why}",
  "{files} {folders}||3 files / in 2 folders": "{files} {folders}",

@@ -791,8 +791,7 @@
   "{a} von {n} Elementen"
  ],
  "{b} of {z} is free, {files} gone||so many of so many files": "{b} von {z} frei, {files} weg",
- "{d} {m} {y}||day, month, year": "{d}. {m} {y}",
- "{d} {m}, {t}||day, month, time": "{d}. {m}, {t}",
+ "{d} {m} {y}, {t}||day, month, year, time": "{d}. {m} {y}, {t}",
  "{e} file||kind of file, such as XYZ": "{e}-Datei",
  "{files} copied, then it ended. {why}": "{files} kopiert, dann war Schluss. {why}",
  "{files} {folders}||3 files / in 2 folders": "{files} {folders}",

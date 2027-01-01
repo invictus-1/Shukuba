@@ -12,6 +12,17 @@ fn wide(a: &mut App, b: By) -> i32 { a.draw(1180, 760); a.headed.iter().find(|h|
 fn drag(a: &mut App, from: (i32, i32), to: (i32, i32)) { let none = Mods::default(); a.press(from.0, from.1, none, false); for i in 1..=6 { a.moved(from.0 + (to.0 - from.0) * i / 6, from.1 + (to.1 - from.1) * i / 6); a.draw(1180, 760); } a.release(); }
 fn end(mut a: App) { a.leaves(); side::written(); a.work.end(); a.pics.end(); }
 
+/// A file from before yesterday shows its year, in every language and every width, and nothing of it is cut off.
+#[test]
+fn the_year_is_always_there() {
+    use crate::words::{self, Lang}; let (_g, d) = ground("Years"); let out = d.parent().unwrap().parent().unwrap().join("shots"); fs::create_dir_all(&out).unwrap();
+    let day = std::time::Duration::from_secs(86_400); let years = d.join("Logbook"); fs::create_dir(&years).unwrap();
+    for (i, n) in [0u32, 1, 20, 95, 130, 400, 2000].into_iter().enumerate() { let f = years.join(format!("{i} entry.txt")); fs::write(&f, b"made up").unwrap(); fs::File::options().write(true).open(&f).unwrap().set_modified(std::time::SystemTime::now() - day * n).unwrap(); }
+    for l in Lang::ALL { words::set(l); let mut a = new(); a.go(years.to_str().unwrap()); calm(&mut a);
+        for w in [1180, 760] { a.cv.cut.clear(); a.draw(w, 620); a.cv.png(&out.join(format!("d9 years {l:?} {w}.png"))); let dates: Vec<_> = a.cv.cut.iter().filter(|c| c.0.contains("20") && c.0.contains(':')).collect(); assert!(dates.is_empty(), "{l:?} {w}: {dates:?}"); }
+        for i in &a.shown { let r = &a.rows[*i as usize]; let s = crate::list::day(r.time, a.now); if !r.name.starts_with(['0', '1']) { assert!(s.contains("20"), "{l:?} {s}"); } } end(a); }
+    words::set(Lang::En);
+}
 #[test]
 fn columns_and_what_a_folder_is_sorted_by() {
     let (_g, d) = ground("Columns"); let out = d.parent().unwrap().parent().unwrap().join("shots"); fs::create_dir_all(&out).unwrap(); let none = Mods::default(); let p = |n: &str| d.join(n).to_str().unwrap().to_string(); for f in ["Boats", "Nets"] { fs::create_dir(d.join(f)).unwrap(); for (i, e) in ["txt", "png", "zip", "mp3"].iter().enumerate() { fs::write(d.join(f).join(format!("{} {f}.{e}", ["d", "a", "c", "b"][i])), vec![b'x'; 10 * (i + 1)]).unwrap(); } }

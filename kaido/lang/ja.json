@@ -784,8 +784,7 @@
   "{n}項目中{a}項目"
  ],
  "{b} of {z} is free, {files} gone||so many of so many files": "{z}中{b}が空きました。削除済み: {files}",
- "{d} {m} {y}||day, month, year": "{y}年{m}{d}日",
- "{d} {m}, {t}||day, month, time": "{m}{d}日 {t}",
+ "{d} {m} {y}, {t}||day, month, year, time": "{y}年{m}{d}日 {t}",
  "{e} file||kind of file, such as XYZ": "{e}ファイル",
  "{files} copied, then it ended. {why}": "{files}をコピーしたところで中断しました。{why}",
  "{files} {folders}||3 files / in 2 folders": "{folders}{files}",

@@ -784,8 +784,7 @@
   "{n} 项中的 {a} 项"
  ],
  "{b} of {z} is free, {files} gone||so many of so many files": "{z} 中的 {b} 已释放，已删除{files}",
- "{d} {m} {y}||day, month, year": "{y}年{m}{d}日",
- "{d} {m}, {t}||day, month, time": "{m}{d}日 {t}",
+ "{d} {m} {y}, {t}||day, month, year, time": "{y}年{m}{d}日 {t}",
  "{e} file||kind of file, such as XYZ": "{e} 文件",
  "{files} copied, then it ended. {why}": "已复制 {files}，然后中断了。{why}",
  "{files} {folders}||3 files / in 2 folders": "{folders} {files}",

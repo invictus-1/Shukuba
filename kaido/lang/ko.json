@@ -784,8 +784,7 @@
   "항목 {n}개 중 {a}개"
  ],
  "{b} of {z} is free, {files} gone||so many of so many files": "{z} 중 {b} 확보, {files} 삭제됨",
- "{d} {m} {y}||day, month, year": "{y}년 {m} {d}일",
- "{d} {m}, {t}||day, month, time": "{m} {d}일 {t}",
+ "{d} {m} {y}, {t}||day, month, year, time": "{y}년 {m} {d}일 {t}",
  "{e} file||kind of file, such as XYZ": "{e} 파일",
  "{files} copied, then it ended. {why}": "{files} 복사 후 중단되었습니다. {why}",
  "{files} {folders}||3 files / in 2 folders": "{folders} {files}",

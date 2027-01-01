@@ -791,8 +791,7 @@
   "{a} de {n} elementos"
  ],
  "{b} of {z} is free, {files} gone||so many of so many files": "{b} de {z} libres, {files} borrados",
- "{d} {m} {y}||day, month, year": "{d} de {m} de {y}",
- "{d} {m}, {t}||day, month, time": "{d} de {m}, {t}",
+ "{d} {m} {y}, {t}||day, month, year, time": "{d} de {m} de {y}, {t}",
  "{e} file||kind of file, such as XYZ": "Archivo {e}",
  "{files} copied, then it ended. {why}": "Copiado: {files}. Luego se interrumpió. {why}",
  "{files} {folders}||3 files / in 2 folders": "{files} {folders}",

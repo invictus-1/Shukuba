@@ -84,7 +84,7 @@ impl App {
     /// As wide as what stands in it needs. The name takes the rest, so its own edge brings all widths back.
     fn rim_fits(&mut self, b: By) {
         if b == By::Name { for c in &mut self.columns.0 { c.1 = one(c.0).3; } return self.columns.save(); } let mut most = self.cv.width(CAPTION, words(b)) + self.cv.px(18.0); let n = self.shown.len(); let near = (self.scroll.max(0) as usize).saturating_sub(100);
-        for i in near..n.min(near + 400) { let s = self.said_in(b, self.shown[i] as usize); most = most.max(self.cv.width(BODY, &s)); } let w = most as f32 / self.cv.scale + 14.0; if let Some(c) = self.columns.0.iter_mut().find(|c| c.0 == b) { c.1 = w.clamp(LEAST, 420.0); } self.columns.save();
+        for i in near..n.min(near + 400) { let s = self.said_in(b, self.shown[i] as usize); most = most.max(self.cv.width(BODY, &s)); } if matches!(b, By::Time | By::Made | By::Seen) { most = most.max(self.cv.width(BODY, &list::longest())); } let w = most as f32 / self.cv.scale + 14.0; if let Some(c) = self.columns.0.iter_mut().find(|c| c.0 == b) { c.1 = w.clamp(LEAST, 420.0); } self.columns.save();
     }
     /// What stands in a column for one row, but for its name.
     pub fn said_in(&self, b: By, id: usize) -> String { let d = &self.rows[id]; match b { By::Name => d.called().into(), By::Kind => list::kind(d).1, By::Time => list::day(d.time, self.now), By::Made => list::day(d.made, self.now), By::Seen => list::day(d.seen, self.now), By::Size => if d.dir() { String::new() } else { list::size(d.size) }, By::End => if d.ext().is_empty() { String::new() } else { format!(".{}", d.ext()) }, By::Marks => list::marks(d.attr) } }

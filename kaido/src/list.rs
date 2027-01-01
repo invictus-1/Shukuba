@@ -80,15 +80,24 @@ fn local(t: i64) -> Option<SYSTEMTIME> { unsafe { if t <= 0 { return None; } let
 /// The day alone, the same in every language.
 pub fn date(t: i64) -> String { local(t).map_or(String::new(), |s| format!("{:04}-{:02}-{:02}", s.wYear, s.wMonth, s.wDay)) }
 pub fn from_unix(s: u64) -> i64 { s as i64 * 10_000_000 + 116_444_736_000_000_000 }
+/// A day with its year and the time, in numbers only. It needs the least room.
+pub fn whole(t: i64) -> String { local(t).map_or(String::new(), |d| format!("{:04}-{:02}-{:02} {:02}:{:02}", d.wYear, d.wMonth, d.wDay, d.wHour, d.wMinute)) }
+/// As `day`, or in numbers where `room` is too narrow for the longest one in words: then all in a column look the same.
+pub fn day_in(t: i64, now: i64, room: i32, wide: impl FnOnce(&str) -> i32) -> String { let (Some(d), Some(n)) = (local(t), local(now)) else { return String::new() }; let near = local(now - 864_000_000_000).is_some_and(|y| (y.wYear, y.wMonth, y.wDay) == (d.wYear, d.wMonth, d.wDay)) || (n.wYear, n.wMonth, n.wDay) == (d.wYear, d.wMonth, d.wDay); if like::get(K::Dates) == 1 || near || wide(&longest()) <= room { day(t, now) } else { whole(t) } }
+/// The longest a day gets in this language.
+pub fn longest() -> String { (1..=12).map(|m| written(&SYSTEMTIME { wYear: 2028, wMonth: m, wDay: 28, wHour: 20, wMinute: 8, wDayOfWeek: 0, wSecond: 0, wMilliseconds: 0 })).max_by_key(|s| s.chars().count()).unwrap_or_default() }
 pub fn day(t: i64, now: i64) -> String {
     let (Some(d), Some(n)) = (local(t), local(now)) else { return String::new() };
     let same = |a: &SYSTEMTIME, b: &SYSTEMTIME| (a.wYear, a.wMonth, a.wDay) == (b.wYear, b.wMonth, b.wDay);
-    if like::get(K::Dates) == 1 { return format!("{:04}-{:02}-{:02} {:02}:{:02}", d.wYear, d.wMonth, d.wDay, d.wHour, d.wMinute); }
+    if like::get(K::Dates) == 1 { return whole(t); }
     let clock = format!("{:02}:{:02}", d.wHour, d.wMinute);
     if same(&d, &n) { return fill!("Today, {t}", t = clock); }
     if local(now - 864_000_000_000).is_some_and(|y| same(&d, &y)) { return fill!("Yesterday, {t}", t = clock); }
+    written(&d)
+}
+fn written(d: &SYSTEMTIME) -> String {
     let m = [words::key("January||in a date"), words::key("February||in a date"), words::key("March||in a date"), words::key("April||in a date"), words::key("May||in a date"), words::key("June||in a date"), words::key("July||in a date"), words::key("August||in a date"), words::key("September||in a date"), words::key("October||in a date"), words::key("November||in a date"), words::key("December||in a date")][(d.wMonth as usize - 1).min(11)]; let m = tr(m);
-    if d.wYear == n.wYear { fill!("{d} {m}, {t}||day, month, time", d = d.wDay, m = m, t = clock) } else { fill!("{d} {m} {y}||day, month, year", d = d.wDay, m = m, y = d.wYear) }
+    fill!("{d} {m} {y}, {t}||day, month, year, time", d = d.wDay, m = m, y = d.wYear, t = format!("{:02}:{:02}", d.wHour, d.wMinute))
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Sort { Folder, Picture, Film, Sound, Text, Code, Packed, Program, Making, Other }
@@ -133,6 +142,8 @@ mod tests {
         assert_eq!((size(999), size(1024), size(296_200_000_000), size(9_519_000_000), number(405421), files(1)), ("999 B".into(), "1.00 KB".into(), "275 GB".into(), "8.86 GB".into(), "405,421".into(), "1 file".to_string()));
         assert_eq!([1023, 1023 << 10, 95 << 19, u64::MAX].map(size), ["1023 B", "0.99 MB", "47.5 MB", "16383 PB"].map(String::from));
         let now = from_unix(1_798_200_000); assert!(day(now, now).starts_with("Today") && day(now - 864_000_000_000, now).starts_with("Yesterday") && day(0, now).is_empty());
+        // The year is always there (asked for on 2026-12-31), in a narrow column in numbers.
+        let old = now - 20 * 864_000_000_000; let (w, n) = (day(old, now), whole(old)); assert!(w.contains(" 2026, ") && w.ends_with(&n[11..]), "{w}"); assert!(day(now - 800 * 864_000_000_000, now).contains(" 2024, ")); let wide = |s: &str| s.chars().count() as i32; assert_eq!((day_in(old, now, 40, wide), day_in(old, now, 20, wide), day_in(now, now, 5, wide), day_in(0, now, 40, wide)), (w, n, day(now, now), String::new()));
         assert!(key("99999999999999999999999999") > key("5"));
         // The quick way for plain names says the same as the other one.
         let mut x = 88172645463325252u64; let mut r = |n: u64| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x % n }; for _ in 0..5000 { let n: String = (0..1 + r(30)).map(|_| b"aZ. 0123456789_-~"[r(17) as usize] as char).collect(); let w = row(&n, 0, 1); assert!(w.key == key(&n) && w.low == n.to_lowercase() && w.name == n && w.ext() == end(&n.to_lowercase()), "{n}"); }

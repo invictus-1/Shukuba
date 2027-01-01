@@ -61,7 +61,7 @@ fn listen(rx: mpsc::Receiver<()>) {
     loop {
         let p = if ON.load(SeqCst) { place() } else { None }; if last.as_ref().map(|l| &l.0) != p.as_ref() { due = Instant::now(); }
         let new = match &p { None => { last = None; None } Some(p) => {
-            if Instant::now() >= due { match get(ASK, &address(p, hot)).and_then(|b| sky(p, &b)) { Ok(s) => { crate::log("weather", &[1]); last = Some((p.clone(), Instant::now())); due = Instant::now() + EVERY; say(Some(s)); } Err(_) => { crate::log("weather", &[0]); due = Instant::now() + AGAIN; } } }
+            if Instant::now() >= due { match answer(&address(p, hot)).and_then(|b| sky(p, &b)) { Ok(s) => { crate::log("weather", &[1]); last = Some((p.clone(), Instant::now())); due = Instant::now() + EVERY; say(Some(s)); } Err(_) => { crate::log("weather", &[0]); due = Instant::now() + AGAIN; } } }
             if last.as_ref().is_some_and(|l| l.0 == *p && l.1.elapsed() < OLD) { now() } else { None } } }; say(new);
         // Asleep the PC counts no time here: a minute at most, then it looks at the clock again.
         if p.is_some() { if rx.recv_timeout(due.saturating_duration_since(Instant::now()).clamp(Duration::from_secs(1), Duration::from_secs(60))) == Err(mpsc::RecvTimeoutError::Disconnected) { return; } } else if rx.recv().is_err() { return; } while rx.try_recv().is_ok() {}
@@ -71,12 +71,16 @@ fn say(new: Option<Sky>) { let mut i = IS.lock().unwrap_or_else(|e| e.into_inner
 /// Whether this PC measures as people in the United States do.
 fn fahrenheit() -> bool { let mut b = [0u16; 4]; unsafe { GetLocaleInfoEx(std::ptr::null(), LOCALE_IMEASURE, b.as_mut_ptr(), 4) > 0 && b[0] == b'1' as u16 } }
 
-/// Our own weather app, if it is there: a click opens it.
-pub fn tenki() -> Option<std::path::PathBuf> { use windows_sys::Win32::System::Registry::*; let mut b = [0u16; 1024]; let mut n = 2048u32; if unsafe { RegGetValueW(HKEY_CURRENT_USER, crate::wide(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Tenki").as_ptr(), crate::wide("InstallLocation").as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), b.as_mut_ptr() as _, &mut n) } != 0 { return None; } let f = std::path::Path::new(String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)]).trim_matches('"')).join("tenki.exe"); (f.is_absolute() && f.is_file()).then_some(f) }
+/// Our own weather app, if it is there: a click opens it. Where its entry in Windows' list of programs says, and if that entry is gone, where its setup puts it.
+pub fn tenki() -> Option<std::path::PathBuf> { first([listed(), Some(crate::local().join("Tenki"))]) }
+fn first(at: [Option<std::path::PathBuf>; 2]) -> Option<std::path::PathBuf> { at.into_iter().flatten().map(|d| d.join("tenki.exe")).find(|f| f.is_absolute() && f.is_file()) }
+fn listed() -> Option<std::path::PathBuf> { use windows_sys::Win32::System::Registry::*; let mut b = [0u16; 1024]; let mut n = 2048u32; if unsafe { RegGetValueW(HKEY_CURRENT_USER, crate::wide(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Tenki").as_ptr(), crate::wide("InstallLocation").as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), b.as_mut_ptr() as _, &mut n) } != 0 { return None; } Some(String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)]).trim_matches('"').into()) }
 /// Letters as an address wants them.
 fn quoted(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
 struct H(*mut core::ffi::c_void);
 impl Drop for H { fn drop(&mut self) { if !self.0.is_null() { unsafe { WinHttpCloseHandle(self.0); } } } }
+/// `NOREN_SKY`: a file with a made-up answer, for a test where there is no internet.
+fn answer(path: &str) -> Result<Vec<u8>, Fail> { match std::env::var_os("NOREN_SKY") { Some(f) => std::fs::read(f).map_err(|_| Fail::Reach), None => get(ASK, path) } }
 /// One short answer, over https, from one of the two names above. It is never sent on to another one.
 fn get(host: &str, path: &str) -> Result<Vec<u8>, Fail> { unsafe {
     let w = crate::wide; let no = std::ptr::null; let s = H(WinHttpOpen(w("Noren").as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, no(), no(), 0)); if s.0.is_null() { return Err(Fail::Reach); } WinHttpSetTimeouts(s.0, 8000, 8000, 10_000, 10_000);
@@ -103,6 +107,13 @@ mod tests {
         assert_eq!(found(br#"{"generationtime_ms":0.5}"#), Err(Fail::Nowhere)); assert_eq!(found(b"<html>"), Err(Fail::Answer)); assert_eq!(found(br#"{"results":[{"name":"x","latitude":999,"longitude":0}]}"#), Err(Fail::Answer));
         let s = sky(&p(), br#"{"latitude":-1,"current":{"time":"x","temperature_2m":-3.6,"weather_code":73,"is_day":0}}"#).unwrap(); assert_eq!((s.warm, s.kind, s.day, s.degrees().as_str()), (-4, Kind::Snow, false, "−4°")); assert_eq!(sky(&p(), br#"{"current":{}}"#), Err(Fail::Answer));
         for (c, k) in [(0, Kind::Clear), (2, Kind::Some), (3, Kind::Clouds), (48, Kind::Fog), (61, Kind::Rain), (81, Kind::Rain), (86, Kind::Snow), (95, Kind::Storm), (4000, Kind::Clouds)] { assert_eq!(kind(c), k); }
+    }
+    #[test]
+    fn the_weather_app_is_found_without_its_entry() {
+        let d = std::env::temp_dir().join(format!("noren-tenki-{}", std::process::id())); let (a, b) = (d.join("listed"), d.join("usual")); for p in [&a, &b] { std::fs::create_dir_all(p).unwrap(); }
+        assert_eq!(first([None, Some(b.clone())]), None); std::fs::write(b.join("tenki.exe"), b"x").unwrap(); let usual = Some(b.join("tenki.exe"));
+        assert_eq!(first([None, Some(b.clone())]), usual); assert_eq!(first([Some(a.clone()), Some(b.clone())]), usual); assert_eq!(first([Some("".into()), Some(b.clone())]), usual);
+        std::fs::write(a.join("tenki.exe"), b"x").unwrap(); assert_eq!(first([Some(a.clone()), Some(b)]), Some(a.join("tenki.exe"))); let _ = std::fs::remove_dir_all(d);
     }
     /// Only by hand: `NOREN_ASK=1`. In the middle of the sea, and a name nobody has.
     #[test]

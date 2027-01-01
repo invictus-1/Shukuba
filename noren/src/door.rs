@@ -51,7 +51,7 @@ pub fn first(role: &str) -> bool { unsafe { let m = CreateMutexW(null(), 1, wide
 /// The doorman's whole life. `menu` is one that runs already, whose doorman was lost.
 pub fn watch(menu: Option<u32>, quiet: bool) { unsafe {
     if !first("door") { return; }
-    crate::button::begin();
+    crate::button::begin(); crate::bar::first_of_all();
     let id = std::process::id().to_string(); let mut args = vec!["--menu", &id]; if quiet { args.push(QUIET); }
     let Some(mut m) = (match menu { Some(i) => open(i), None => start(&args) }) else { return };
     loop {

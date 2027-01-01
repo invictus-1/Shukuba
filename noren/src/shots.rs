@@ -373,3 +373,32 @@ fn the_place_for_the_weather() {
     let mut m = made(1.0); m.bar_on = true; m.view = View::Set; m.cv.told = Some(vec![]); show(&mut m); m.jobs.clear(); m.act(Act::Music); assert!(!m.music && m.jobs == [Job::Daily]); m.jobs.clear(); m.act(Act::Weather); assert!(!m.weather && m.jobs.is_empty()); show(&mut m); assert!(m.describe().nodes.iter().any(|n| n.name == "Town or city")); typed(&mut m, "Lantern Bay"); assert_eq!(m.view, View::Set); show(&mut m); m.cv.png(&out().join("town.png"));
     m.key(Key::Escape, Mods::default()); assert!(m.jobs.is_empty() && m.naming.is_none()); m.act(Act::Weather); typed(&mut m, "Lantern Bay"); m.key(Key::Enter, Mods::default()); assert_eq!(m.jobs, [Job::Town("Lantern Bay".into())]); assert!(!m.weather); m.town = "Lantern Bay".into(); m.jobs.clear(); m.act(Act::Weather); assert!(m.weather && m.jobs == [Job::Daily]); show(&mut m); m.scroll_to_end(); show(&mut m); m.cv.png(&out().join("weather settings.png")); m.act(Act::Town); assert!(m.naming.is_some());
 }
+/// A program is carried out of the menu: what goes along, and that letting go outside is no click.
+#[test]
+fn onto_the_taskbar_by_the_right_button() {
+    // The little menu is shut first: a click on it isn't one on what lies behind.
+    let right = |m: &mut Menu, x: i32, y: i32| { m.right(1, 1); show(m); m.right(x, y); };
+    for look in crate::menu::Look::ALL { for has in [None, Some(false), Some(true)] { for where_ in 0..3 {
+        let mut m = made(1.0); m.look = look; m.bar_has = has; match where_ { 1 => m.act(Act::Go(View::All)), 2 => typed(&mut m, "har"), _ => {} } show(&mut m);
+        let Some((x, y)) = (0..80).flat_map(|i| [Act::Pin(i), Act::App(i), Act::Row(i)]).find_map(|a| { let r = m.spot_of(&a)?; let (x, y) = (r.x + r.w / 2, r.y + r.h / 2); right(&mut m, x, y); m.cv.told = Some(vec![]); show(&mut m); let t = m.cv.told.take().unwrap(); t.iter().any(|t| ["Pin", "Unpin", "Pin to Start", "Unpin from Start"].contains(&t.1.as_str())).then_some((x, y)).filter(|_| m.spot_of(&Act::Item(0)).is_some()) }) else { panic!("{look:?} {where_}: no program") };
+        right(&mut m, x, y); m.cv.told = Some(vec![]); show(&mut m); let t = m.cv.told.take().unwrap(); let said = |s: &str| t.iter().any(|t| t.1 == s);
+        assert!(said("Pin to taskbar") == (has == Some(false)) && said("Unpin from taskbar") == (has == Some(true)), "{look:?} {where_} {has:?}: {t:?}"); assert_eq!(has.is_none(), said("Pin") || said("Unpin"), "{t:?}");
+        let Some(on) = has else { continue }; m.jobs.clear(); let n = (0..30).find(|n| { right(&mut m, x, y); m.jobs.clear(); show(&mut m); m.spot_of(&Act::Item(*n)).is_some() && { m.act(Act::Item(*n)); m.jobs.iter().any(|j| matches!(j, Job::OnBar(..))) } }); assert!(n.is_some()); assert!(matches!(&m.jobs[..], [Job::OnBar(b, k, n)] if *b != on && !k.is_empty() && !n.is_empty()), "{:?}", m.jobs.len());
+    } } }
+}
+#[test]
+fn carried_out_of_the_menu() {
+    let mid = |m: &mut Menu, a: &Act| { show(m); let r = m.spot_of(a).unwrap_or_else(|| panic!("{a:?} isn't there")); (r.x + r.w / 2, r.y + r.h / 2) }; let starts = |m: &Menu| m.jobs.iter().filter(|j| matches!(j, Job::Start { .. })).count();
+    // One of the pinned ones: inside it only moves, outside it goes along, and the pinned ones stay as they are.
+    let mut m = made(1.0); let was = m.pins.clone(); let (x, y) = mid(&mut m, &Act::Pin(3)); m.press(x, y); assert!(m.carried().is_none()); m.moved(x + 3, y); assert!(m.carried().is_none(), "not far enough to be meant"); m.moved(x + 20, y); let c = m.carried().unwrap(); assert!(c.pin && c.key == "k3" && c.name == NAMES[3] && c.about == r"C:\made up\3.exe" && c.pic.is_some());
+    assert!(m.moved(-50, 5000), "it leaves the picture of the menu"); assert!(!m.moved(-60, 5000), "and then nothing is drawn again"); m.release(-60, 5000); assert!(m.carried().is_none() && m.pins == was && starts(&m) == 0);
+    // In the list of all, with a Store's one: about it is its name in Windows' list.
+    let mut m = made(1.0); m.act(Act::Go(View::All)); show(&mut m); let row = (0..60).find(|i| m.spot_of(&Act::Row(*i)).is_some() && { let r = m.spot_of(&Act::Row(*i)).unwrap(); let (x, y) = (r.x + r.w / 2, r.y + r.h / 2); m.press(x, y); m.moved(x + 30, y); let s = m.carried().is_some_and(|c| c.about.starts_with("shell:AppsFolder\\x!")); m.lost(); s }).expect("a Store's one"); let (x, y) = mid(&mut m, &Act::Row(row));
+    m.press(x, y); m.moved(x + 30, y); assert!(!m.carried().unwrap().pin); m.moved(x, -400); m.release(x, -400); assert_eq!(starts(&m), 0); m.press(x, y); m.moved(x, -400); m.moved(x, y); m.release(x, y); assert_eq!(starts(&m), 0, "it was outside: brought back it is no click");
+    m.press(x, y); m.moved(x + 12, y); m.release(x + 12, y); assert_eq!(starts(&m), 1, "a hand that shakes still clicks");
+    // Found by typing, and in the narrow list. Taken back with Esc, or by Windows, nothing happens.
+    let mut m = made(1.0); typed(&mut m, "har"); let i = m.sel.unwrap(); let (x, y) = mid(&mut m, &Act::Row(i)); m.press(x, y); m.moved(x + 30, y); assert!(m.carried().is_some()); m.lost(); assert!(m.carried().is_none()); m.release(-9, -9); assert_eq!(starts(&m), 0);
+    let mut m = made(1.0); m.look = crate::menu::Look::Seven; show(&mut m); let i = (0..30).find(|i| m.spot_of(&Act::App(*i)).is_some()); if let Some(i) = i { let (x, y) = mid(&mut m, &Act::App(i)); m.press(x, y); m.moved(x + 30, y); assert_eq!(m.carried().unwrap().key, m.apps[i].key); }
+    // What is no program isn't carried.
+    let mut m = made(1.0); let (x, y) = mid(&mut m, &Act::Go(View::Set)); m.press(x, y); m.moved(x - 60, y); assert!(m.carried().is_none());
+}

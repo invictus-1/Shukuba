@@ -106,7 +106,7 @@ fn run(door: Option<u32>, quiet: bool) { unsafe {
     if h.is_null() { problems::note(Problem::Page, Detail::System(GetLastError() as i32)); problems::finish(); std::process::exit(3); }
     WINDOW.store(h as isize, SeqCst); for (k, v) in [(DWMWA_TRANSITIONS_FORCEDISABLED, 1u32), (DWMWA_WINDOW_CORNER_PREFERENCE, 2), (DWMWA_CLOAK, 1)] { DwmSetWindowAttribute(h, k as u32, &v as *const _ as _, 4); }
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-    let mut m = Menu::new(1.0); m.calm = Duration::from_millis(windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() as u64); let set = std::fs::read_to_string(home().join("set.txt")).unwrap_or_default(); words::load(&set); theme::load(&set); if let Some(n) = set.lines().find_map(|l| l.strip_prefix("veil=")?.trim().parse::<u8>().ok()) { m.veil = n.min(bar::VEILS); } m.key_on = !set.contains("key=0"); m.button_on = button::wanted(&set); m.files_on = !set.contains("files=0"); m.recent_on = !set.contains("recent=0"); m.moves = !set.contains("moves=0"); m.daily = !set.contains("daily=0"); m.seconds = set.lines().any(|l| l.trim() == "seconds=1"); m.music = !set.contains("music=0"); m.town = weather::place().map(|p| p.name).unwrap_or_default(); m.weather = !m.town.is_empty() && set.lines().any(|l| l.trim() == "weather=1"); m.style = bar::Style::of(&set); if let Some(n) = set.lines().find_map(|l| l.strip_prefix("glass=")).and_then(|n| n.trim().parse::<u8>().ok()).filter(|n| *n <= theme::CLEAR) { m.glass = n; } RECENT.store(m.recent_on, SeqCst); let said = |k: &str| set.lines().find_map(|l| l.strip_prefix(k)).unwrap_or_default(); m.look = menu::Look::named(said("look=")); theme::wear(theme::named(said("colours="))); motion::prepare(); hook::ON.store(m.key_on, SeqCst); bar::heard(); bar::begin(); MENU.with(|x| *x.borrow_mut() = Some(m)); dress(h); ready(h);
+    let mut m = Menu::new(1.0); m.calm = Duration::from_millis(windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() as u64); let set = std::fs::read_to_string(home().join("set.txt")).unwrap_or_default(); words::load(&set); theme::load(&set); if let Some(n) = set.lines().find_map(|l| l.strip_prefix("veil=")?.trim().parse::<u8>().ok()) { m.veil = n.min(bar::VEILS); } m.key_on = !set.contains("key=0"); m.button_on = button::wanted(&set); m.files_on = !set.contains("files=0"); m.recent_on = !set.contains("recent=0"); m.moves = !set.contains("moves=0"); m.daily = !set.contains("daily=0"); m.seconds = set.lines().any(|l| l.trim() == "seconds=1"); m.music = !set.contains("music=0"); m.town = weather::place().map(|p| p.name).unwrap_or_default(); m.weather = !m.town.is_empty() && set.lines().any(|l| l.trim() == "weather=1"); m.style = bar::Style::of(&set); if let Some(n) = set.lines().find_map(|l| l.strip_prefix("glass=")).and_then(|n| n.trim().parse::<u8>().ok()).filter(|n| *n <= theme::CLEAR) { m.glass = n; } RECENT.store(m.recent_on, SeqCst); let said = |k: &str| set.lines().find_map(|l| l.strip_prefix(k)).unwrap_or_default(); m.look = menu::Look::named(said("look=")); theme::wear(theme::named(said("colours="))); motion::prepare(); hook::ON.store(m.key_on, SeqCst); bar::heard(); bar::begin_once(); MENU.with(|x| *x.borrow_mut() = Some(m)); dress(h); ready(h);
     hook::begin(h);
     let (tx, rx) = mpsc::channel(); let _ = CLOCK.set(tx); std::thread::spawn(move || clock(rx));
     let px = with(|m| m.cv.px(menu::ICON)).unwrap_or(40); let (tx, rx) = mpsc::channel(); let _ = WORK.set(tx); std::thread::spawn(move || keeper(rx, px)); std::thread::spawn(watch); std::thread::spawn(watch_recent); std::thread::spawn(access::prepare); SetTimer(h, FRESH, 600_000, None); find::begin(|r| { log("answer", &[r.id as i64, r.all as i64, match r.how { find::How::Ready => 0, find::How::Opening => 1, find::How::Reading(_) => 2, find::How::Failed => 3 }, r.hits.len() as i64, now()]); tell(News::Files(r)) }); ear::listen(with(|m| m.files_on).unwrap_or(false));
@@ -266,7 +266,7 @@ unsafe fn after(h: HWND, what: &'static str, t: i64) { unsafe {
         Job::Others(n, path) => { *THEIR.lock().unwrap_or_else(|e| e.into_inner()) = (n, None); std::thread::spawn(move || { let (v, to) = theirs::list(&path).map_or((vec![], None), |x| (x.0, Some(x.1))); { let mut g = THEIR.lock().unwrap_or_else(|e| e.into_inner()); if g.0 != n { return; } g.1 = to; } tell(News::Theirs(n, v)); }); }
         Job::Chosen(id) => { AllowSetForegroundWindow(u32::MAX); if let Some(mut to) = std::mem::take(&mut *THEIR.lock().unwrap_or_else(|e| e.into_inner())).1 { use std::io::Write; let _ = writeln!(to, "{id}"); } }
         Job::Theirs(what, path, name, x, y) => { AllowSetForegroundWindow(u32::MAX); let mut p = POINT { x, y }; ClientToScreen(h, &mut p); std::thread::spawn(move || { { use theirs::What; let r = theirs::ask(what, &path, &name, p.x, p.y); if let Err(c) = r { problems::note(Problem::Start, Detail::System(c as i32)); }
-            match (r, what) { (Ok(true), What::Copy) => tell(News::Said(fill!("Copied: {s}", s = name), false)), (Ok(true), What::Cut) => tell(News::Said(fill!("Cut: {s}", s = name), false)), (Ok(true), What::Desktop) => tell(News::Said(fill!("{s} is on the desktop.", s = name), false)), (Ok(true), _) => {} _ => tell(News::Said(tr("Windows didn't do that.").into(), true)) } } }); }
+            match (r, what) { (Ok(true), What::Copy) => tell(News::Said(fill!("Copied: {s}", s = name), false)), (Ok(true), What::Cut) => tell(News::Said(fill!("Cut: {s}", s = name), false)), (Ok(true), What::Desktop | What::Drop) => tell(News::Said(fill!("{s} is on the desktop.", s = name), false)), (Ok(true), _) => {} _ => tell(News::Said(tr("Windows didn't do that.").into(), true)) } } }); }
         Job::Power(p) => { std::thread::spawn(move || { log("power asks", &[p as i64]); let r = launch::power(p); log("power", &[p as i64, r.err().unwrap_or(0) as i64]); if let Err(c) = r { problems::note(Problem::Power, Detail::System(c as i32)); if c == launch::OTHERS { tell(News::Say(key("Somebody else is still signed in, so Windows stays on."))); } } }); }
         Job::Pins(v) => work(Work::Pins(v)), Job::Key(on) => { hook::ON.store(on, SeqCst); work(Work::Set(switches())); }
         Job::Button(on) => { PostMessageW(FindWindowW(wide(&button::keeper_class()).as_ptr(), null()), button::SWITCH, on as usize, 0); work(Work::Set(switches())); } Job::SignIn(on) => work(Work::SignIn(on)),
@@ -277,6 +277,7 @@ unsafe fn after(h: HWND, what: &'static str, t: i64) { unsafe {
         Job::Update(s) => step(s), Job::Daily => work(Work::Set(switches())), Job::Bar(on) => bar::want(on), Job::Town(n) => { std::thread::spawn(move || tell(News::Town(weather::find(&n)))); }
         Job::Moves => work(Work::Set(switches())), Job::Behind(p) => work(Work::Behind(p)), Job::Recent(on) => { RECENT.store(on, SeqCst); work(Work::Set(switches())); if on { work(Work::Recent); } }
         Job::Files(on) => { if !on { find::stop(); } ear::listen(on); work(Work::Set(switches())); }
+        Job::OnBar(on, key, name) => { let ok = bar::pinned(&key, &name, on); with(|m| m.said = Some(match (ok, on) { (false, _) => (tr("The taskbar didn't answer. Try again.").into(), true), (_, true) => (fill!("{n} is on the taskbar.", n = name), false), _ => (fill!("{n} is no longer pinned to the taskbar.", n = name), false) })); }
         Job::Copy(s) => { let ok = copy(h, &s); if !ok { problems::note(Problem::Clipboard, Detail::None); } with(|m| m.said = Some(if ok { (fill!("Copied: {s}", s = s), false) } else { (tr("Windows' clipboard didn't work. Try again.").into(), true) })); }
         // What stands after it is still to be done: sleeping, locking and shutting down come after the menu is gone.
         Job::Hide => hide(h), Job::End => { shut(h); PostQuitMessage(0); return; }
@@ -293,6 +294,42 @@ unsafe fn line(h: HWND) { unsafe { let t = GetCaretBlinkTime(); if with(|m| m.ha
 unsafe fn copy(h: HWND, s: &str) -> bool { unsafe {
     let w = wide(&s.replace('\n', "\r\n")); if OpenClipboard(h) == 0 { return false; } EmptyClipboard();
     let g = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2); let mut ok = false; if !g.is_null() { let p = GlobalLock(g) as *mut u16; if !p.is_null() { std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len()); GlobalUnlock(g); ok = !SetClipboardData(13, g).is_null(); } } CloseClipboard(); ok
+} }
+// ---- carrying a program out of the menu ----
+
+/// Where it would land. `Bar`: one of our own taskbars.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Over { Menu, Bar(isize), Desktop, Theirs, Nothing }
+/// Its picture beside the mouse, our taskbar while it is over that, and whether that one said no.
+static GHOST: AtomicIsize = AtomicIsize::new(0); static GUEST: AtomicIsize = AtomicIsize::new(0); static REFUSED: AtomicBool = AtomicBool::new(false);
+unsafe fn over(h: HWND, p: POINT) -> Over { unsafe {
+    let mut r: RECT = std::mem::zeroed(); GetWindowRect(h, &mut r); if p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom { return Over::Menu; }
+    let w = GetAncestor(WindowFromPoint(p), GA_ROOT); if w.is_null() { return Over::Nothing; } let mut b = [0u16; 80]; let n = GetClassNameW(w, b.as_mut_ptr(), 80).max(0) as usize;
+    match String::from_utf16_lossy(&b[..n]).as_str() { c if c == bar::class() => Over::Bar(w as isize), "Progman" | "WorkerW" => beside_bar(p).map_or(Over::Desktop, Over::Bar), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => Over::Theirs, _ => Over::Nothing }
+} }
+/// The desktop shows between the islands of our taskbar. As high as they are it still counts as the taskbar.
+unsafe fn beside_bar(p: POINT) -> Option<isize> { unsafe {
+    let c = wide(&bar::class()); let mut w = null_mut(); for _ in 0..50 { w = FindWindowExW(null_mut(), w, c.as_ptr(), null()); if w.is_null() { break; } let mut r: RECT = std::mem::zeroed(); if IsWindowVisible(w) != 0 && GetWindowRect(w, &mut r) != 0 && p.y >= r.top && p.y < r.bottom && r.right - r.left > 1 && MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) == MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST) { return Some(w as isize); } } None
+} }
+fn at(p: POINT) -> LPARAM { ((p.y as u16 as u32) << 16 | p.x as u16 as u32) as LPARAM }
+/// The mouse moved with a program in hand: its picture goes along, and our taskbar makes room where it would stand.
+unsafe fn carry(h: HWND) { unsafe {
+    let Some((pin, pic, text)) = with(|m| m.carried().map(|c| (c.pin, c.pic.clone(), (GUEST.load(SeqCst) == 0).then(|| format!("{}\t{}", c.key, c.name))))).flatten() else { return }; let mut p = POINT { x: 0, y: 0 }; GetCursorPos(&mut p); let o = over(h, p);
+    // Inside the menu the pinned ones are drawn by the menu itself.
+    let g = GHOST.load(SeqCst) as HWND; let show = !(pin && o == Over::Menu);
+    if show && g.is_null() { if let Some(pic) = &pic { let g = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT, wide("STATIC").as_ptr(), wide("Noren").as_ptr(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), GetModuleHandleW(null()), null()); if !g.is_null() { bar::float(g, pic, p); ShowWindow(g, SW_SHOWNA); GHOST.store(g as isize, SeqCst); } } log("carry", &[p.x as i64, p.y as i64]); }
+    else if !g.is_null() { let half = pic.map_or(0, |p| p.w / 2); SetWindowPos(g, HWND_TOPMOST, p.x - half, p.y - half, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | if show { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW }); }
+    if let Over::Bar(b) = o {
+        if let Some(t) = text.filter(|_| !REFUSED.load(SeqCst)) { let v: Vec<u16> = t.encode_utf16().collect(); let c = COPYDATASTRUCT { dwData: bar::GUEST, cbData: v.len() as u32 * 2, lpData: v.as_ptr() as _ }; let mut r = 0usize; let ok = SendMessageTimeoutW(b as HWND, WM_COPYDATA, h as WPARAM, &c as *const _ as LPARAM, SMTO_ABORTIFHUNG | SMTO_BLOCK, 500, &mut r) != 0 && r != 0; if ok { GUEST.store(b, SeqCst); } else { REFUSED.store(true, SeqCst); } }
+        let g = GUEST.load(SeqCst); if g != 0 { PostMessageW(g as HWND, bar::HELD, bar::OVER_IT, at(p)); }
+    } else { REFUSED.store(false, SeqCst); let g = GUEST.swap(0, SeqCst); if g != 0 { PostMessageW(g as HWND, bar::HELD, bar::GONE, 0); } }
+    SetCursor(LoadCursorW(null_mut(), if matches!(o, Over::Nothing | Over::Theirs) || REFUSED.load(SeqCst) { IDC_NO } else { IDC_ARROW }));
+} }
+/// Let go, or taken back. What it leads to is done by whoever it was given to.
+unsafe fn put_down(h: HWND, put: bool, x: i32, y: i32) { unsafe {
+    let g = GHOST.swap(0, SeqCst); if g != 0 { DestroyWindow(g as HWND); } let bar = GUEST.swap(0, SeqCst); REFUSED.store(false, SeqCst); let mut p = POINT { x, y }; ClientToScreen(h, &mut p); let c = with(|m| m.carried().map(|c| (c.about.clone(), c.name.clone()))).flatten();
+    if bar != 0 { PostMessageW(bar as HWND, bar::HELD, if put && c.is_some() { bar::PUT } else { bar::GONE }, at(p)); } let Some((about, name)) = c.filter(|_| put) else { return };
+    let o = over(h, p); log("put", &[p.x as i64, p.y as i64, bar as i64]); match o { Over::Desktop => { with(|m| m.jobs.push(Job::Theirs(theirs::What::Drop, about, name, x, y))); } Over::Theirs => { with(|m| m.said = Some((tr("Noren can only pin to its own taskbar.").into(), true))); } _ => {} }
 } }
 fn mods() -> (Mods, bool) { let d = |k: u16| unsafe { GetKeyState(k as i32) < 0 }; (Mods { ctrl: d(VK_CONTROL), shift: d(VK_SHIFT) }, d(VK_MENU)) }
 
@@ -329,14 +366,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         // Somebody clicked elsewhere, or another program came to the front.
         WM_ACTIVATE => { if w & 0xffff == 0 && !CHOOSING.load(SeqCst) { hide(h); } return 0; }
         WM_LBUTTONDOWN => { SetCapture(h); with(|m| m.press(x, y)); after(h, "lit", t); return 0; }
-        WM_LBUTTONUP => { with(|m| m.release(x, y)); if GetCapture() == h { ReleaseCapture(); } after(h, "click", t); return 0; }
-        WM_CAPTURECHANGED => { with(|m| m.lost()); return 0; }
+        WM_LBUTTONUP => { put_down(h, true, x, y); with(|m| m.release(x, y)); if GetCapture() == h { ReleaseCapture(); } after(h, "click", t); return 0; }
+        WM_CAPTURECHANGED => { put_down(h, false, 0, 0); with(|m| m.lost()); return 0; }
         WM_RBUTTONUP => { with(|m| m.right(x, y)); after(h, "right", t); return 0; }
-        WM_MOUSEMOVE => { TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 }); if with(|m| m.moved(x, y)).unwrap_or(false) { after(h, "hover", t); } return 0; }
+        WM_MOUSEMOVE => { TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 }); let new = with(|m| m.moved(x, y)).unwrap_or(false); carry(h); if new { after(h, "hover", t); } return 0; }
         0x02A3 => { if with(|m| m.moved(-1, -1)).unwrap_or(false) { after(h, "hover", 0); } return 0; }
         WM_MOUSEWHEEL => { let n = (w >> 16) as u16 as i16 as i32; with(|m| { let rows = if m.view == menu::View::Home { 1 } else { 3 }; m.wheel(if n.abs() >= 120 { n / 120 * rows } else { n.signum() }) }); after(h, "", 0); return 0; }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let (md, alt) = mods(); if alt && w as u16 == VK_F4 { hide(h); return 0; }
+            // Esc while something is carried is meant for that alone.
+            if w as u16 == VK_ESCAPE && with(|m| m.carried().is_some()).unwrap_or(false) { ReleaseCapture(); after(h, "", 0); return 0; }
             let k = match w as u16 { VK_UP => Key::Up, VK_DOWN => Key::Down, VK_LEFT => Key::Left, VK_RIGHT => Key::Right, VK_PRIOR => Key::PageUp, VK_NEXT => Key::PageDown, VK_HOME => Key::Home, VK_END => Key::End, VK_RETURN if l >> 30 & 1 == 0 => Key::Enter, VK_ESCAPE => Key::Escape, VK_BACK => Key::Back, VK_TAB => Key::Tab, VK_APPS => Key::Menu, VK_F10 if md.shift => Key::Menu, c @ 0x31..=0x39 if md.ctrl && !alt => Key::Digit((c - 0x30) as usize), c @ 0x41..=0x5a if md.ctrl && !alt => Key::Letter(c as u8 as char), _ => return DefWindowProcW(h, m, w, l) };
             with(|m| m.key(k, md)); after(h, "key", t); return 0;
         }

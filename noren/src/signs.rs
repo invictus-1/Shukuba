@@ -97,7 +97,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         }
         // Among them the question whether programs may disturb just now. An answer that isn't Windows' own silences them (Discord).
         WM_USER..=0xbfff => return on(real(), m, w, l).unwrap_or(0) as LRESULT,
-        WM_TIMER => { stand(h); lead(GetPropW(h, wide(ROW).as_ptr()) as HWND); let mut v = lock(&SIGNS); let n = v.len(); v.retain(|s| IsWindow(s.wnd as HWND) != 0); let gone = n != v.len(); drop(v); if let Some(w) = lock(&WAYS).as_mut() { w.retain(|h, _| IsWindow(*h as HWND) != 0); } if let Some(n) = lock(&NOTES).as_mut() { n.retain(|h, _| IsWindow(*h as HWND) != 0); } if gone { news(); } return 0; }
+        WM_TIMER => { stand(h); lead(GetPropW(h, wide(ROW).as_ptr()) as HWND); let mut v = lock(&SIGNS); let n = v.len(); v.retain(|s| IsWindow(s.wnd as HWND) != 0); let gone = n != v.len(); drop(v); if let Some(w) = lock(&WAYS).as_mut() { w.retain(|h, _| IsWindow(*h as HWND) != 0); } if let Some(n) = lock(&NOTES).as_mut() { n.retain(|h, _| IsWindow(*h as HWND) != 0); } if DIRTY.swap(false, SeqCst) { let _ = std::fs::write(marks(), packed()); } if gone { news(); } return 0; }
         WM_CLOSE => return 0, _ => {}
     } DefWindowProcW(h, m, w, l)
 } }
@@ -107,18 +107,53 @@ fn band() -> HWND { unsafe { let r = real(); if r.is_null() { return r; } let b 
 /// ours, in the moment that one stood in front, would never be heard here again (Discord's number). So both lead to ours, and Windows' own mark is kept beside it.
 const ROW: &str = "TaskbandHWND"; const WAS: &str = "NorenRow";
 unsafe fn lead(ours: HWND) { unsafe { let r = real(); if r.is_null() || crate::bar::over() { return; } let b = GetPropW(r, wide(ROW).as_ptr()) as HWND; if b == ours { return; } if !b.is_null() && IsWindow(b) != 0 && { let of = |h: HWND| { let mut p = 0; GetWindowThreadProcessId(h, &mut p); p }; of(b) == of(r) } { SetPropW(r, wide(WAS).as_ptr(), b as _); } if !GetPropW(r, wide(WAS).as_ptr()).is_null() { SetPropW(r, wide(ROW).as_ptr(), ours as _); } } }
+/// Nobody finds a row for now: programs look again the next time they have something to say. For the moments in which ours is still on its way, at sign-in and
+/// between two of them: whoever finds Windows' own then keeps to it, and is never heard here (Discord, started in the same second as ours).
+pub fn hold() { unsafe { let r = real(); if r.is_null() || !crate::bar::finished(r) { return; } let b = GetPropW(r, wide(ROW).as_ptr()) as HWND; if b.is_null() { return; } if IsWindow(b) != 0 { if owner(b) != owner(r) { return; } SetPropW(r, wide(WAS).as_ptr(), b as _); } if !GetPropW(r, wide(WAS).as_ptr()).is_null() { RemovePropW(r, wide(ROW).as_ptr()); } } }
+unsafe fn owner(h: HWND) -> u32 { let mut p = 0; unsafe { GetWindowThreadProcessId(h, &mut p) }; p }
+/// Windows' own taskbar leads to ours.
+pub fn led() -> bool { unsafe { let r = real(); if r.is_null() { return false; } let b = GetPropW(r, wide(ROW).as_ptr()) as HWND; !b.is_null() && IsWindow(b) != 0 && owner(b) != owner(r) } }
+/// Another one of ours comes at once: meanwhile programs are to find none, instead of Windows' own.
+pub static AGAIN: AtomicBool = AtomicBool::new(false);
+pub fn unlead_all() { AGAIN.store(false, SeqCst); let r = real(); if !r.is_null() { unlead(r); } }
 /// Windows' own mark back in its place.
-pub fn unlead(taskbar: HWND) { unsafe { let b = GetPropW(taskbar, wide(WAS).as_ptr()); if !b.is_null() { SetPropW(taskbar, wide(ROW).as_ptr(), b); RemovePropW(taskbar, wide(WAS).as_ptr()); } } }
+pub fn unlead(taskbar: HWND) { if AGAIN.load(SeqCst) { hold(); return; } unsafe { let b = GetPropW(taskbar, wide(WAS).as_ptr()); if !b.is_null() { SetPropW(taskbar, wide(ROW).as_ptr(), b); RemovePropW(taskbar, wide(WAS).as_ptr()); } } }
 /// What programs say about their own place in the row. A window of its own, as with Windows: the same numbers mean something else to the taskbar itself.
 unsafe extern "system" fn row(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT { unsafe {
     match m {
         // How far a program has got: the value of 65534, and its kind.
         0x440 | 0x441 => { let mut g = lock(&WAYS); let v = g.get_or_insert_with(HashMap::new); let e = v.entry(w as isize).or_insert(Way { part: 0.0, kind: 2 }); let was = *e; if m == 0x440 { e.part = (l as u32 as f32 / 65534.0).clamp(0.0, 1.0); if e.kind < 2 { e.kind = 2; } } else { e.kind = l as u32 & 15; } let e = *e; if e.kind == 0 { v.remove(&(w as isize)); } let new = (was.part * 60.0) as i32 != (e.part * 60.0) as i32 || was.kind != e.kind; drop(g); if new { news(); } on(band(), m, w, l); return 1; }
         // The small picture on an icon, the number of messages for example. Looked at first: Windows' own may throw it away.
-        0x44f => { let p = if l == 0 { None } else { /* larger than needed, so that its edge is smooth */ of_icon(l as HICON, 32).map(|p| Arc::new(crate::apps::shrink(&p, SIZE.load(SeqCst) as i32))) }; crate::log("badge", &[p.is_some() as i64]); let mut g = lock(&NOTES); let v = g.get_or_insert_with(HashMap::new); let was = match &p { Some(p) => v.insert(w as isize, p.clone()), None => v.remove(&(w as isize)) }; let new = was != p; drop(g); if new { news(); } return on(band(), m, w, l).unwrap_or(0) as LRESULT; }
+        0x44f => { let p = if l == 0 { None } else { /* larger than needed, so that its edge is smooth */ of_icon(l as HICON, 32).map(|p| Arc::new(crate::apps::shrink(&p, SIZE.load(SeqCst) as i32))) }; crate::log("badge", &[p.is_some() as i64]); DIRTY.store(true, SeqCst); let mut g = lock(&NOTES); let v = g.get_or_insert_with(HashMap::new); let was = match &p { Some(p) => v.insert(w as isize, p.clone()), None => v.remove(&(w as isize)) }; let new = was != p; drop(g); if new { news(); } return on(band(), m, w, l).unwrap_or(0) as LRESULT; }
         WM_USER..=0xbfff => return on(band(), m, w, l).unwrap_or(0) as LRESULT, _ => {}
     } DefWindowProcW(h, m, w, l)
 } }
+// ---- what outlives an end ----
+
+/// A program puts its number on once, and not again until there is another one. So the numbers, and who wants something, are kept for the next taskbar: after an update, or if this one was ended.
+static WANTS: Mutex<Vec<isize>> = Mutex::new(vec![]); static DIRTY: AtomicBool = AtomicBool::new(false); const MARKS: &[u8; 4] = b"NRM1";
+fn marks() -> std::path::PathBuf { crate::home().join("bar marks.bin") }
+/// Who wants something now. Written down by another thread a moment later.
+pub fn wanting<'a>(v: impl Iterator<Item = &'a isize>) { let mut v: Vec<isize> = v.copied().collect(); v.sort(); let mut w = lock(&WANTS); if *w != v { *w = v; DIRTY.store(true, SeqCst); } }
+fn packed() -> Vec<u8> {
+    let w = lock(&WANTS).clone(); let n = lock(&NOTES); let mut all: Vec<isize> = w.clone(); if let Some(n) = n.as_ref() { all.extend(n.keys()); } all.sort(); all.dedup(); let mut o = MARKS.to_vec();
+    for h in all.into_iter().take(64) { let p = n.as_ref().and_then(|n| n.get(&h)); o.extend((h as i64).to_le_bytes()); o.extend(unsafe { owner(h as HWND) }.to_le_bytes()); o.extend((w.contains(&h) as u32).to_le_bytes()); let (x, y) = p.map_or((0, 0), |p| (p.w, p.h)); o.extend((x as u32).to_le_bytes()); o.extend((y as u32).to_le_bytes()); if let Some(p) = p { for c in &p.px { o.extend(c.to_le_bytes()); } } } o
+}
+type Mark = (isize, u32, bool, Option<Pic>);
+/// Whatever isn't whole ends it there.
+fn unpacked(b: &[u8]) -> Vec<Mark> {
+    let mut v = vec![]; let Some(mut b) = b.strip_prefix(MARKS.as_slice()) else { return v }; let four = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    while b.len() >= 24 && v.len() < 64 {
+        let h = (four(b, 0) as u64 | (four(b, 4) as u64) << 32) as isize; let (p, w, x, y) = (four(b, 8), four(b, 12) == 1, four(b, 16), four(b, 20)); b = &b[24..]; if x > 256 || y > 256 || (x == 0) != (y == 0) { return v; } let n = (x * y) as usize; if b.len() < n * 4 { return v; }
+        v.push((h, p, w, (n > 0).then(|| Pic { w: x as i32, h: y as i32, px: (0..n).map(|i| four(b, i * 4)).collect() }))); b = &b[n * 4..];
+    } v
+}
+/// What the one before knew, as far as those windows are still there and belong to the same program. Gives back who wants something.
+pub fn recall() -> Vec<isize> {
+    let v = std::fs::metadata(marks()).ok().filter(|m| m.len() < 20_000_000).and_then(|_| std::fs::read(marks()).ok()).map(|b| unpacked(&b)).unwrap_or_default(); let mut w = vec![]; let mut n = 0i64; let mut g = lock(&NOTES); let all = g.get_or_insert_with(HashMap::new);
+    for (h, p, wants, pic) in v { if p == 0 || unsafe { owner(h as HWND) } != p { continue; } n += 1; if wants { w.push(h); } if let Some(p) = pic { all.insert(h, Arc::new(p)); } } crate::log("recalled", &[n, w.len() as i64]); w
+}
+
 /// First of that name again. Whatever came to Windows' own meanwhile is asked for once more.
 unsafe fn stand(h: HWND) { unsafe { let c = wide("Shell_TrayWnd"); if FindWindowW(c.as_ptr(), null()) == h { if SECOND.load(SeqCst) && now() - TOLD.load(SeqCst) > (30_000.0 * crate::per_ms()) as i64 { SECOND.store(false, SeqCst); ask(); } return; } SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); SECOND.store(true, SeqCst); } }
 /// Asks every program to show its sign again, as Windows does after a new start of its taskbar.
@@ -131,7 +166,7 @@ pub fn begin(to: HWND, says: u32, size: i32, (x, y, w, h): (i32, i32, i32, i32))
         loop {
             // An Explorer that is still building its taskbar must not find ours by that name: its own would stay blank for ever, also when it is shown again
             // (measured: `box-test.py <name> bar`). So ours comes when Explorer's is finished, and goes the moment that Explorer ends.
-            let r = loop { let r = real(); if !r.is_null() && crate::bar::finished(r) { break r; } std::thread::sleep(Duration::from_millis(200)); };
+            let r = loop { let r = real(); if !r.is_null() && crate::bar::finished(r) { hold(); break r; } std::thread::sleep(Duration::from_millis(200)); };
             let mut p = 0; GetWindowThreadProcessId(r, &mut p); let lives = OpenProcess(PROCESS_SYNCHRONIZE, 0, p); if lives.is_null() { std::thread::sleep(Duration::from_secs(1)); continue; }
             // Never shown. The child is what some programs measure.
             let t = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, a.as_ptr(), null(), WS_POPUP, x, y, w, h, null_mut(), null_mut(), me, null()); if t.is_null() { CloseHandle(lives); return; } SetPropW(t, wide(OURS).as_ptr(), 1 as _); CreateWindowExW(0, b.as_ptr(), null(), WS_CHILD, (w - 300).max(0), 0, 300, h, t, null_mut(), me, null());
@@ -190,6 +225,13 @@ pub fn made(i: usize, pic: Arc<Pic>) -> Sign { Sign { name: format!("s{i}"), wnd
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn marks_outlive_an_end() {
+        let p = |n: i32| Pic { w: n, h: n, px: (0..(n * n) as u32).map(|i| i * 0x01010101).collect() }; let mut b = MARKS.to_vec(); for (h, o, w, q) in [(-5isize, 7u32, 1u32, Some(p(3))), (1 << 40, 9, 0, Some(p(2))), (11, 12, 1, None)] { b.extend((h as i64).to_le_bytes()); b.extend(o.to_le_bytes()); b.extend(w.to_le_bytes()); let s = q.as_ref().map_or(0, |q| q.w as u32); b.extend(s.to_le_bytes()); b.extend(s.to_le_bytes()); if let Some(q) = q { for c in q.px { b.extend(c.to_le_bytes()); } } }
+        assert_eq!(unpacked(&b), vec![(-5, 7, true, Some(p(3))), (1 << 40, 9, false, Some(p(2))), (11, 12, true, None)]);
+        // Cut anywhere, or made up: never more than what is whole, and no end of the program.
+        for n in 0..b.len() { assert!(unpacked(&b[..n]).len() < 3); } let mut big = b.clone(); big[20..24].copy_from_slice(&u32::MAX.to_le_bytes()); assert!(unpacked(&big).is_empty()); assert!(unpacked(b"something else").is_empty());
+    }
     fn note(id: u32, flags: u32) -> Note { let mut n: Note = unsafe { std::mem::zeroed() }; n.wnd = 7; n.id = id; n.flags = flags; n.call = 0x8001; n.icon = 5; n.tip[0] = b'x' as u16; n }
     #[test]
     fn what_is_said_before_anybody_listens_blocks_nothing() { news(); assert!(!SAID.load(SeqCst)); }

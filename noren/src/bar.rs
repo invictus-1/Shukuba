@@ -10,6 +10,8 @@ use windows_sys::Win32::{Foundation::*, Globalization::*, Graphics::{Dwm::*, Gdi
 pub const FLAG: &str = "--bar"; pub const RUN: &str = "--bar-run";
 /// How high an island is, how far apart its icons stand, and how large they are. In points.
 const HIGH: f32 = 44.0; const STEP: f32 = 46.0; const FACE: f32 = 28.0; const PAD: f32 = 6.0; /** The rod's look: as high as the room Windows keeps free, and the rod itself. */ const ROOM: f32 = 48.0; const WOOD: f32 = 5.0;
+/// A program carried over from the menu: first what it is, by WM_COPYDATA, then where the mouse is, that it left, or that it was put down.
+pub const GUEST: usize = 0x4e6f; pub const HELD: u32 = WM_APP + 30; pub const GONE: usize = 0; pub const OVER_IT: usize = 1; pub const PUT: usize = 2;
 const NEWS: u32 = WM_APP + 1; /** Somebody wants Windows' own back. */ const LEAVE: u32 = WM_APP + 2; /** Signs, sound, network or progress changed. */ const SIGNS: u32 = WM_APP + 3; /** The watcher asks whether it still works. Answering alone isn't enough: one that goes in circles does that too. */ const BEAT: u32 = WM_APP + 4; /** Windows says that icons are others now. */ const FACES: u32 = WM_APP + 9; const REFACE: usize = 21; const RENAMED: usize = 22; /** Some windows may wear another picture now. */ const CLOTHED: usize = 23; static DRESSED: Mutex<Vec<isize>> = Mutex::new(vec![]); /** Whose picture comes from their window, not from their file. */ static WORN: Mutex<Vec<String>> = Mutex::new(vec![]); static NAMED: AtomicBool = AtomicBool::new(false); const TICK: usize = 1; /** Whether the mouse is at the lower edge, while the bar is away under a maximised window. */ const EDGE: usize = 25; /** A moment after signs changed. */ const SIGNED: usize = 24; /** The pinned ones came later. */ const PINS: u32 = WM_APP + 10; static LATER: Mutex<Option<Vec<(String, App)>>> = Mutex::new(None); /** Not there yet: until then the list isn't written. */ static WAITS: AtomicBool = AtomicBool::new(false); /** The mouse rested; is it still there? */ const REST: usize = 2; const AWAY: usize = 3; const RESTED: u32 = 350; /** A cloth comes down, for so many milliseconds. */ const FALL: usize = 4; /** So long the pictures stay when the mouse left and comes no nearer to them; and so long it may stop on another icon on its way there. */ const STAYS: f64 = 350.0; const PAUSE: u32 = 200; /** Nothing is in front. Still? */ const LOST: usize = 6; const SECOND: usize = 7; /** The desktop's picture changed: a moment later Windows has its copy ready. */ const HUNG: usize = 8; /** The glass is worked out. */ const PAPER: u32 = WM_APP + 5; const FALLS: f64 = 170.0;
 /// The look: over the whole width with cloths on it, the same with the wooden rod they hang from, or two islands.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -181,7 +183,7 @@ const MUTE: &str = "M4 9h4l5-4v14l-5-4h-4zM16 10l5 5M21 10l-5 5"; const QUIET: &
 /// Whether our taskbar is there and wants to hear of Windows + T and Windows + B. For the listener for the keyboard: it takes no time.
 pub fn walks() -> bool { unsafe { let c = wide(&class()); let mark = wide(WALKS); let mut h = null_mut(); for _ in 0..24 { h = FindWindowExW(null_mut(), h, c.as_ptr(), null()); if h.is_null() { return false; } if !GetPropW(h, mark.as_ptr()).is_null() { return true; } } false } }
 const WALKS: &str = "Noren walks"; /** It was asked to end. Bringing Windows' own back can take seconds, and it answers nobody meanwhile: that is no fault. */ const LEAVES: &str = "Noren leaves";
-fn class() -> String { crate::class().replacen("Noren-", "NorenBar-", 1) }
+pub fn class() -> String { crate::class().replacen("Noren-", "NorenBar-", 1) }
 fn owner(h: HWND) -> u32 { let mut p = 0; unsafe { GetWindowThreadProcessId(h, &mut p); } p }
 /// Windows' own: the one of the first screen, then those of the others. Never our window that goes by the same name.
 fn bars() -> Vec<HWND> { let mut v = vec![]; for c in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] { let c = wide(c); let mut h = null_mut(); while v.len() < 16 { h = unsafe { FindWindowExW(null_mut(), h, c.as_ptr(), null()) }; if h.is_null() { break; } if !signs::ours(h) { v.push(h); } } } v }
@@ -217,22 +219,31 @@ fn bring_back_in(most: Duration) { OVER.store(true, SeqCst); button::back(); let
 pub fn rescue() { if !mark().exists() { return; } unsafe { let m = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(&format!("Local\\{}-bar-door", crate::class())).as_ptr()); if !m.is_null() { CloseHandle(m); return; } } bring_back(); }
 unsafe extern "system" fn its(h: HWND, l: LPARAM) -> i32 { unsafe { let f = &mut *(l as *mut (u32, HWND)); let mut c = [0u16; 10]; let n = GetClassNameW(h, c.as_mut_ptr(), 10).max(0) as usize; if owner(h) == f.0 && String::from_utf16_lossy(&c[..n]).starts_with("NorenBar-") { f.1 = h; 0 } else { 1 } } }
 
+/// Whether a watcher is there.
+fn watched() -> bool { unsafe { let m = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(&format!("Local\\{}-bar-door", crate::class())).as_ptr()); if m.is_null() { return false; } CloseHandle(m); true } }
+/// By the doorman, at its very start: the taskbar doesn't wait for the menu, which reads every program first (13 seconds after signing in, and Discord had come meanwhile).
+/// Until ours stands, programs find no row at all.
+pub fn first_of_all() { if !wanted() { return; } if !watched() { begin(); } std::thread::spawn(|| { let t = Instant::now(); while t.elapsed() < Duration::from_secs(90) { if !wanted() { break; } if signs::led() { return; } signs::hold(); std::thread::sleep(Duration::from_millis(50)); } signs::unlead_all(); }); }
+/// By the menu: only if nobody did it yet.
+pub fn begin_once() { if !watched() { begin(); } }
+/// How long it may be silent. A restore point of Windows holds up the disk for some seconds, and a taskbar that was only waiting was ended for it.
+const SILENCE: Duration = Duration::from_secs(15);
 /// The watcher's whole life.
 pub fn watch(kept: bool) { unsafe {
     // Switched off and on again at once, the one before is still ending. On a busy PC that takes a while; one that hangs is ended by its watcher after about twenty seconds. Whoever waits goes as soon as the switch is off.
     let t = Instant::now(); while !door::first("bar-door") { if !kept || !wanted() || t.elapsed() > Duration::from_secs(40) { return; } std::thread::sleep(Duration::from_millis(100)); } let me = std::env::current_exe().unwrap_or_default(); let mut ended: Vec<Instant> = vec![];
     loop {
-        if kept && !wanted() { return; }
-        let Ok(mut p) = std::os::windows::process::CommandExt::creation_flags(std::process::Command::new(&me).args([RUN, &std::process::id().to_string(), if kept { KEPT } else { "" }]), ABOVE_NORMAL_PRIORITY_CLASS).spawn() else { bring_back(); return }; let since = Instant::now(); let mut silent = 0; let mut its_own: HWND = null_mut(); let mut leaves: Option<Instant> = None;
+        if kept && !wanted() { signs::unlead_all(); return; }
+        let Ok(mut p) = std::os::windows::process::CommandExt::creation_flags(std::process::Command::new(&me).args([RUN, &std::process::id().to_string(), if kept { KEPT } else { "" }]), ABOVE_NORMAL_PRIORITY_CLASS).spawn() else { signs::AGAIN.store(false, SeqCst); bring_back(); return }; let since = Instant::now(); let mut heard = Instant::now(); let mut its_own: HWND = null_mut(); let mut leaves: Option<Instant> = None;
         let good = loop {
             if let Ok(Some(s)) = p.try_wait() { break s.success() || leaves.is_some(); } use std::os::windows::io::AsRawHandle; WaitForSingleObject(p.as_raw_handle() as _, 1000);
             let mut f: (u32, HWND) = (p.id(), its_own); /* Looked for once, not every second. */ if f.1.is_null() || IsWindow(f.1) == 0 || owner(f.1) != f.0 { f.1 = null_mut(); EnumWindows(Some(its), &mut f as *mut _ as LPARAM); its_own = f.1; } let mut r = 0; /* Its windows are there long before it listens, and right after signing in everything is slow. */ let ok = if since.elapsed() < Duration::from_secs(15) { true } else if f.1.is_null() { false } else { SendMessageTimeoutW(f.1, BEAT, 0, 0, SMTO_BLOCK, 2000, &mut r) != 0 && r == 1 };
             // One that was asked to end isn't started again, however it ends.
             if leaves.is_none() && !f.1.is_null() && !GetPropW(f.1, wide(LEAVES).as_ptr()).is_null() { leaves = Some(Instant::now()); }
             if let Some(t) = leaves { if t.elapsed() > Duration::from_secs(8) { let _ = p.kill(); let _ = p.wait(); break true; } continue; }
-            silent = if ok { 0 } else { silent + 1 }; if silent >= 2 { let _ = p.kill(); let _ = p.wait(); break false; }
+            if ok { heard = Instant::now(); } else if heard.elapsed() > SILENCE { let _ = p.kill(); let _ = p.wait(); break false; }
         };
-        crate::log("bar ended", &[now() as i64, std::process::id() as i64, good as i64, since.elapsed().as_millis() as i64]); bring_back(); if good { return; } ended.push(Instant::now()); ended.retain(|t| t.elapsed().as_secs() < 120); if ended.len() >= 3 { set(false); tell("gave up"); return; } tell("ended"); std::thread::sleep(Duration::from_millis(300));
+        crate::log("bar ended", &[now() as i64, std::process::id() as i64, good as i64, since.elapsed().as_millis() as i64]); if !good { ended.push(Instant::now()); ended.retain(|t| t.elapsed().as_secs() < 120); } signs::AGAIN.store(!good && ended.len() < 3, SeqCst); bring_back(); if good { return; } if ended.len() >= 3 { set(false); tell("gave up"); return; } tell("ended"); std::thread::sleep(Duration::from_millis(300));
     }
 } }
 
@@ -247,7 +258,7 @@ impl Win {
     }
 }
 /// The left button went down on something that can be moved. `on`: it is being moved, not just clicked. `was`: how the programs stood before.
-struct Drag { what: Carry, from: (i32, i32), on: bool, was: Vec<String> }
+struct Drag { what: Carry, from: (i32, i32), on: bool, was: Vec<String>, /** It comes from the menu: the program, and how often the mouse button was found up since. */ guest: Option<(App, u8)> }
 struct All { drag: Option<Drag>, /** The picture that goes along with the mouse, and its half. */ ghost: (HWND, i32), /** What lies on each screen's desktop, how often that was asked, and when Windows' copy of it was made. */ papers: Vec<(isize, Paper)>, count: u64, copied: Option<SystemTime>, bar: Bar, wins: Vec<Win>, pins: Vec<(String, App)>, known: HashMap<isize, (String, App)>, hook: u32, made: u32, over: isize, peek: Option<Peek>, moves: bool, /** Who was in front when the box opened. */ front: isize, /** When the curtains moved last. */ fell: i64, /** Since when nothing is in front. */ lost: i64, /** Where the mouse was a moment ago, on the taskbar. */ trail: Vec<(i64, i32, i32)>, /** Who was in front when somebody began to walk with the keyboard. */ walk: isize, /** When it left the pictures or came nearer last, and how far it was then. */ left: (i64, i32), /** What it is about, and on which screen. */ about: Option<(isize, Act)>, set: Option<SystemTime>, /** Whose picture was asked for since it stands there. */ asked: HashSet<String>, /** The pictures there were. */ pics: HashMap<String, Arc<Pic>> }
 thread_local! { static ALL: RefCell<Option<All>> = const { RefCell::new(None) }; }
 fn with<T>(f: impl FnOnce(&mut All) -> T) -> Option<T> { ALL.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f))) }
@@ -317,7 +328,7 @@ fn look() -> bool { if dragged() { return false; } unsafe {
         a.known.extend(new); let mut open = vec![]; for h in &v { if let Some(p) = a.known.get(h) { open.push((*h, p.0.clone(), p.1.clone())); } }
         let new = arrange(&a.bar.items, &a.pins, &open); let front = if v.contains(&f) { f } else if a.wins.iter().any(|w| w.h as isize == f) { a.bar.front } else { 0 };
         // While one window makes room for another, Windows has none in front for a moment. Only when that lasts is it meant.
-        let front = if front != 0 || !v.contains(&a.bar.front) || a.lost != 0 && now() - a.lost > (120.0 * crate::per_ms()) as i64 { a.lost = 0; front } else { if a.lost == 0 { a.lost = now(); SetTimer(a.wins[0].h, LOST, 140, None); } a.bar.front }; a.bar.wants.retain(|w| *w != front && v.contains(w));
+        let front = if front != 0 || !v.contains(&a.bar.front) || a.lost != 0 && now() - a.lost > (120.0 * crate::per_ms()) as i64 { a.lost = 0; front } else { if a.lost == 0 { a.lost = now(); SetTimer(a.wins[0].h, LOST, 140, None); } a.bar.front }; a.bar.wants.retain(|w| *w != front && v.contains(w)); signs::wanting(a.bar.wants.iter());
         let shape = |i: &[Item]| i.iter().map(|x| (x.id.clone(), x.pinned, x.wins.clone())).collect::<Vec<_>>(); let mut counts = HashMap::new(); for i in &new { let n = i.wins.iter().map(|w| signs::count(&peek::title(*w), &i.app.name)).max().unwrap_or(0); if n > 0 { counts.insert(i.id.clone(), n); } } let changed = counts != a.bar.counts || front != a.bar.front || shape(&new) != shape(&a.bar.items); if changed { crate::log("bar items", &[new.len() as i64, new.iter().filter(|i| i.pinned).count() as i64, new.iter().filter(|i| !i.wins.is_empty()).count() as i64]); } a.bar.counts = counts; a.bar.items = new; pictured(&mut a.bar.items, &a.pics, &mut a.asked); if front != a.bar.front { a.bar.front = front; if a.bar.rod && a.moves { a.fell = now(); SetTimer(a.wins[0].h, FALL, 10, None); } else { a.bar.sway(1.0); } }
         // Pictures that are missing are fetched by others: nothing here waits for a drive.
         let px = a.wins.first().map_or(28, |w| w.cv.px(FACE)); let need: Vec<(String, App, isize)> = a.bar.items.iter().filter(|i| !a.asked.contains(&i.id)).map(|i| (i.id.clone(), App { pic: None, ..i.app.clone() }, i.wins.first().copied().unwrap_or(0))).collect(); if !need.is_empty() { let to = a.wins.first().map_or(0, |w| w.h as isize); for n in &need { a.asked.insert(n.0.clone()); } std::thread::spawn(move || {
@@ -427,7 +438,7 @@ fn sorted(a: &mut All) { let All { pins, bar, .. } = a; pins.sort_by_key(|p| bar
 fn dragged() -> bool { with(|a| a.drag.as_ref().is_some_and(|d| d.on)).unwrap_or(false) }
 /// From here on the mouse is heard wherever it goes, until the button is let go.
 unsafe fn take_up(h: HWND, u: Option<Act>) { unsafe {
-    let mut p = POINT { x: 0, y: 0 }; GetCursorPos(&mut p); /* An older Esc isn't meant. A short one while the hand rests still counts at its next move, or when it lets go. */ GetAsyncKeyState(VK_ESCAPE as i32); if with(|a| { let what = match u { Some(Act::Item(i)) => a.bar.items.get(i).map(|x| Carry::Item(x.id.clone())), Some(Act::Sign(i)) => a.bar.signs.get(i).map(|s| Carry::Sign(s.key())), _ => None }; a.drag = what.map(|what| Drag { what, from: (p.x, p.y), on: false, was: a.bar.items.iter().map(|i| i.id.clone()).collect() }); a.drag.is_some() }).unwrap_or(false) { SetCapture(h); }
+    let mut p = POINT { x: 0, y: 0 }; GetCursorPos(&mut p); /* An older Esc isn't meant. A short one while the hand rests still counts at its next move, or when it lets go. */ GetAsyncKeyState(VK_ESCAPE as i32); if with(|a| { let what = match u { Some(Act::Item(i)) => a.bar.items.get(i).map(|x| Carry::Item(x.id.clone())), Some(Act::Sign(i)) => a.bar.signs.get(i).map(|s| Carry::Sign(s.key())), _ => None }; a.drag = what.map(|what| Drag { what, from: (p.x, p.y), on: false, was: a.bar.items.iter().map(|i| i.id.clone()).collect(), guest: None }); a.drag.is_some() }).unwrap_or(false) { SetCapture(h); }
 } }
 /// The mouse moved with the button down. False: nothing is carried, or not far enough yet to be meant.
 unsafe fn carry(h: HWND, w: WPARAM) -> bool { unsafe {
@@ -448,21 +459,54 @@ fn aim(x: i32, y: i32) -> (bool, bool) { with(|a| { let All { bar, wins, drag, .
             if x >= more.right() { (bar.put_sign(*key, true, ((x - more.right()) as f32 / (SIGN * w.cv.scale)) as usize), false) } else if x >= more.x { let was = bar.signs.iter().any(|s| s.key() == *key && s.shown); (was && bar.put_sign(*key, false, usize::MAX), !bar.open) } else { (false, false) }
         }
     } }).unwrap_or((false, false)) }
+/// Puts a square picture on a layered window, its middle at `m`.
+pub unsafe fn float(h: HWND, p: &Pic, m: POINT) { unsafe {
+    let s = p.w;
+    let mut f: BITMAPINFO = std::mem::zeroed(); f.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: s, biHeight: -s, biPlanes: 1, biBitCount: 32, ..std::mem::zeroed() }; let mut bits = null_mut(); let dc = CreateCompatibleDC(null_mut()); let b = CreateDIBSection(dc, &f, DIB_RGB_COLORS, &mut bits, null_mut(), 0); if b.is_null() { DeleteDC(dc); return; }
+    let n = p.px.len().min((s * s) as usize); std::ptr::copy_nonoverlapping(p.px.as_ptr(), bits as *mut u32, n); let old = SelectObject(dc, b as _); let bl = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 235, AlphaFormat: AC_SRC_ALPHA as u8 };
+    UpdateLayeredWindow(h, null_mut(), &POINT { x: m.x - s / 2, y: m.y - s / 2 }, &SIZE { cx: s, cy: s }, dc, &POINT { x: 0, y: 0 }, 0, &bl, ULW_ALPHA); SelectObject(dc, old); DeleteObject(b as _); DeleteDC(dc);
+} }
 /// Its picture, on a window of its own that no click ever meets.
 unsafe fn ghost() { unsafe {
     let Some((p, s)) = with(|a| { let (w, bar) = (&a.wins[0], &a.bar); match bar.carry.as_ref()? { Carry::Item(id) => Some((bar.items.iter().find(|i| i.id == *id)?.app.pic.clone()?, w.cv.px(FACE + 4.0))), Carry::Sign(k) => Some((bar.signs.iter().find(|s| s.key() == *k)?.pic.clone()?, w.cv.px(FINE + 4.0))) } }).flatten() else { return }; let p = if p.w == s { Pic { w: p.w, h: p.h, px: p.px.clone() } } else { apps::shrink(&p, s) };
     let h = with(|a| a.ghost.0).unwrap_or(null_mut()); let h = if h.is_null() { CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT, wide(&class()).as_ptr(), wide("Noren").as_ptr(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), GetModuleHandleW(null()), null()) } else { h }; if h.is_null() { return; } with(|a| a.ghost = (h, s / 2));
-    let mut f: BITMAPINFO = std::mem::zeroed(); f.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: s, biHeight: -s, biPlanes: 1, biBitCount: 32, ..std::mem::zeroed() }; let mut bits = null_mut(); let dc = CreateCompatibleDC(null_mut()); let b = CreateDIBSection(dc, &f, DIB_RGB_COLORS, &mut bits, null_mut(), 0); if b.is_null() { DeleteDC(dc); return; }
-    let n = p.px.len().min((s * s) as usize); std::ptr::copy_nonoverlapping(p.px.as_ptr(), bits as *mut u32, n); let old = SelectObject(dc, b as _); let mut m = POINT { x: 0, y: 0 }; GetCursorPos(&mut m); let bl = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 235, AlphaFormat: AC_SRC_ALPHA as u8 };
-    UpdateLayeredWindow(h, null_mut(), &POINT { x: m.x - s / 2, y: m.y - s / 2 }, &SIZE { cx: s, cy: s }, dc, &POINT { x: 0, y: 0 }, 0, &bl, ULW_ALPHA); SelectObject(dc, old); DeleteObject(b as _); DeleteDC(dc);
+    let mut m = POINT { x: 0, y: 0 }; GetCursorPos(&mut m); float(h, &p, m);
 } }
 /// Put down, or let go with nothing changed. False: nothing was carried, so it was a click.
 unsafe fn drop_it(put: bool) -> bool { unsafe {
     let Some(d) = with(|a| a.drag.take()).flatten() else { return false }; if !d.on { return false; } let put = put && GetAsyncKeyState(VK_ESCAPE as i32) == 0; let g = with(|a| a.ghost.0).unwrap_or(null_mut()); if !g.is_null() { ShowWindow(g, SW_HIDE); }
-    with(|a| { a.bar.carry = None; match (&d.what, put) { (Carry::Item(_), true) => sorted(a), (Carry::Item(_), false) => a.bar.items.sort_by_key(|i| d.was.iter().position(|w| *w == i.id)), (Carry::Sign(_), true) => signs::keep(a.bar.signs.iter().map(|s| (s.name.clone(), s.shown)).collect()), _ => {} } a.bar.signs = signs::all(); a.front = GetForegroundWindow() as isize; });
+    // One from the menu is pinned with this. Not put down, it goes again with the next look.
+    if let (Some((app, _)), Carry::Item(id), true) = (&d.guest, &d.what, put) { let new = who::lasting(id, app); with(|a| if !a.pins.iter().any(|p| p.0 == *id) { a.pins.push((id.clone(), new)); }); }
+    with(|a| { a.bar.carry = None; match (&d.what, put) { (Carry::Item(_), true) => sorted(a), (Carry::Item(_), false) => { if d.guest.is_some() { a.bar.items.retain(|i| d.was.contains(&i.id)); } a.bar.items.sort_by_key(|i| d.was.iter().position(|w| *w == i.id)); } (Carry::Sign(_), true) => signs::keep(a.bar.signs.iter().map(|s| (s.name.clone(), s.shown)).collect()), _ => {} } a.bar.signs = signs::all(); a.front = GetForegroundWindow() as isize; });
     // The button that was held isn't a click elsewhere, and Esc was meant for this alone.
     for k in [VK_LBUTTON, VK_RBUTTON, VK_ESCAPE] { GetAsyncKeyState(k as i32); } look(); place(); film(); crate::log("dropped", &[put as i64]); true
 } }
+
+/// What the menu asks about a program, or wants done with it, as "key, tab, name". 0: no answer, or it can't stand here. Otherwise 1, and 2 if it is pinned.
+const HAS: usize = 0x4e70; const PIN: usize = 0x4e71; const UNPIN: usize = 0x4e72;
+unsafe fn guest(from: HWND, l: LPARAM) -> LRESULT { unsafe {
+    if l == 0 || WAITS.load(SeqCst) || with(|a| a.drag.is_some() || a.wins.is_empty()).unwrap_or(true) { return 0; } let mut b = [0u16; 80]; let n = GetClassNameW(from, b.as_mut_ptr(), 80).max(0) as usize; if String::from_utf16_lossy(&b[..n]) != crate::class() { return 0; }
+    let c = &*(l as *const windows_sys::Win32::System::DataExchange::COPYDATASTRUCT); if !(GUEST..=UNPIN).contains(&c.dwData) || c.lpData.is_null() || c.cbData > 65536 { return 0; } let v: Vec<u16> = (0..c.cbData as usize / 2).map(|i| (c.lpData as *const u16).add(i).read_unaligned()).collect(); let s = String::from_utf16_lossy(&v);
+    let Some(app) = s.split_once('\t').and_then(|(k, n)| who::app(k, n)) else { return 0 }; let id = Who::new().pin(&app).unwrap_or_else(|| id_of(&app.how, &app.key)); let there = with(|a| a.pins.iter().any(|p| p.0 == id)).unwrap_or(false);
+    if c.dwData != GUEST { if c.dwData != HAS && (c.dwData == PIN) != there { pin(&id, &app, !there); return 1 + !there as LRESULT; } return 1 + there as LRESULT; } shut(); GetAsyncKeyState(VK_ESCAPE as i32); GetAsyncKeyState(VK_LBUTTON as i32);
+    with(|a| { let was: Vec<String> = a.bar.items.iter().map(|i| i.id.clone()).collect(); if !was.contains(&id) { a.bar.items.push(Item { id: id.clone(), app: app.clone(), pinned: false, wins: vec![] }); } a.bar.hot = None; a.bar.down = None; a.bar.carry = Some(Carry::Item(id.clone())); a.drag = Some(Drag { what: Carry::Item(id), from: (0, 0), on: true, was, guest: Some((app, 0)) }); }); place(); crate::log("guest", &[now()]); 1
+} }
+/// Pins it behind the others, or takes it off. One that is open stays until it is closed.
+fn pin(id: &str, app: &App, on: bool) { let new = who::lasting(id, app); with(|a| { if on { a.pins.push((id.into(), new)); } else { a.pins.retain(|p| p.0 != id); } sorted(a); }); look(); place(); }
+/// The menu's side of it. None: our taskbar isn't there, and Windows' own lets nobody pin. It may be busy, and a right-click doesn't wait for long.
+fn ask_about(what: usize, key: &str, name: &str, ms: u32) -> Option<isize> { if cfg!(test) || !wanted() { return None; } unsafe {
+    let (h, from) = (FindWindowW(wide(&class()).as_ptr(), null()), FindWindowW(wide(&crate::class()).as_ptr(), null())); if h.is_null() || from.is_null() { return None; } let v: Vec<u16> = format!("{key}\t{name}").encode_utf16().collect(); let t = now();
+    let c = windows_sys::Win32::System::DataExchange::COPYDATASTRUCT { dwData: what, cbData: v.len() as u32 * 2, lpData: v.as_ptr() as _ }; let mut r = 0usize; let ok = SendMessageTimeoutW(h, WM_COPYDATA, from as WPARAM, &c as *const _ as LPARAM, SMTO_ABORTIFHUNG | SMTO_BLOCK, ms, &mut r) != 0; crate::log("asked", &[what as i64, r as i64, ((now() - t) as f64 / crate::per_ms() * 1000.0) as i64]); Some(if ok { r as isize } else { 0 })
+} }
+/// Whether it is pinned there. Without an answer it counts as not: pinning it twice does nothing.
+pub fn has(key: &str, name: &str) -> Option<bool> { ask_about(HAS, key, name, 150).map(|r| r == 2) }
+/// True if it is as wanted now.
+pub fn pinned(key: &str, name: &str, on: bool) -> bool { ask_about(if on { PIN } else { UNPIN }, key, name, 2000) == Some(1 + on as isize) }
+fn guested() -> bool { with(|a| a.drag.as_ref().is_some_and(|d| d.guest.is_some())).unwrap_or(false) }
+/// Where the menu's hand is now, or what became of it.
+unsafe fn held(w: usize, x: i32, y: i32) { unsafe { if !guested() { return; } match w { OVER_IT => if aim(x, y).0 { place(); }, PUT => { aim(x, y); drop_it(true); } _ => { drop_it(false); } } } }
+/// The menu ended with a program in hand: nobody says so. Twice in a row without a button down is enough.
+unsafe fn forgotten() { unsafe { let up = GetAsyncKeyState(VK_LBUTTON as i32) >= 0 && GetAsyncKeyState(VK_RBUTTON as i32) >= 0; if with(|a| a.drag.as_mut().and_then(|d| d.guest.as_mut()).is_some_and(|g| { g.1 = if up { g.1 + 1 } else { 0 }; g.1 > 2 })).unwrap_or(false) { drop_it(false); } } }
 
 /// Its own messages.
 unsafe fn peeked(h: HWND, m: u32, x: i32, y: i32) -> Option<LRESULT> { unsafe {
@@ -485,13 +529,14 @@ fn press(i: usize, hand: Hand) { if let Some(k) = with(|a| a.bar.signs.get(i).ma
 /// Opens or shuts the box of the signs.
 unsafe fn boxes(on: bool) { unsafe { if !on || !with(|a| a.bar.open).unwrap_or(false) { STAYS_OPEN.store(false, SeqCst); } let Some(first) = with(|a| (a.bar.open != on).then(|| { a.bar.open = on; for w in a.wins.iter_mut().filter(|w| w.isle == Isle::Box) { w.shown = false; } a.front = GetForegroundWindow() as isize; a.wins[0].h })).flatten() else { return };
     for k in [VK_LBUTTON, VK_RBUTTON, VK_ESCAPE] { GetAsyncKeyState(k as i32); } if on { SetTimer(first, BOX, 40, None); } else { KillTimer(first, BOX); } shut();
-    /* The keyboard was in it: back to its arrow. */ if !on && with(|a| matches!(a.bar.ring, Some(Act::Sign(i)) if a.bar.signs.get(i).is_some_and(|s| !s.shown))).unwrap_or(false) { stand(Some(Act::More)); } place(); film(); crate::log("box", &[on as i64]);
+    /* The keyboard was in it: back to its arrow. */ if !on && with(|a| matches!(a.bar.ring, Some(Act::Sign(i)) if a.bar.signs.get(i).is_some_and(|s| !s.shown))).unwrap_or(false) { stand(Some(Act::More)); } place(); film(); crate::log("box", &[on as i64, GetForegroundWindow() as i64, now()]);
 } }
 /// Somebody asked a sign in the box for its menu. That menu is a window in front, with many programs: the box stays for it, until a click elsewhere.
 static STAYS_OPEN: AtomicBool = AtomicBool::new(false);
 /// Whether the box has done its work: a click elsewhere, Esc, or another window came to the front. The menu of a sign belongs to an unseen window, and leaves it there.
 unsafe fn elsewhere() -> bool { unsafe {
-    let ours = with(|a| a.wins.iter().any(|w| peek::under_mouse(w.h))).unwrap_or(true); let hit = [VK_LBUTTON, VK_RBUTTON].iter().fold(false, |b, k| (GetAsyncKeyState(*k as i32) != 0) | b); if hit && !ours || GetAsyncKeyState(VK_ESCAPE as i32) != 0 { return true; }
+    let ours = with(|a| a.wins.iter().any(|w| peek::under_mouse(w.h))).unwrap_or(true); let hit = [VK_LBUTTON, VK_RBUTTON].iter().fold(false, |b, k| (GetAsyncKeyState(*k as i32) != 0) | b); /* While the keyboard is in the box, Esc comes to its window. Heard here as well it counted twice on a busy PC: the box was shut, and the taskbar left at once. */ let keys = with(|a| a.bar.ring.is_some() && a.wins.iter().any(|w| w.h == GetForegroundWindow())).unwrap_or(false);
+    if hit && !ours || GetAsyncKeyState(VK_ESCAPE as i32) != 0 && !keys { return true; }
     if STAYS_OPEN.load(SeqCst) { return false; } let f = GetForegroundWindow(); let mut r: RECT = std::mem::zeroed(); with(|a| a.front).is_some_and(|x| x != f as isize) && !f.is_null() && IsWindowVisible(f) != 0 && GetWindowRect(f, &mut r) != 0 && r.right - r.left > 40 && r.bottom - r.top > 40
 } }
 unsafe fn does(h: HWND, a: Act, again: bool) { unsafe { if !matches!(a, Act::More | Act::Sign(_)) { boxes(false); } match a {
@@ -513,9 +558,11 @@ unsafe fn walk(signs: bool) { unsafe {
 } }
 unsafe fn film_and_place() { place(); film(); }
 /// Over, and `back`: to the window there was before.
-unsafe fn walked(back: bool) { unsafe { let Some(was) = with(|a| a.bar.ring.take().map(|_| std::mem::take(&mut a.walk))).flatten() else { return }; if back && was != 0 && IsWindow(was as HWND) != 0 { SetForegroundWindow(was as HWND); } film_and_place(); crate::log("walked", &[back as i64]); } }
+unsafe fn walked(back: bool) { unsafe { let Some(was) = with(|a| a.bar.ring.take().map(|_| if back { std::mem::take(&mut a.walk) } else { a.walk })).flatten() else { return }; if back && was != 0 && IsWindow(was as HWND) != 0 && SetForegroundWindow(was as HWND) == 0 { /* Refused: the keys would go nowhere. */ SwitchToThisWindow(was as HWND, 1); } film_and_place(); crate::log("walked", &[back as i64, was as i64, GetForegroundWindow() as i64, now()]); } }
 /// A key while the keyboard is on the taskbar. False: not one of ours.
 unsafe fn pressed(h: HWND, k: u16) -> bool { unsafe {
+    // Something came in front for a moment and went again: Windows gives the front back to the taskbar, and the walk is over. Esc leads back all the same.
+    if k == VK_ESCAPE && with(|a| a.bar.ring.is_none()).unwrap_or(false) { let was = with(|a| std::mem::take(&mut a.walk)).unwrap_or(0) as HWND; if was.is_null() || IsWindow(was) == 0 { return false; } if SetForegroundWindow(was) == 0 { SwitchToThisWindow(was, 1); } return true; }
     let Some((at, v, open)) = with(|a| a.bar.ring.map(|r| (r, ways(a), a.bar.open))).flatten() else { return false }; let shift = GetKeyState(VK_SHIFT as i32) < 0; let n = v.len(); let i = v.iter().position(|x| x.1 == at); let boxed = open && i.is_some_and(|i| v.iter().all(|x| x.0 == v[i].0) && matches!(at, Act::Sign(_)));
     let go = |to: usize| { stand(v.get(to).map(|x| x.1)); place(); }; if n == 0 { return false; } let i = i.unwrap_or(0);
     match k {
@@ -570,7 +617,7 @@ unsafe fn right(h: HWND, a: Option<Act>) { unsafe {
     let mut p = POINT { x: 0, y: 0 }; GetCursorPos(&mut p); if let Some(x) = with(|x| { let w = x.wins.iter().find(|w| w.h == h)?; x.bar.ring.filter(|r| Some(*r) == a).and_then(|r| w.spots.iter().find(|s| s.1 == r)).map(|s| w.at.0 + s.0.x) }).flatten() { p.x = x; } let mut b: RECT = std::mem::zeroed(); if GetWindowRect(h, &mut b) != 0 { p.y = b.top - 6; } crate::theirs::dark(); SetForegroundWindow(h); let n = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, p.x, p.y, 0, h, null()); PostMessageW(h, WM_NULL, 0, 0); DestroyMenu(m); for b in kept { DeleteObject(b as _); }
     match (n, it) {
         (200.., _) => if let Some(w) = flat.get(n as usize - 200).cloned() { AllowSetForegroundWindow(u32::MAX); std::thread::spawn(move || if !crate::jumps::start(&w) { tell("start"); }); }, (100..=199, Some(it)) => if let Some(w) = it.wins.get(n as usize - 100) { to_front(*w as HWND); }, (1, Some(it)) => { std::thread::spawn(move || { let _ = launch::start(&it.app.how, false); }); } (5, Some(it)) => { std::thread::spawn(move || if launch::start(&it.app.how, true).is_err() { tell("start"); }); } (3, Some(it)) => { std::thread::spawn(move || { let _ = launch::show(&it.app.how); }); }
-        (4, Some(it)) => for w in it.wins { PostMessageW(w as HWND, WM_CLOSE, 0, 0); }, (2, Some(it)) => { let new = who::lasting(&it.id, &it.app); with(|a| { if it.pinned { a.pins.retain(|p| p.0 != it.id); } else { a.pins.push((it.id.clone(), new)); } sorted(a); }); look(); place(); }
+        (4, Some(it)) => for w in it.wins { PostMessageW(w as HWND, WM_CLOSE, 0, 0); }, (2, Some(it)) => pin(&it.id, &it.app, !it.pinned),
         (10, _) => { std::thread::spawn(|| { let _ = launch::shell("taskmgr.exe", false); }); } (11, _) => { std::thread::spawn(|| { let _ = launch::run(&std::env::current_exe().unwrap_or_default().to_string_lossy(), crate::SETTINGS); }); } (12, _) => { set(false); PostQuitMessage(0); }
         (90..=92, None) if a == Some(Act::Music) => music::ask([music::Do::Back, music::Do::Turn, music::Do::Next][n as usize - 90]),
         (20..=99, None) => if let Some(p) = offers(a).get(n as usize - 20).and_then(|o| PAGES.iter().find(|p| p.name == *o)) { std::thread::spawn(|| { if launch::shell(&pages::target(p), false).is_err() { tell("start"); } }); }, _ => {}
@@ -587,18 +634,19 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         if m == hook && m != 0 { if matches!(w & 0x7fff, 4 | 8) { tongue::stir(); }
             // Only a title is another one. Some programs do that many times a second, and it hardly ever matters here: one look for all of them.
             if w == 6 { { let mut d = DRESSED.lock().unwrap_or_else(|e| e.into_inner()); if d.is_empty() { SetTimer(with(|a| a.wins[0].h).unwrap_or(h), CLOTHED, 1000, None); } if !d.contains(&l) { d.push(l); } } if !NAMED.swap(true, SeqCst) { SetTimer(with(|a| a.wins[0].h).unwrap_or(h), RENAMED, 400, None); } return 0; }
-            if w & 0xffff == 0x8006 { let new = with(|a| a.bar.front != l && a.bar.wants.insert(l)).unwrap_or(false); if new { place(); } return 0; } if look() { place(); } film(); return 0; }
+            if w & 0xffff == 0x8006 { let new = with(|a| { let new = a.bar.front != l && a.bar.wants.insert(l); if new { signs::wanting(a.bar.wants.iter()); } new }).unwrap_or(false); if new { place(); } return 0; } if look() { place(); } film(); return 0; }
         if m == made && m != 0 { beside(); windows_own(false); return 0; }
     }
     match m {
         WM_HOTKEY => { walk(w == 2); return 0; }
+        WM_COPYDATA => return guest(w as HWND, l), HELD => { held(w, x, y); return 0; }
         WM_KEYDOWN | WM_SYSKEYDOWN if pressed(h, w as u16) => return 0,
-        WM_ACTIVATE if w & 0xffff == 0 => { if !with(|a| a.wins.iter().any(|w| w.h as isize == l)).unwrap_or(true) { walked(false); } }
+        WM_ACTIVATE if w & 0xffff == 0 => { crate::log("left", &[h as i64, l as i64, now()]); if !with(|a| a.wins.iter().any(|w| w.h as isize == l)).unwrap_or(true) { walked(false); } }
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT, WM_ERASEBKGND => return 1, WM_NCACTIVATE => return DefWindowProcW(h, m, 1, -1),
         WM_PAINT => { let mut p = std::mem::zeroed(); let d = BeginPaint(h, &mut p); with(|a| if let Some(w) = a.wins.iter_mut().find(|w| w.h == h) { let r = w.cv.full(); w.cv.onto(d, r); }); EndPaint(h, &p); return 0; }
         NEWS => { with(|a| for (id, p) in std::mem::take(&mut *POST.lock().unwrap_or_else(|e| e.into_inner())) { let p = Arc::new(p); a.pics.insert(id.clone(), p.clone()); for i in a.bar.items.iter_mut().filter(|i| i.id == id) { i.app.pic = Some(p.clone()); } }); place(); return 0; }
         BEAT => return (now() as u64 - BEATEN.load(SeqCst) < (4000.0 * crate::per_ms()) as u64) as LRESULT,
-        WM_TIMER if w == TICK => { BEATEN.store(now() as u64, SeqCst); if BY_SWITCH.load(SeqCst) && !wanted() { PostQuitMessage(0); return 0; } let mut new = tells(); if settings() { new = true; tells(); next_second(h); place(); for h in with(|a| a.wins.iter().map(|w| w.h).collect::<Vec<_>>()).unwrap_or_default() { dress(h); } } new |= look(); new |= screens(); beside(); windows_own(false); film(); if new { place(); }
+        WM_TIMER if w == TICK => { BEATEN.store(now() as u64, SeqCst); forgotten(); if BY_SWITCH.load(SeqCst) && !wanted() { PostQuitMessage(0); return 0; } let mut new = tells(); if settings() { new = true; tells(); next_second(h); place(); for h in with(|a| a.wins.iter().map(|w| w.h).collect::<Vec<_>>()).unwrap_or_default() { dress(h); } } new |= look(); new |= screens(); beside(); windows_own(false); film(); if new { place(); }
             // Pictures that change by themselves, by day or in turn: nobody says so.
             static BEATS: AtomicU64 = AtomicU64::new(0); if BEATS.fetch_add(1, SeqCst) % 20 == 19 && c::glass() { let at = paper::changed(); if with(|a| a.copied != at).unwrap_or(false) { papers(); } } return 0; }
         PAPER => { let p = std::mem::take(&mut *PAPERS.lock().unwrap_or_else(|e| e.into_inner())); if !p.is_empty() { with(|a| { a.papers = p; a.count += 1; }); place(); } return 0; }
@@ -657,7 +705,7 @@ pub fn run(door: u32, kept: bool) -> i32 { unsafe {
     let (time, day) = clock();
     // One of the pinned ones may lie on a server that is off. Then the bar begins without them, and they come when they are there.
     let to = first as isize; WAITS.store(true, SeqCst); std::thread::spawn(move || { let c = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED); let v = pins(); *LATER.lock().unwrap_or_else(|e| e.into_inner()) = Some(v); PostMessageW(to as HWND, PINS, 0, 0); if c.is_ok() { windows::Win32::System::Com::CoUninitialize(); } });
-    let mut early = None; let t = Instant::now(); while early.is_none() && t.elapsed() < Duration::from_millis(1500) { std::thread::sleep(Duration::from_millis(1)); early = LATER.lock().unwrap_or_else(|e| e.into_inner()).take(); } if early.is_some() { WAITS.store(false, SeqCst); } ALL.with(|a| *a.borrow_mut() = Some(All { drag: None, ghost: (null_mut(), 0), papers: vec![], count: 0, copied: None, bar: Bar { time, day, ..Bar::new() }, wins: v, pins: early.unwrap_or_default(), known: HashMap::new(), hook: RegisterWindowMessageW(wide("SHELLHOOK").as_ptr()), made: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), over: 0, moves: true, front: 0, fell: 0, lost: 0, trail: vec![], left: (0, 0), walk: 0, peek: None, about: None, set: None, asked: HashSet::new(), pics: HashMap::new() }));
+    let mut early = None; let t = Instant::now(); while early.is_none() && t.elapsed() < Duration::from_millis(1500) { std::thread::sleep(Duration::from_millis(1)); early = LATER.lock().unwrap_or_else(|e| e.into_inner()).take(); } if early.is_some() { WAITS.store(false, SeqCst); } ALL.with(|a| *a.borrow_mut() = Some(All { drag: None, ghost: (null_mut(), 0), papers: vec![], count: 0, copied: None, bar: Bar { time, day, wants: signs::recall().into_iter().collect(), ..Bar::new() }, wins: v, pins: early.unwrap_or_default(), known: HashMap::new(), hook: RegisterWindowMessageW(wide("SHELLHOOK").as_ptr()), made: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), over: 0, moves: true, front: 0, fell: 0, lost: 0, trail: vec![], left: (0, 0), walk: 0, peek: None, about: None, set: None, asked: HashSet::new(), pics: HashMap::new() }));
     settings(); tells(); next_second(first); screens(); papers(); place(); look(); place(); let (r, size) = (area(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) as isize), with(|a| (a.wins[0].cv.px(FINE), a.wins[0].cv.px(room(a.wins[0].screen, a.wins[0].cv.scale)))).unwrap_or((16, 48))); signs::begin(first, SIGNS, size.0, (r.left, r.bottom - size.1, r.right - r.left, size.1)); RegisterShellHookWindow(first); { use windows_sys::Win32::UI::Shell::*; let all = SHChangeNotifyEntry { pidl: null_mut(), fRecursive: 1 }; SHChangeNotifyRegister(first, SHCNRF_ShellLevel, (SHCNE_ASSOCCHANGED | SHCNE_UPDATEIMAGE) as i32, FACES, 1, &all); } { let both = RegisterHotKey(first, 1, MOD_WIN, hook::PROGRAMS as u32) != 0 && RegisterHotKey(first, 2, MOD_WIN, hook::SIGNS as u32) != 0; if both { SetPropW(first, wide(WALKS).as_ptr(), 1 as _); } crate::log("walks", &[both as i64]); } SetTimer(first, TICK, 500, None); film(); windows_own(false); beside(); crate::log("bar there", &[now()]); BEATEN.store(now() as u64, SeqCst);
     let mut m = std::mem::zeroed(); while GetMessageW(&mut m, null_mut(), 0, 0) > 0 { TranslateMessage(&m); DispatchMessageW(&m); } crate::log("bar ends", &[now() as i64, std::process::id() as i64]); bring_back(); 0
 } }

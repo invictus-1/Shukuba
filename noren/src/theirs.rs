@@ -6,8 +6,8 @@ use windows::{core::{Interface, HSTRING, PCSTR, PCWSTR, w}, Win32::{Foundation::
 
 pub const FLAG: &str = "--theirs";
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum What { Menu, Properties, With, Copy, Cut, Delete, /** A shortcut on the desktop. */ Desktop }
-const NAMES: [(What, &str); 7] = [(What::Menu, "menu"), (What::Properties, "properties"), (What::With, "with"), (What::Copy, "copy"), (What::Cut, "cut"), (What::Delete, "delete"), (What::Desktop, "desktop")];
+pub enum What { Menu, Properties, With, Copy, Cut, Delete, /** A shortcut on the desktop. */ Desktop, /** The same, and it stands where it was let go. */ Drop }
+const NAMES: [(What, &str); 8] = [(What::Menu, "menu"), (What::Properties, "properties"), (What::With, "with"), (What::Copy, "copy"), (What::Cut, "cut"), (What::Delete, "delete"), (What::Desktop, "desktop"), (What::Drop, "drop")];
 const LIST: &str = "list"; const CHOSEN: u32 = WM_APP + 1;
 /// One line of Windows' menu. `of`: the line it belongs under, by its place in the list. `id` 0: it only opens others.
 #[derive(Clone, PartialEq, Debug)]
@@ -29,7 +29,7 @@ thread_local! { static NOW: RefCell<Option<IContextMenu>> = const { RefCell::new
 /// Starts the helper. What is over at once is waited for, and whether it worked is said. `x`, `y`: where on the screen the menu opens.
 pub fn ask(what: What, path: &str, name: &str, x: i32, y: i32) -> Result<bool, u32> {
     let verb = NAMES.iter().find(|n| n.0 == what).unwrap().1; let no = |e: std::io::Error| e.raw_os_error().unwrap_or(0) as u32;
-    std::process::Command::new(std::env::current_exe().map_err(no)?).args([FLAG, verb, &x.to_string(), &y.to_string(), path, name]).spawn().and_then(|mut c| if matches!(what, What::Copy | What::Cut | What::Desktop) { c.wait().map(|s| s.success()) } else { Ok(true) }).map_err(no)
+    std::process::Command::new(std::env::current_exe().map_err(no)?).args([FLAG, verb, &x.to_string(), &y.to_string(), path, name]).spawn().and_then(|mut c| if matches!(what, What::Copy | What::Cut | What::Desktop | What::Drop) { c.wait().map(|s| s.success()) } else { Ok(true) }).map_err(no)
 }
 struct Id(*mut ITEMIDLIST); impl Drop for Id { fn drop(&mut self) { unsafe { ILFree(Some(self.0)); } } }
 
@@ -43,8 +43,8 @@ pub fn serve(a: &[String]) { unsafe {
     let me = HINSTANCE(windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) as _); let c = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: me, lpszClassName: w!("NorenTheirs"), ..Default::default() }; RegisterClassW(&c);
     let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("NorenTheirs"), w!(""), WS_POPUP, n(2), n(3), 0, 0, None, None, Some(me), None) else { return }; if listed { if offer(h, path).unwrap_or(false) { rest(h); } NOW.with(|n| n.take()); return; }
     // What is over at once has nothing to show: Noren stays in front and says it.
-    if !matches!(what, What::Copy | What::Cut | What::Desktop) { let _ = SetForegroundWindow(h); }
-    if what == What::Desktop { let done = shortcut(path, a.get(5).map_or("", |s| s.as_str())).is_some(); std::process::exit(!done as i32); }
+    if !matches!(what, What::Copy | What::Cut | What::Desktop | What::Drop) { let _ = SetForegroundWindow(h); }
+    if matches!(what, What::Desktop | What::Drop) { let made = shortcut(path, a.get(5).map_or("", |s| s.as_str())); if let (What::Drop, Some(f)) = (what, &made) { put_at(f, n(2), n(3)); } std::process::exit(made.is_none() as i32); }
     if what == What::With { done(); let p = HSTRING::from(path.as_str()); let _ = SHOpenWithDialog(None, &OPENASINFO { pcszFile: PCWSTR(p.as_ptr()), pcszClass: PCWSTR::null(), oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_EXEC }); }
     else if !show(h, what, path, n(2), n(3)).unwrap_or(false) { NOW.with(|n| n.take()); std::process::exit(1); }
     if matches!(what, What::Copy | What::Cut) { let _ = windows::Win32::System::Ole::OleFlushClipboard(); NOW.with(|n| n.take()); return; }
@@ -112,10 +112,20 @@ unsafe fn fill(c: &IContextMenu, m: HMENU) { unsafe {
     while at.elapsed().as_millis() < 250 && began.elapsed().as_millis() < 1000 { let mut msg = MSG::default(); while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() { let _ = TranslateMessage(&msg); DispatchMessageW(&msg); } std::thread::sleep(Duration::from_millis(5)); let now = all(); if now != n { (n, at) = (now, Instant::now()); } }
 } }
 /// A shortcut on the desktop. Never over anything.
-unsafe fn shortcut(path: &str, name: &str) -> Option<()> { unsafe {
+unsafe fn shortcut(path: &str, name: &str) -> Option<std::path::PathBuf> { unsafe {
     use windows::Win32::System::Com::*; let d = crate::apps::known(&windows_sys::Win32::UI::Shell::FOLDERID_Desktop)?; let name: String = name.chars().filter(|c| !c.is_control() && !r#"\/:*?"<>|"#.contains(*c)).take(100).collect(); let name = if name.trim().is_empty() { "Noren" } else { name.trim() };
-    let to = (1..100).map(|n| d.join(if n == 1 { format!("{name}.lnk") } else { format!("{name} ({n}).lnk") })).find(|p| !p.exists())?; if path.to_ascii_lowercase().ends_with(".lnk") { return std::fs::copy(path, &to).ok().map(|_| ()); }
-    let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?; let id = id_of(path).ok()?; l.SetIDList(id.0).ok()?; if let Some(p) = std::path::Path::new(path).parent().filter(|_| path.contains(":\\")) { let _ = l.SetWorkingDirectory(&HSTRING::from(p.as_os_str())); } l.cast::<IPersistFile>().ok()?.Save(&HSTRING::from(to.as_os_str()), true).ok()
+    let to = (1..100).map(|n| d.join(if n == 1 { format!("{name}.lnk") } else { format!("{name} ({n}).lnk") })).find(|p| !p.exists())?; if path.to_ascii_lowercase().ends_with(".lnk") { return std::fs::copy(path, &to).ok().map(|_| to); }
+    let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?; let id = id_of(path).ok()?; l.SetIDList(id.0).ok()?; if let Some(p) = std::path::Path::new(path).parent().filter(|_| path.contains(":\\")) { let _ = l.SetWorkingDirectory(&HSTRING::from(p.as_os_str())); } l.cast::<IPersistFile>().ok()?.Save(&HSTRING::from(to.as_os_str()), true).ok()?; Some(to)
+} }
+/// Moves an icon on the desktop to where the mouse was. Windows' own desktop does it, and it may put it beside that place, in its rows. Where that doesn't work it stays where Windows put it.
+unsafe fn put_at(f: &std::path::Path, x: i32, y: i32) -> Option<()> { unsafe {
+    use windows::Win32::System::{Com::*, Variant::VARIANT}; let p = HSTRING::from(f.as_os_str()); SHChangeNotify(SHCNE_CREATE, SHCNF_PATHW | SHCNF_FLUSH, Some(p.as_ptr() as _), None);
+    let all: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER).ok()?; let mut hw = 0; let none = VARIANT::default(); let d = all.FindWindowSW(&none, &none, SWC_DESKTOP, &mut hw, SWFO_NEEDDISPATCH).ok()?;
+    let b: IShellBrowser = d.cast::<IServiceProvider>().ok()?.QueryService(&SID_STopLevelBrowser).ok()?; let v: IFolderView = b.QueryActiveShellView().ok()?.cast().ok()?; let view = v.cast::<IShellView>().ok()?.GetWindow().ok()?;
+    // The icons may lie on several screens: their places count from the corner of the list, and it means an icon's upper left corner.
+    let list = FindWindowExW(Some(view), None, w!("SysListView32"), None).unwrap_or(view); let mut at = POINT { x, y }; let _ = windows::Win32::Graphics::Gdi::ScreenToClient(list, &mut at); let mut gap = POINT::default(); if v.GetSpacing(&mut gap).is_ok() { at.x -= gap.x / 2; at.y -= gap.y / 2; }
+    let id = id_of(&f.to_string_lossy()).ok()?; let last = ILFindLastID(id.0) as *const ITEMIDLIST; let began = Instant::now(); while v.GetItemPosition(last).is_err() { if began.elapsed() > Duration::from_secs(3) { return None; } std::thread::sleep(Duration::from_millis(30)); }
+    v.SelectAndPositionItems(1, &last, Some(&at), SVSI_POSITIONITEM.0 as u32).ok()
 } }
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT { unsafe {
     // Some draw their lines themselves, or fill a menu inside only when it opens.

@@ -22,7 +22,7 @@ checksum = "22f9645cb765ea72b8111f36c522475d2daa0d22c957a9826437e97534bc4e9e"
 
 [[package]]
 name = "noren"
-version = "1.1.6"
+version = "1.1.7"
 dependencies = [
  "minisign-verify",
  "serde_json",

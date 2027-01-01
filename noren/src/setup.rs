@@ -126,7 +126,7 @@ pub fn remove(p: &Place, everything: bool) -> Result<(), Stop> {
     // Kaidō's lists stay. Only a file of ours that was half written goes from there.
     if let Ok(v) = fs::read_dir(p.other.join("Names")) { for f in v.flatten() { if f.path().extension().is_some_and(|e| e == "noren") && f.file_type().is_ok_and(|t| t.is_file()) { let _ = gone(&f.path()); } } }
     for d in ["Names"].iter().chain(if everything { &["Problems", "Pinned"][..] } else { &[] }) { clear(&p.home.join(d)); } for f in ["apps.bin", "apps.new", "ended.txt", "gave up.txt", "speed.txt", "early no.txt", "bar hidden.txt", "Licences.txt"] { let _ = gone(&p.home.join(f)); }
-    if everything { for f in ["set.txt", "set.new", "asked.txt", "asked.new", "pins.txt", "pins.new", "pins.old", "behind.bin", "behind.new", "bar on.txt", "bar pinned.txt", "bar pinned.new", "bar pins.txt", "bar signs.txt", "bar signs.new", "bar trouble.txt", "weather.txt"] { let _ = gone(&p.home.join(f)); } } let _ = fs::remove_dir(&p.home); Ok(())
+    if everything { for f in ["set.txt", "set.new", "asked.txt", "asked.new", "pins.txt", "pins.new", "pins.old", "behind.bin", "behind.new", "bar on.txt", "bar pinned.txt", "bar pinned.new", "bar pins.txt", "bar signs.txt", "bar signs.new", "bar trouble.txt", "bar marks.bin", "bar windows.txt", "weather.txt"] { let _ = gone(&p.home.join(f)); } } let _ = fs::remove_dir(&p.home); Ok(())
 }
 /// One of our own folders with only files in it. Never through a link.
 fn clear(d: &Path) { if fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()) { if let Ok(v) = fs::read_dir(d) { for f in v.flatten() { if f.file_type().is_ok_and(|t| t.is_file()) { let _ = gone(&f.path()); } } } let _ = fs::remove_dir(d); } }

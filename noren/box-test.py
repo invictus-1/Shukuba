@@ -3,7 +3,7 @@
 import os, pathlib, shutil, sys, time
 sys.stdout.reconfigure(encoding="utf-8")
 H = pathlib.Path(__file__).parent; sys.path.insert(0, str(H.parent.parent/'Security'/'fast')); from box import Box
-out = pathlib.Path.home()/'Desktop'/'To Delete'/'Noren building 2026-12-27'/sys.argv[1]; out.mkdir(parents=True)
+out = pathlib.Path(os.environ.get('NOREN_WORK', 'F:/suite-work/noren'))/sys.argv[1]; out.mkdir(parents=True)
 FIRST = r'''if ($env:USERNAME -ne 'WDAGUtilityAccount') { exit 1 }
 New-Item -ItemType Directory -Force C:\t, C:\t\home | Out-Null; Copy-Item C:\mine\* C:\t -Force -Recurse; Rename-Item C:\t\noren.exe Noren.exe -EA 0
 $l = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Plain window.lnk"; $s = (New-Object -ComObject WScript.Shell).CreateShortcut($l); $s.TargetPath = 'C:\t\plain.exe'; $s.Save()

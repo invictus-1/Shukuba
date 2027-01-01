@@ -166,5 +166,17 @@
  "“{a}” stayed as it was, and {n} more. {why}": [
   "“{a}” stayed as it was, and {n} more. {why}",
   "“{a}” stayed as it was, and {n} more. {why}"
+ ],
+ "{n} bits": [
+  "{n} bit",
+  "{n} bits"
+ ],
+ "{n} channels": [
+  "{n} channel",
+  "{n} channels"
+ ],
+ "{n} names for the same file": [
+  "{n} name for the same file",
+  "{n} names for the same file"
  ]
 }

@@ -79,7 +79,7 @@ impl App {
     /// The button went down: whoever has to be asked gets ready.
     pub fn menu_soon(&mut self) { if matches!(self.page, Page::Folder | Page::Find) { let _ = self.work.others.send(Ask::Warm); } kin::offered(&self.wake); }
 
-    pub fn context(&mut self, x: i32, y: i32) { self.menu_at = None;
+    pub fn context(&mut self, x: i32, y: i32) { self.hover_off(); self.menu_at = None;
         if self.question.is_some() || self.props.is_some() || self.look.is_some() || self.palette.is_some() { return; }
         // On the menu it is like the other button. Beside it, it is about what lies there.
         if self.menu.is_some() { if !matches!(self.under(x, y), Some(Act::Shut) | None) { return self.press(x, y, Mods::default(), false); } self.menu = None; self.draw(self.cv.w, self.cv.h); } self.touch(x, y);

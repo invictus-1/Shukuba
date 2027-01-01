@@ -2,11 +2,11 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 #![allow(dead_code)] // gfx.rs and path.rs come from Zakki whole
 #[macro_use] mod words;
-mod app; mod bin; mod cards; mod catch; mod clip; mod counts; mod courier; mod deep; mod doorway; mod drag; mod ear; mod early; mod veil; mod theme; mod saveas; mod savebar; mod setup; mod access; mod draw; mod gfx; mod helper; mod hunt; mod journey; mod known; mod like; mod list; mod look; #[path = "../../shared/kept.rs"] mod kept; #[path = "../../shared/names.rs"] mod names; mod ntfs; mod path; mod pics; mod place; mod others; mod snaps; mod logos; mod mark; mod kin; mod rise; mod problem_list; mod problems; mod safe; mod shift; mod meet; mod space; mod grown; mod twins; mod update; mod work;
+mod app; mod bin; mod cards; mod catch; mod clip; mod counts; mod courier; mod deep; mod doorway; mod drag; mod ear; mod early; mod veil; mod theme; mod saveas; mod savebar; mod setup; mod access; mod draw; mod facts; mod papers; mod gfx; mod helper; mod hunt; mod journey; mod known; mod like; mod list; mod look; #[path = "../../shared/kept.rs"] mod kept; #[path = "../../shared/names.rs"] mod names; mod ntfs; mod path; mod pics; mod place; mod others; mod snaps; mod logos; mod mark; mod kin; mod rise; mod problem_list; mod problems; mod safe; mod shift; mod meet; mod space; mod grown; mod twins; mod update; mod work;
 #[cfg(test)] mod courier_test;
 #[cfg(test)] mod safe_test;
 #[cfg(test)] mod shots; #[cfg(test)] mod speed_test;
-#[cfg(test)] mod menu_test; #[cfg(test)] mod pair_test; #[cfg(test)] mod round_test; #[cfg(test)] mod more_test;
+#[cfg(test)] mod menu_test; #[cfg(test)] mod pair_test; #[cfg(test)] mod round_test; #[cfg(test)] mod more_test; #[cfg(test)] mod details_test;
 #[cfg(test)] mod words_list;
 use app::{App, Key, Mods, Page};
 use words::tr;
@@ -45,7 +45,7 @@ fn trio(w: WPARAM) -> Option<u8> { match w as u32 { HTMINBUTTON => Some(0), HTMA
 /// The button of the window that went down.
 static DOWN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(9);
 /// Looks at Windows' clipboard, if it changed since the last look. Windows activates the window before the app is there: then there is nobody to tell yet.
-fn clipboard(h: HWND) { if with(|_| ()).is_none() || !FRESH.swap(false, Relaxed) { return; } let v = clip::theirs(h); if !clip::ours() { with(|a| if !matches!(&v, Some((v, None)) if a.still_cut(v)) { a.clipboard(v.map(|(v, c)| (v, c.unwrap_or(true)))) }); } }
+fn clipboard(h: HWND) { if with(|_| ()).is_none() || !FRESH.swap(false, Relaxed) { return; } let v = clip::theirs(h); if !clip::ours() { with(|a| a.text_came()); with(|a| if !matches!(&v, Some((v, None)) if a.still_cut(v)) { a.clipboard(v.map(|(v, c)| (v, c.unwrap_or(true)))) }); } }
 const FOLDER: usize = 0x4b61_6964;
 fn with<T>(f: impl FnOnce(&mut App) -> T) -> Option<T> { APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f))) }
 fn mods() -> Mods { let d = |k: u16| unsafe { GetKeyState(k as i32) < 0 }; Mods { ctrl: d(VK_CONTROL), shift: d(VK_SHIFT), alt: d(VK_MENU) } }
@@ -104,7 +104,7 @@ fn main() {
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 { TranslateMessage(&m); DispatchMessageW(&m); }
         if heard != 0 { windows_sys::Win32::UI::Shell::SHChangeNotifyDeregister(heard); }
         known::end(); savebar::end(); ear::end();
-        if let Some(mut a) = APP.with(|x| x.borrow_mut().take()) { a.leaves(); a.work.end(); a.pics.end(); } app::side::written();
+        if let Some(mut a) = APP.with(|x| x.borrow_mut().take()) { a.leaves(); a.work.end(); a.pics.end(); a.facts.end(); } app::side::written();
         problems::finish(); place::ended();
     }
 }
@@ -175,6 +175,7 @@ fn after(h: HWND, draw: bool) { unsafe {
     if let Some(Some(n)) = with(|a| a.win.take()) { PostMessageW(h, WM_SYSCOMMAND, match n { 0 => SC_MINIMIZE, 1 if IsZoomed(h) != 0 => SC_RESTORE, 1 => SC_MAXIMIZE, _ => SC_CLOSE } as WPARAM, 0); }
     if let Some(Some(on)) = with(|a| a.save_key.take()) { let ok = saveas::turn(h, on); bar(); with(|a| if !ok { a.say(fill!("Another program uses {key} already.", key = words::keys(saveas::KEY)), app::Tone::Bad) } else if on { a.say(fill!("{key} works while Kaidō is open.", key = words::keys(saveas::KEY)), app::Tone::Good) } else { a.say(tr("The key is free again."), app::Tone::Plain) }); }
     if let Some((v, c)) = files { if !clip::put(h, &v, c) { problems::note(problem_list::Problem::Clipboard, problems::Detail::None); } } else if clear { clip::clear(h); }
+    if with(|a| std::mem::take(&mut a.wants_text)) == Some(true) { let t = get_text(h).unwrap_or_default(); if with(|a| a.compare(&t)).is_some() { InvalidateRect(h, null(), 0); } }
     if let Some(s) = copy { let ok = put_text(h, &s); with(|a| a.copied(ok)); }
     if with(|a| a.closing) == Some(true) { PostMessageW(h, CLOSE, 0, 0); }
     if draw { InvalidateRect(h, null(), 0); }
@@ -264,7 +265,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         WM_XBUTTONDOWN => { with(|a| a.act(if w >> 16 & 1 != 0 { app::Act::Before } else { app::Act::After }, Mods::default())); after(h, true); return 1; }
         WM_MOUSEMOVE => { let mut p = POINT { x: 0, y: 0 }; GetCursorPos(&mut p); /* A card hands its moves on, and says itself when the mouse leaves it. */ if !cards::is(WindowFromPoint(p)) { TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 }); } if with(|a| a.moved(x, y)).unwrap_or(false) { InvalidateRect(h, null(), 0); } if with(|a| a.lasso.is_some() || a.menu.is_some() || a.lifting()) == Some(true) && !ROLLING.swap(true, std::sync::atomic::Ordering::Relaxed) { SetTimer(h, ROLLS, 30, None); } if let Some(Some((v, link))) = with(|a| a.pull_out.take()) { ReleaseCapture(); let look = with(|a| a.shade().map(|s| (s, a.cv.px(app::carry::GRIP)))).flatten(); let ear = SetWindowsHookExW(WH_GETMESSAGE, Some(wheel_heard), null_mut(), windows_sys::Win32::System::Threading::GetCurrentThreadId()); drag::out(&v, link, look); if !ear.is_null() { UnhookWindowsHookEx(ear); } with(|a| a.pulled()); after(h, true); } return 0; }
         WM_MOUSELEAVE => { let (x, y) = still_on(h); if with(|a| a.moved(x, y)).unwrap_or(false) { InvalidateRect(h, null(), 0); } return 0; } // the mouse left
-        WM_MOUSEWHEEL => { let n = (w >> 16) as u16 as i16 as i32; let zoom = w & 8 != 0; with(|a| { if a.question.is_none() && a.props.is_none() { if zoom { return a.zoom(n > 0); } a.wheel(if n.abs() >= 120 { n / 40 } else { n.signum() }); } }); after(h, true); return 0; }
+        WM_MOUSEWHEEL => { let n = (w >> 16) as u16 as i16 as i32; let zoom = w & 8 != 0; with(|a| { if a.question.is_none() { if zoom && a.props.is_none() { return a.zoom(n > 0); } a.wheel(if n.abs() >= 120 { n / 40 } else { n.signum() }); } }); after(h, true); return 0; }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let md = mods();
             if md.ctrl && w as u16 == VK_V { if with(|a| a.can_paste()).unwrap_or(false) { with(|a| a.act(app::Act::Paste, Mods::default())); after(h, true); return 0; } if let Some(t) = get_text(h) { with(|a| a.paste(&t)); after(h, true); } return 0; }

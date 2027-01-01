@@ -4,7 +4,7 @@ use crate::{bin, words::key};
 use std::{collections::BTreeSet, sync::{atomic::{AtomicU8, Ordering::Relaxed}, Mutex}};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum K { Glass, Tabs, Rows, Size, Motion, View, Hidden, Ends, First, Open, Dates, Start, From, Others, Zakki, Shoko, Saihai, Ask, Often, Drives, Logos, Panel, Counts, Daily, Openers, Vivid, Name, Feet }
+pub enum K { Glass, Tabs, Rows, Size, Motion, View, Hidden, Ends, First, Open, Dates, Start, From, Others, Zakki, Shoko, Saihai, Ask, Often, Drives, Logos, Panel, Counts, Daily, Openers, Vivid, Name, Feet, Hover }
 /// The pages under Settings.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Part { Look, Side, Folders, Menu, Bin, Windows, Language, Updates }
@@ -15,7 +15,7 @@ impl Part {
 pub struct Wish { pub k: K, name: &'static str, pub part: Part, pub title: &'static str, pub help: &'static str, pub ways: &'static [&'static str], pub first: u8 }
 
 const SHOW: &str = key("Show"); const HIDE: &str = key("Hide||settings: don't show it");
-pub static ALL: [Wish; 28] = [
+pub static ALL: [Wish; 29] = [
     /* A slider: its steps have no names. */ Wish { k: K::Vivid, name: "vivid", part: Part::Look, title: key("Colour of the icons"), help: key("How colourful folders and the icons of files and programs are. Your photos and videos stay as they are."), ways: &[""; 19], first: 8 },
     Wish { k: K::Glass, name: "glass", part: Part::Look, title: key("Transparency"), help: key("What lies behind Kaidō shines through, softly blurred. Words stay readable in every theme."), ways: &[key("Off||settings"), key("Soft||settings: a little transparent"), key("Clear||settings: more transparent")], first: 1 },
     Wish { k: K::Tabs, name: "tabs", part: Part::Look, title: key("Tabs"), help: key("At the very top, or above the list, where they only show when several folders are open."), ways: &[key("At the top||settings: the tabs"), key("Above the list||settings: the tabs")], first: 0 },
@@ -34,6 +34,7 @@ pub static ALL: [Wish; 28] = [
     Wish { k: K::Hidden, name: "hidden", part: Part::Folders, title: key("Hidden files"), help: key("They are paler than the others."), ways: &[SHOW, HIDE], first: 0 },
     Wish { k: K::Ends, name: "ends", part: Part::Folders, title: key("Endings of names"), help: key("Such as .txt or .exe. They tell what a file really is."), ways: &[SHOW, HIDE], first: 0 },
     Wish { k: K::Counts, name: "counts", part: Part::Folders, title: key("How much is in a folder"), help: key("Where files have their size. Only counted for the folders on the screen."), ways: &[SHOW, HIDE], first: 0 },
+    Wish { k: K::Hover, name: "hover", part: Part::Folders, title: key("Details at the mouse"), help: key("A small box, once the mouse rests on a file or a folder for a moment."), ways: &[SHOW, HIDE], first: 0 },
     Wish { k: K::Dates, name: "dates", part: Part::Folders, title: key("Dates"), help: key("Short and in words, or always whole."), ways: &[key("Today, 17:36||settings: an example of a date"), "2026-12-26 17:36"], first: 0 },
     Wish { k: K::Start, name: "start", part: Part::Folders, title: key("Kaidō starts with"), help: key("The folders of last time come back in their tabs."), ways: &[key("Desktop||a folder of Windows"), key("Last time's folders")], first: 0 },
     Wish { k: K::From, name: "from", part: Part::Folders, title: key("Folders from other programs"), help: key("When Steam or a browser opens one, for example."), ways: &[key("In a new tab"), key("In the open tab")], first: 0 },
@@ -46,7 +47,7 @@ pub static ALL: [Wish; 28] = [
     Wish { k: K::Ask, name: "ask", part: Part::Bin, title: key("A folder goes into the bin"), help: key("It can be put back either way. Deleting for good always asks."), ways: &[key("After a question"), key("At once||settings: without a question")], first: 0 },
 ];
 /// What each of them is now, by its place in `K`. 255: nobody chose, so it is as it came.
-static NOW: [AtomicU8; 28] = [const { AtomicU8::new(255) }; 28];
+static NOW: [AtomicU8; 29] = [const { AtomicU8::new(255) }; 29];
 pub fn wish(k: K) -> &'static Wish { ALL.iter().find(|w| w.k == k).unwrap() }
 pub fn get(k: K) -> u8 { let v = NOW[k as usize].load(Relaxed); if v == 255 { wish(k).first } else { v } }
 fn file() -> std::path::PathBuf { bin::home().join("settings.txt") }

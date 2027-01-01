@@ -15,7 +15,7 @@ pub fn into(path: &str, dir: bool, attr: u32) -> Seen {
     match pics::first(path, MOST) { Some((b, more)) => text(&b).map_or(Seen::Nothing, |s| Seen::Text(lines(&s), more)), None => Seen::Nothing }
 }
 /// The bytes as text, if they are any.
-fn text(b: &[u8]) -> Option<String> {
+pub fn text(b: &[u8]) -> Option<String> {
     let wide = |b: &[u8], big: bool| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| if big { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }).collect::<Vec<_>>());
     if let Some(r) = b.strip_prefix(&[0xff, 0xfe]) { return Some(wide(r, false)); } if let Some(r) = b.strip_prefix(&[0xfe, 0xff]) { return Some(wide(r, true)); } let b = b.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(b);
     // Signs that no text has. PDF is mostly readable and still no text.

@@ -35,7 +35,7 @@ impl Raw {
 }
 /// How far it is. The numbers count up while it runs.
 #[derive(Default)]
-pub struct Live { pub files: AtomicU64, pub folders: AtomicU64, pub bytes: AtomicU64, pub disk: AtomicU64, pub links: AtomicU64, pub shut: AtomicU64, /** Those that are damaged, not counted in `shut`. */ pub torn: AtomicU64, /** What the drive needs for its own lists. Known only when it was read directly. */ pub lists: AtomicU64, pub direct: AtomicBool, /** Why it couldn't be read directly: 1 the person said no, otherwise Windows' number. */ pub refused: AtomicU64, pub stop: AtomicBool, pub done: AtomicBool, pub took: AtomicU64, pub tree: Mutex<Option<Tree>>, /** An older count to compare with. */ pub past: Mutex<Option<Past>> }
+pub struct Live { pub files: AtomicU64, pub folders: AtomicU64, pub bytes: AtomicU64, pub disk: AtomicU64, pub links: AtomicU64, pub shut: AtomicU64, /** Those that are damaged, not counted in `shut`. */ pub torn: AtomicU64, /** What the drive needs for its own lists. Known only when it was read directly. */ pub lists: AtomicU64, pub direct: AtomicBool, /** Why it couldn't be read directly: 1 the person said no, otherwise Windows' number. */ pub refused: AtomicU64, pub stop: AtomicBool, pub done: AtomicBool, pub took: AtomicU64, pub tree: Mutex<Option<Tree>>, /** An older count to compare with. */ pub past: Mutex<Option<Past>>, /** The largest file, and when something was changed last. Only known when the folders were read. */ pub big: Mutex<(u64, String)>, pub fresh: std::sync::atomic::AtomicI64 }
 pub static HANDS: AtomicUsize = AtomicUsize::new(16);
 
 /// Counts everything in these folders. With `keep` it also remembers it, for the map: then it is one folder.
@@ -45,13 +45,13 @@ pub fn run(tops: &[String], keep: bool, l: &Live) {
     let q = Mutex::new(tops.iter().map(|p| (0u32, p.trim_end_matches('\\').to_string())).collect::<Vec<_>>()); let open = AtomicUsize::new(tops.len());
     thread::scope(|s| for _ in 0..HANDS.load(Relaxed) { s.spawn(|| { let mut idle = 0; while open.load(Acquire) > 0 && !l.stop.load(Relaxed) {
         let Some((id, p)) = q.lock().unwrap().pop() else { idle += 1; if idle < 50 { thread::yield_now(); } else { thread::sleep(Duration::from_micros(100)); } continue }; idle = 0;
-        let (mut dirs, mut own, mut sum) = (vec![], vec![], (0, 0, 0));
+        let (mut dirs, mut own, mut sum) = (vec![], vec![], (0, 0, 0)); let (mut big, mut fresh) = ((l.big.lock().unwrap().0, None), 0);
         let r = safe::look(&if p.len() == 2 { format!("{p}\\") } else { p.clone() }).and_then(|h| safe::list(&h, |e| {
             if safe::is_link(e.attr, e.tag) { l.links.fetch_add(1, Relaxed); } else if e.attr & DIR != 0 { dirs.push(String::from_utf16_lossy(e.name)); }
-            else { sum.0 += 1; sum.1 += e.size; sum.2 += e.disk; if keep { own.push((String::from_utf16_lossy(e.name), e.disk)); } }
+            else { sum.0 += 1; sum.1 += e.size; sum.2 += e.disk; fresh = fresh.max(e.time); if e.size > big.0 { big = (e.size, Some(String::from_utf16_lossy(e.name))); } if keep { own.push((String::from_utf16_lossy(e.name), e.disk)); } }
         }));
         if let Err(w) = r { if w.torn() { &l.torn } else { &l.shut }.fetch_add(1, Relaxed); }
-        l.files.fetch_add(sum.0, Relaxed); l.bytes.fetch_add(sum.1, Relaxed); l.disk.fetch_add(sum.2, Relaxed); l.folders.fetch_add(dirs.len() as u64, Relaxed);
+        l.fresh.fetch_max(fresh, Relaxed); if let Some(n) = big.1 { let mut b = l.big.lock().unwrap(); if big.0 > b.0 { *b = (big.0, n); } } l.files.fetch_add(sum.0, Relaxed); l.bytes.fetch_add(sum.1, Relaxed); l.disk.fetch_add(sum.2, Relaxed); l.folders.fetch_add(dirs.len() as u64, Relaxed);
         let first = if keep { let mut v = tree.lock().unwrap(); let first = v.dirs.len() as u32; for n in &dirs { v.dir(id, n); } for (n, z) in &own { v.file(id, n, *z); } first } else { 0 };
         open.fetch_add(dirs.len(), AcqRel); q.lock().unwrap().extend(dirs.into_iter().enumerate().map(|(i, n)| (first + i as u32, format!(r"{p}\{n}")))); open.fetch_sub(1, AcqRel);
     } }); });

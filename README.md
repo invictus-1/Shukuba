@@ -23,6 +23,7 @@ A *shukuba* (宿場) was a post town: the place on the old highways of Japan whe
 - **Copies that are checked.** To another drive, Hikyaku's engine copies and reads everything back before an original goes into the bin.
 - **Windows' own menu** is the last line of Kaidō's, for whatever other programs put there.
 - **A preview** beside the list or with the space bar, eight views, pictures of videos.
+- **Details of everything:** a small box when the mouse rests on a file, more beside the list, all of it in Properties: camera and date of photos, length and codec of videos, artist and album of music, author and pages of documents, maker and signature of programs, what is in an archive or a folder, and checksums that are compared with the one you copied.
 - **Eight themes**, each with an accent colour of your choice, soft transparency, and seven languages: English, German, Spanish, Russian, Chinese, Japanese and Korean.
 
 | Two folders side by side | Many new names at once |

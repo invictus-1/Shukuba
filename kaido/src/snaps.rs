@@ -3,7 +3,7 @@
 //! so it never runs in here: this same program, started with `--pictures`, asks for them, one after the other. Whatever hangs or falls in
 //! there costs that one picture. Windows keeps those it made, as it does for Explorer, so that the second time is quick.
 #[cfg(not(test))] use crate::{problem_list::Problem, problems::{note, Detail}};
-use crate::{others::{frame, In, Out}, pics::{self, Key, Pic, Shared}, work::Wake};
+use crate::{facts::{self, Known}, others::{frame, In, Out}, pics::{self, Key, Pic, Shared}, work::Wake};
 use std::{os::windows::process::CommandExt, process::{Child, ChildStdin, Command, Stdio}, sync::{mpsc::*, Condvar, Mutex}, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -22,15 +22,18 @@ const SIDE: i32 = 4096;
 
 // ---- the side of Kaidō ----
 
-struct Maker { child: Child, to: ChildStdin, said: Receiver<Option<Pic>> }
+/// What it answers: a picture or none, or what it knows of a file (`facts.rs`).
+pub enum Told { Pic(Option<Pic>), Facts(Known) }
+impl Told { /** Stands where the width of a picture would, and no picture is that wide. */ pub const FACTS: u32 = 0x6661_6374; }
+pub struct Maker { child: Child, pub to: ChildStdin, pub said: Receiver<Told> }
 impl Maker {
-    fn start() -> Option<Maker> {
+    pub fn start() -> Option<Maker> {
         // Below normal: whatever somebody works with comes first.
         let mut child = Command::new(std::env::current_exe().ok()?).arg("--pictures").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(0x0800_4000).spawn().ok()?;
-        let (to, mut from) = (child.stdin.take()?, child.stdout.take()?); let (tell, said) = channel(); std::thread::spawn(move || while let Some(b) = frame(&mut from) { if tell.send(heard(&b)).is_err() { return; } }); Some(Maker { child, to, said })
+        let (to, mut from) = (child.stdin.take()?, child.stdout.take()?); let (tell, said) = channel(); std::thread::spawn(move || while let Some(b) = frame(&mut from) { if tell.send(if b.starts_with(&Told::FACTS.to_le_bytes()) { Told::Facts(facts::heard(&b).unwrap_or_default()) } else { Told::Pic(heard(&b)) }).is_err() { return; } }); Some(Maker { child, to, said })
     }
     fn ask(&mut self, k: &Key, h: How) -> bool { Out::default().n(k.3 .0 as u32).n(k.3 .1 as u32).n((h == How::Sign) as u32).s(&k.0).send(&mut self.to) }
-    fn end(mut self) { let _ = self.child.kill(); let _ = self.child.wait(); }
+    pub fn end(mut self) { let _ = self.child.kill(); let _ = self.child.wait(); }
 }
 /// Its answer isn't trusted: a size that doesn't fit what was sent is no picture.
 fn heard(b: &[u8]) -> Option<Pic> { let mut i = In(b); let (w, h) = (i.n()?, i.n()?); if w == 0 || h == 0 || w > SIDE as u32 || h > SIDE as u32 || i.0.len() != (w * h * 4) as usize { return None; } Some(Pic { w: w as i32, h: h as i32, px: i.0.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect() }) }
@@ -50,7 +53,7 @@ fn fetch(it: &mut Option<Maker>, k: &Key, s: &(Mutex<Shared>, Condvar)) -> Optio
     loop {
         let old = it.is_some() && std::mem::take(&mut again); pics::begin(); let t = std::time::Instant::now(); if it.is_none() { *it = Maker::start(); } if !it.as_mut().is_some_and(|m| m.ask(k, h)) { pics::done(); if let Some(m) = it.take() { m.end(); } if old { continue; } note(Problem::Pictures, Detail::None); return None; }
         enum End { Good(Option<Pic>), Fell, Late, /** Something wants to be deleted, and the file may be in it. */ Aside }
-        let e = loop { match it.as_ref().unwrap().said.recv_timeout(Duration::from_millis(10)) { Ok(p) => break End::Good(p), Err(RecvTimeoutError::Disconnected) => break End::Fell, Err(_) => { if s.0.lock().unwrap().over { break End::Late; } if pics::held() && t.elapsed() > Duration::from_millis(40) { break End::Aside; } if t.elapsed() > LONGEST { break End::Late; } } } };
+        let e = loop { match it.as_ref().unwrap().said.recv_timeout(Duration::from_millis(10)) { Ok(Told::Pic(p)) => break End::Good(p), Ok(Told::Facts(_)) | Err(RecvTimeoutError::Disconnected) => break End::Fell, Err(_) => { if s.0.lock().unwrap().over { break End::Late; } if pics::held() && t.elapsed() > Duration::from_millis(40) { break End::Aside; } if t.elapsed() > LONGEST { break End::Late; } } } };
         // Whoever has a file open lets go of it at once by ending.
         if !matches!(e, End::Good(_)) { it.take().unwrap().end(); } pics::done();
         match e { End::Good(p) => return p, End::Aside => {} End::Fell if old => {} End::Fell | End::Late => { if !s.0.lock().unwrap().over { note(Problem::Pictures, Detail::None); } return None; } }
@@ -71,6 +74,7 @@ fn run() {
     // Read beside the work: when Kaidō goes, this goes with it, whatever it is in the middle of.
     let (tell, todo) = channel::<Vec<u8>>(); std::thread::spawn(move || { let mut i = std::io::stdin().lock(); while let Some(b) = frame(&mut i) { if tell.send(b).is_err() { break; } } end(); });
     while let Ok(b) = todo.recv() {
+        if b.starts_with(&Told::FACTS.to_le_bytes()) { if !facts::answer(In(&b[4..])).send(&mut std::io::stdout().lock()) { break; } continue; }
         let mut i = In(&b); let p = (|| { let (w, h, sign, path) = (i.n()? as i32, i.n()? as i32, i.n()? != 0, i.s()?); if !(1..=SIDE).contains(&w) || !(1..=SIDE).contains(&h) { return None; } unsafe { made(&path, w, h, sign) } })();
         let mut o = Out::default(); match &p { Some(p) => { o = o.n(p.w as u32).n(p.h as u32); o.0.reserve(p.px.len() * 4); for x in &p.px { o.0.extend(x.to_le_bytes()); } } None => o = o.n(0).n(0) } if !o.send(&mut std::io::stdout().lock()) { break; }
     }

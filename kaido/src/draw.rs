@@ -37,7 +37,7 @@ impl App {
         if let Some(k) = own { let old = self.pics.sign(&k).map(|p| p.map(|(w, h, px)| ((w, h), if dim { logos::pale(&others::Pic { w, h, px }).px } else { px }))); self.wished.push(k); match old { Some(Some(((w, h), v))) => self.cv.picture(q.x + (q.w - w) / 2, q.y + (q.h - h) / 2, w, h, &v), Some(None) => self.mark(sort, q.x, q.y, q.w, c), None => {} } return; }
         match self.logos.get(list::end(low), q.w) { Is::Here(p) => if dim { let p = logos::pale(p); self.cv.picture(q.x, q.y, p.w, p.h, &p.px); } else { self.cv.picture(q.x + (q.w - p.w) / 2, q.y + (q.h - p.h) / 2, p.w, p.h, &p.px); }, Is::None => self.mark(sort, q.x, q.y, q.w, c), Is::Soon => {} }
     }
-    pub fn draw(&mut self, w: i32, h: i32) { self.tip_goes(); self.wished.clear(); self.counting.clear(); self.paint(w, h); let v = std::mem::take(&mut self.wished); self.pics.wish(v); let v = std::mem::take(&mut self.counting); self.counts.wish(v); self.heeding(); }
+    pub fn draw(&mut self, w: i32, h: i32) { self.tip_goes(); self.wished.clear(); self.counting.clear(); self.asking.clear(); self.paint(w, h); self.ask_facts(); let v = std::mem::take(&mut self.wished); self.pics.wish(v); let v = std::mem::take(&mut self.counting); self.counts.wish(v); self.heeding(); }
     fn paint(&mut self, w: i32, h: i32) {
         self.hints_now(); self.stays(); let beside = self.side_wide(w); self.halves_fit(w - beside - self.cv.px(36.0)); self.cv.resize(w, h); self.hits.clear(); self.name_box = None; self.names.clear(); self.labels.clear(); let told = cfg!(test) || crate::access::listening(); self.cv.told = told.then(Vec::new); self.now = list::from_unix(bin::now());
         let sc = self.cv.scale; let px = move |v: f32| (v * sc).round() as i32; let (p8, p12, p16) = (px(8.0), px(12.0), px(16.0));
@@ -90,6 +90,7 @@ impl App {
         if self.look.is_some() { self.look_in(); }
         if self.props.is_some() { self.props_in(); }
         if self.palette.is_some() && self.question.is_none() { self.palette_in(); }
+        self.hover_in();
         if self.question.is_some() { self.asks(); }
         // The window's own buttons work whatever is open. A menu that lies on them comes first.
         let v = self.trio; for (i, b) in v.into_iter().enumerate() { if !self.menu.as_ref().is_some_and(|m| m.covers(b)) { self.hits.push((b, Act::Win(i as u8))); } }
@@ -419,19 +420,6 @@ impl App {
         let mut l = self.look.take().unwrap(); let says = self.insides(&mut l, r, id, R::new(b.x, b.bottom() - px(22.0), b.w - px(16.0), px(20.0))); self.look = Some(l); let Some(words) = says else { return };
         let s = px(96.0); let (x, y) = (r.x + (r.w - s) / 2, r.y + (r.h - s) / 2 - px(24.0)); let own = if dir { None } else { self.own_of(self.at, s) }; self.emblem(&name.to_lowercase(), own, sort, R::new(x, y, s, s), tone(sort), false); self.cv.text_c(BODY, R::new(r.x, y + s + px(14.0), r.w, px(24.0)), muted(), &words);
     }
-    fn props_in(&mut self) {
-        let sc = self.cv.scale; let px = move |v: f32| (v * sc).round() as i32; let full = self.cv.full(); let Some(p) = &self.props else { return };
-        let (title, place, mut rows) = (p.title.clone(), p.place.clone(), p.rows.clone()); let mut sum = vec![];
-        if let Some(l) = &p.live { let done = l.done.load(Acquire); let n = |a: &std::sync::atomic::AtomicU64| a.load(Relaxed); let (f, b) = (n(&l.files) + p.add.0, n(&l.bytes) + p.add.1);
-            sum.push((tr("Size||in Properties"), exact(b))); sum.push((tr("Holds||in Properties"), { let h = fill!("{files} {folders}||3 files / in 2 folders", files = list::files(f), folders = count!("in {n} folders", n(&l.folders))); if done { h } else { words::list(&[&h, tr("still counting")]) } })); if p.add.0 == 0 { sum.push((tr("On the drive||in Properties"), list::size(n(&l.disk)))); }
-            if n(&l.links) > 0 { sum.push((tr("Links||in Properties"), fill!("{n}, not counted along", n = list::number(n(&l.links))))); } if n(&l.torn) > 0 { sum.push((tr("Damaged||in Properties"), count!("{n} folders, not counted along", n(&l.torn)))); } if n(&l.shut) > 0 { sum.push((tr("Not counted||in Properties"), count!("{n} folders that Windows doesn't let you see", n(&l.shut)))); } if done { sum.push((tr("Counted in||in Properties, how long it took"), took(l))); }
-        } else { sum.push((tr("Size||in Properties"), exact(p.add.1))); if p.add.0 > 1 { sum.push((tr("Holds||in Properties"), list::files(p.add.0))); } }
-        let at = rows.len().min(1); rows.splice(at..at, sum); self.cv.tint(full, 0x05080c, 110); self.hits.clear(); if let Some(t) = &mut self.cv.told { t.clear(); } self.hits.push((full, Act::Shut));
-        let w = px(560.0).min(full.w - px(40.0)); let iw = w - px(48.0); let lw = (rows.iter().map(|r| self.cv.width(BODY, r.0)).max().unwrap_or(0) + px(16.0)).clamp(px(110.0), iw / 2); let hs: Vec<i32> = rows.iter().map(|r| self.cv.words_h(BODY, iw - lw, 20.0, &r.1).clamp(px(20.0), px(80.0)) + px(8.0)).collect(); let h = px(24.0 + 30.0 + 14.0 + 16.0 + 36.0 + 24.0) + hs.iter().sum::<i32>();
-        let b = R::new((full.w - w) / 2, ((full.h - h) / 2).max(0), w, h); self.hits.push((b, Act::Nothing)); self.cv.pane(b, 12.0, above(), edge(), through()); let (x, mut y) = (b.x + px(24.0), b.y + px(24.0)); self.cv.text(TITLE, R::new(x, y, iw, px(30.0)), ink(), &title); y += px(44.0);
-        for ((k, v), h) in rows.iter().zip(&hs) { self.cv.text(BODY, R::new(x, y, lw, px(20.0)), muted(), k); let old = self.cv.clip(R::new(x + lw, y, iw - lw, *h)); self.cv.words(BODY, R::new(x + lw, y, iw - lw, *h), ink(), 20.0, v); self.cv.unclip(old); y += h; }
-        let by = b.bottom() - px(24.0 + 36.0); let cw = self.cv.width(BODY, tr("Close")) + px(36.0); self.button(R::new(b.right() - px(24.0) - cw, by, cw, px(36.0)), tr("Close"), Act::Shut, true, true); if let Some(p) = place { let s = tr("What takes up the space"); let w = self.cv.width(BODY, s) + px(32.0); self.button(R::new(b.right() - px(32.0) - cw - w, by, w, px(36.0)), s, Act::Space(p), false, true); }
-    }
     fn foot(&mut self, r: R) {
         let sc = self.cv.scale; let px = move |v: f32| (v * sc).round() as i32; let mut r = R::new(r.x + px(16.0), r.y + px(8.0), r.w - px(28.0), r.h - px(16.0)); let bh = px(34.0); let by = r.y + (r.h - bh) / 2;
         // Another program's window waits for a folder: only that counts now.
@@ -512,7 +500,11 @@ impl App {
             About::Twins { n, bytes, top } => (count!("Delete {n} duplicates?", *n), top.clone(), words::list(&[&list::files(*n as u64), &list::size(*bytes)]), tr("One of each stays where it is. The others go into Kaidō's bin and can be put back. The space is free once you empty the bin.").into(), tr("Delete")),
             About::Give(v) => { let s = v.iter().filter_map(|b| b.sum).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1)); let sure = v.iter().all(|b| b.sum.is_some());
                 (if v.len() == 1 { fill!("Delete {what} for good?", what = names(&v[0].items)) } else { tr("Empty the bin?").into() }, if v.len() == 1 { fill!("It was in {p}", p = v[0].from) } else { count!("{n} deletions", v.len()) }, if sure { words::list(&[&list::files(s.0), &list::size(s.1)]) } else { tr("Not all of it is counted yet").into() }, tr("This can't be undone.").into(), tr("Delete for good")) }
-        }; let grave = matches!(&q.about, About::Give(_) | About::Delete { good: true, .. });
+        };
+        // The suite's own folder is named once more, and the button says it too.
+        let suite = if let About::Delete { from, items, .. } = &q.about { items.iter().find(|i| i.dir && bin::suite(&join(from, &i.name))).map(|i| i.name.clone()) } else { None };
+        let (warn, go) = match &suite { Some(n) => (words::sentences(&[&fill!("“{a}” is the folder of the 生活 Suite, with everything in it.", a = n), &warn]), tr("Delete it all the same")), None => (warn, go) };
+        let grave = suite.is_some() || matches!(&q.about, About::Give(_) | About::Delete { good: true, .. });
         let drive = if matches!(&q.about, About::Delete { .. }) { fill!("On drive {d}", d = &path[..2]) } else { String::new() };
         let w = px(560.0).min(full.w - px(40.0)); let iw = w - px(48.0); let ph = self.cv.words_h(BODY, iw - px(24.0), 20.0, &path).min(px(100.0)); let wh = self.cv.words_h(BODY, iw, 20.0, &warn); let fh = self.cv.words_h(BODY, iw, 20.0, &facts);
         let h = px(24.0 + 30.0 + 12.0) + ph + px(20.0) + if drive.is_empty() { 0 } else { px(24.0) } + px(12.0) + fh + px(8.0) + wh + px(24.0 + 36.0 + 24.0);
@@ -540,6 +532,6 @@ pub fn sign_of(s: Sort) -> &'static str { match s { Sort::Folder => path::FOLDER
 /// The map's blocks always have dark words on them, so on light themes they are paler than the signs.
 fn shade(s: Sort) -> u32 { let c = more(which(s)); if now().dark { c } else { blend(0xffffff, c, 120) } }
 /// How long a count took, in words.
-fn took(l: &crate::space::Live) -> String { let t = l.took.load(Relaxed); if t < 10 { tr("under 0.01 seconds").into() } else { fill!("{t} seconds||how long it took", t = words::hundredth(t as f64 / 1000.0)) } }
+pub fn took(l: &crate::space::Live) -> String { let t = l.took.load(Relaxed); if t < 10 { tr("under 0.01 seconds").into() } else { fill!("{t} seconds||how long it took", t = words::hundredth(t as f64 / 1000.0)) } }
 /// 3 files in 2 folders, 12 MB.
 fn held(f: u64, d: u64, b: u64) -> String { words::list(&[&fill!("{files} {folders}||3 files / in 2 folders", files = list::files(f), folders = count!("in {n} folders", d)), &list::size(b)]) }

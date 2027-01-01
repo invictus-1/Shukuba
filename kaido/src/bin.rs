@@ -102,6 +102,8 @@ pub fn may(path: &str) -> Result<(), Why> {
     for (q, whole, name) in locks() { if is(q) || above(q) || *whole && inside(q) { return Err(Why::Lock(name)); } }
     Ok(())
 }
+/// The folder of the 生活 Suite, directly on any drive. It isn't locked, as a copy of it may have to go, but it is asked about in words of its own.
+pub fn suite(path: &str) -> bool { let p = path.trim_end_matches('\\').to_lowercase(); p.get(1..).is_some_and(|r| r == r":\生活 suite") }
 /// What Windows keeps directly on a drive: on every one, and more on one it is installed on, also if that isn't the one that runs. All else there is the person's,
 /// and on a stick nearly everything lies there.
 fn theirs(low: &str) -> bool {
@@ -113,8 +115,7 @@ fn theirs(low: &str) -> bool {
 }
 /// What is locked, in small letters: only itself and what it lies in, or also everything in it.
 fn locks() -> &'static Vec<(String, bool, &'static str)> { static L: OnceLock<Vec<(String, bool, &'static str)>> = OnceLock::new(); L.get_or_init(|| {
-    // Directly on any drive, as it has moved before. Only by its name: looking at a drive of the network that sleeps takes long.
-    let mut v: Vec<(String, bool, &'static str)> = ('c'..='z').map(|d| (format!(r"{d}:\生活 suite"), true, key("it belongs to the 生活 Suite"))).collect();
+    let mut v: Vec<(String, bool, &'static str)> = vec![];
     let mut add = |p: Option<String>, whole: bool, name: &'static str| if let Some(p) = p { let p = p.trim_end_matches('\\').to_string(); if p.len() < 4 { return; }
         // Both as it is written and where it really is.
         if let Some(r) = safe::follow(&p).ok().and_then(|h| safe::real(&h).ok()) { v.push((r.to_lowercase(), whole, name)); } v.push((p.to_lowercase(), whole, name)); };

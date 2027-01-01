@@ -245,6 +245,7 @@
  "Search apps and files": "Apps und Dateien suchen",
  "Searching Windows": "Windows durchsuchen",
  "Seconds on the clock": "Sekunden auf der Uhr",
+ "The year in the date": "Das Jahr im Datum",
  "See-through curtain: {a} %": "Durchsichtiger Vorhang: {a} %",
  "See-through curtain||settings: of the taskbar": "Durchsichtiger Vorhang",
  "Settings": "Einstellungen",
@@ -485,5 +486,11 @@
   "{n} weitere Apps"
  ],
  "{p}. Asks open-meteo.com every half hour, with this place alone.": "{p}. Fragt alle halbe Stunde open-meteo.com, nur mit diesem Ort.",
- "{s} is on the desktop.": "{s} liegt auf dem Desktop."
+ "{s} is on the desktop.": "{s} liegt auf dem Desktop.",
+ "Windows' Recycle Bin": "Papierkorb von Windows",
+ "recycle bin trash deleted files": "papierkorb müll gelöschte dateien",
+ "Empty…||the recycle bin": "Leeren…",
+ "Empty it||the recycle bin": "Leeren",
+ "Empty Windows' Recycle Bin? Everything in it is then gone for good.": "Den Papierkorb von Windows leeren? Alles darin ist dann endgültig weg.",
+ "Windows didn't empty its Recycle Bin.": "Windows hat seinen Papierkorb nicht geleert."
 }

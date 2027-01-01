@@ -21,7 +21,27 @@ impl Who {
     pub fn window(&self, h: isize) -> Option<String> { unsafe { let mut p = PWSTR::null(); let mut n = [0i32; 3]; let [a, b, c] = &mut n; self.0.as_ref()?.of_window(h as _, &mut p, a, b, c).is_ok().then(|| taken(p)).flatten() } }
     pub fn link(&self, path: &str) -> Option<String> { unsafe { let i: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?; let mut p = PWSTR::null(); self.0.as_ref()?.of_link(i.as_raw(), &mut p).is_ok().then(|| taken(p)).flatten() } }
     /// A pinned one's: a Store app is known by its own.
-    pub fn pin(&self, a: &App) -> Option<String> { match &a.how { How::Store(s) => Some(s.to_lowercase()), _ => self.link(&a.key) } }
+    pub fn pin(&self, a: &App) -> Option<String> { match &a.how { How::Store(s) => Some(s.to_lowercase()), How::Shell(s) if s == apps::BIN => Some(s.to_lowercase()), _ => self.link(&a.key) } }
+}
+
+/// The file a running program is. Some let nobody open them, not even for this question (Backblaze's window): Windows' own list of them says it all the same.
+/// `NOREN_NAMELESS` is for tests: of that program Windows says nothing at all.
+pub fn exe(id: u32) -> Option<String> { static MADE_UP: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new(); let made = MADE_UP.get_or_init(|| std::env::var("NOREN_NAMELESS").ok()); asked(id).or_else(|| listed(id)).filter(|p| made.as_ref().is_none_or(|m| !p.eq_ignore_ascii_case(m))) }
+fn asked(id: u32) -> Option<String> { unsafe {
+    use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::*}; let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id); if p.is_null() { return None; } let mut b = vec![0u16; 32768]; let mut n = b.len() as u32; let ok = QueryFullProcessImageNameW(p, 0, b.as_mut_ptr(), &mut n); CloseHandle(p); (ok != 0).then(|| String::from_utf16_lossy(&b[..n as usize]))
+} }
+fn listed(id: u32) -> Option<String> { unsafe {
+    use windows_sys::Win32::System::LibraryLoader::*; #[repr(C)] struct Ask { id: usize, len: u16, room: u16, name: *mut u16 }
+    let f = GetProcAddress(GetModuleHandleW(wide("ntdll.dll").as_ptr()), c"NtQuerySystemInformation".as_ptr() as _)?; let f: unsafe extern "system" fn(i32, *mut c_void, u32, *mut u32) -> i32 = std::mem::transmute(f);
+    let mut b = vec![0u16; 32767]; let mut a = Ask { id: id as usize, len: 0, room: 65534, name: b.as_mut_ptr() }; if id == 0 || f(88, &mut a as *mut _ as _, size_of::<Ask>() as u32, std::ptr::null_mut()) != 0 { return None; }
+    lettered(&String::from_utf16_lossy(&b[..(a.len as usize / 2).min(b.len())]), &drives())
+} }
+/// Which device each letter stands for just now.
+fn drives() -> Vec<(char, String)> { ('A'..='Z').filter_map(|c| unsafe { let mut b = [0u16; 1024]; let n = windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW(wide(&format!("{c}:")).as_ptr(), b.as_mut_ptr(), 1024); (n > 0).then(|| (c, String::from_utf16_lossy(&b[..b.iter().position(|x| *x == 0).unwrap_or(0)]))) }).collect() }
+/// `\Device\HarddiskVolume3\a.exe` as `C:\a.exe`, and a server's as Windows writes them.
+fn lettered(p: &str, drives: &[(char, String)]) -> Option<String> {
+    for (c, d) in drives { if let Some(rest) = p.get(..d.len()).filter(|s| !d.is_empty() && s.eq_ignore_ascii_case(d)).map(|_| &p[d.len()..]).filter(|r| r.starts_with('\\')) { return Some(format!("{c}:{rest}")); } }
+    p.strip_prefix(r"\Device\Mup\").map(|r| format!(r"\\{r}"))
 }
 
 /// The entries of Windows' list: each a zero, its length and a place as the shell writes it; 255 ends it.
@@ -34,12 +54,13 @@ fn plain(n: &str) -> &str { match n.rsplit_once(" (") { Some((a, b)) if !a.is_em
 const LIST: &str = r"shell:AppsFolder\";
 /// An open program as something that can be pinned: as Windows' list of all apps has it, if it is there. Its file may lie in a folder named after its version, and be gone after the next update.
 pub fn lasting(id: &str, a: &App) -> App {
+    if a.key == apps::BIN { return apps::bin(); }
     let found = (!id.contains(":\\")).then(|| unsafe { let i: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(format!("{LIST}{id}")), None).ok()?; let say = |k| i.GetDisplayName(k).ok().and_then(|p| { let s = p.to_string().ok(); CoTaskMemFree(Some(p.0 as _)); s }); Some((say(SIGDN_PARENTRELATIVEPARSING)?, say(SIGDN_NORMALDISPLAY)?)) }).flatten();
     match found { Some((id, name)) => app(&if matches!(a.how, How::Store(_)) { id } else { format!("{LIST}{id}") }, &name).unwrap_or_else(|| a.clone()), None => App { pic: None, ..a.clone() } }
 }
 /// What is written for one of them, and the program it is. None if it is gone.
 pub fn app(key: &str, name: &str) -> Option<App> {
-    let p = Path::new(key); let how = if key.starts_with(LIST) || key.to_lowercase().ends_with(".lnk") && apps::away(key) { How::Shell(key.into()) } else if key.contains('!') && !p.is_file() { How::Store(key.into()) } else if !apps::away(key) && !p.is_file() { return None } else if key.to_lowercase().ends_with(".lnk") { apps::link(key)? } else { How::Direct { exe: key.into(), args: String::new(), dir: String::new(), show: 1, link: key.into() } };
+    if key == apps::BIN { return Some(apps::bin()); } let p = Path::new(key); let how = if key.starts_with(LIST) || key.to_lowercase().ends_with(".lnk") && apps::away(key) { How::Shell(key.into()) } else if key.contains('!') && !p.is_file() { How::Store(key.into()) } else if !apps::away(key) && !p.is_file() { return None } else if key.to_lowercase().ends_with(".lnk") { apps::link(key)? } else { How::Direct { exe: key.into(), args: String::new(), dir: String::new(), show: 1, link: key.into() } };
     Some(App { key: key.into(), name: name.into(), plain: apps::plain(name), how, stamp: 0, pic: None, aside: false, loose: false })
 }
 pub fn pinned() -> Vec<App> { unsafe {
@@ -61,6 +82,12 @@ mod tests {
         let (a, c): (&[u8], &[u8]) = (&[4, 0, 9, 9, 0, 0], &[3, 0, 1, 2, 0, 0, 0]); let b = made(&[a, c]); assert_eq!(parts(&b), [a, c]); assert!(parts(&[]).is_empty()); assert!(parts(&[0xff]).is_empty());
         // Cut off anywhere, or made up: never more than what is really there.
         for n in 0..b.len() { assert!(parts(&b[..n]).len() <= 2); } assert!(parts(&made(&[&[200, 0, 1, 0, 0]])).is_empty()); assert!(parts(&made(&[&[0, 0]])).is_empty()); assert!(parts(&[0, 255, 255, 255, 255, 1]).is_empty());
+    }
+    #[test]
+    fn a_program_is_found_without_opening_it() {
+        let me = std::process::id(); let (a, b) = (asked(me).unwrap(), listed(me).unwrap()); assert_eq!(a.to_lowercase(), b.to_lowercase()); assert!(listed(0).is_none() && listed(u32::MAX - 2).is_none());
+        let d = [('C', r"\Device\HarddiskVolume3".to_string()), ('D', r"\Device\HarddiskVolume30".into()), ('E', String::new())]; let l = |p: &str| lettered(p, &d); assert_eq!(l(r"\Device\HarddiskVolume3\a b\c.exe").as_deref(), Some(r"C:\a b\c.exe")); assert_eq!(l(r"\device\harddiskvolume30\x.exe").as_deref(), Some(r"D:\x.exe")); assert_eq!(l(r"\Device\Mup\server\share\x.exe").as_deref(), Some(r"\\server\share\x.exe"));
+        for p in [r"\Device\HarddiskVolume9\x.exe", r"\Device\HarddiskVolume3", "", "写真"] { assert_eq!(l(p), None, "{p}"); }
     }
     #[test]
     fn a_second_shortcut_has_the_same_name() { for (a, b) in [("Discord (2)", "Discord"), ("Discord", "Discord"), ("Tool (x64)", "Tool (x64)"), (" (2)", " (2)"), ("A (2024)", "A (2024)")] { assert_eq!(plain(a), b); } }

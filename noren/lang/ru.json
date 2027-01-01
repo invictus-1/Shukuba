@@ -245,6 +245,7 @@
  "Search apps and files": "Поиск приложений и файлов",
  "Searching Windows": "Поиск в Windows",
  "Seconds on the clock": "Секунды на часах",
+ "The year in the date": "Год в дате",
  "See-through curtain: {a} %": "Прозрачность занавеса: {a} %",
  "See-through curtain||settings: of the taskbar": "Прозрачность занавеса",
  "Settings": "Настройки",
@@ -486,5 +487,11 @@
   "Ещё {n} приложений"
  ],
  "{p}. Asks open-meteo.com every half hour, with this place alone.": "{p}. Каждые полчаса спрашивает open-meteo.com, передавая только это место.",
- "{s} is on the desktop.": "{s} теперь на рабочем столе."
+ "{s} is on the desktop.": "{s} теперь на рабочем столе.",
+ "Windows' Recycle Bin": "Корзина Windows",
+ "recycle bin trash deleted files": "корзина мусор удалённые файлы",
+ "Empty…||the recycle bin": "Очистить…",
+ "Empty it||the recycle bin": "Очистить",
+ "Empty Windows' Recycle Bin? Everything in it is then gone for good.": "Очистить корзину Windows? Всё, что в ней лежит, пропадёт навсегда.",
+ "Windows didn't empty its Recycle Bin.": "Windows не очистила корзину."
 }

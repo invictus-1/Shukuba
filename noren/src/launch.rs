@@ -22,7 +22,7 @@ pub fn start(h: &How, admin: bool) -> Result<(), u32> { match h {
     How::Store(id) => store(id),
 } }
 /// Whether Windows can run it as administrator. Of the Store's apps only those that are ordinary programs inside, such as Terminal: the others have no such way.
-pub fn may_admin(h: &How) -> bool { let How::Store(id) = h else { return true }; static KNOWN: Mutex<Option<std::collections::HashMap<String, bool>>> = Mutex::new(None); let mut k = KNOWN.lock().unwrap_or_else(|e| e.into_inner()); let k = k.get_or_insert_default(); if let Some(b) = k.get(id) { return *b; } let b = manifest(id).is_some_and(|m| ordinary(&m, id.split_once('!').map_or("", |x| x.1))); k.insert(id.clone(), b); b }
+pub fn may_admin(h: &How) -> bool { if matches!(h, How::Shell(s) if s == crate::apps::BIN) { return false; } let How::Store(id) = h else { return true }; static KNOWN: Mutex<Option<std::collections::HashMap<String, bool>>> = Mutex::new(None); let mut k = KNOWN.lock().unwrap_or_else(|e| e.into_inner()); let k = k.get_or_insert_default(); if let Some(b) = k.get(id) { return *b; } let b = manifest(id).is_some_and(|m| ordinary(&m, id.split_once('!').map_or("", |x| x.1))); k.insert(id.clone(), b); b }
 /// What a Store app says about itself.
 fn manifest(id: &str) -> Option<String> { unsafe {
     use windows_sys::Win32::Storage::Packaging::Appx::*; let family = wide(id.split_once('!')?.0); let (mut n, mut len) = (0u32, 0u32); FindPackagesByPackageFamily(family.as_ptr(), 0x10, &mut n, null_mut(), &mut len, null_mut(), null_mut()); if n == 0 || len == 0 || len > 1 << 16 { return None; }
@@ -69,7 +69,7 @@ pub fn show(h: &How) -> Result<(), u32> { let p = match h { How::Direct { exe, .
 // ---- lock, sleep, restart, shut down ----
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Power { Lock, Sleep, SignOut, Restart, ShutDown }
+pub enum Power { Lock, Sleep, SignOut, Restart, ShutDown, /** Not the PC: Windows' Recycle Bin is emptied. It is asked about in the same way. */ Bin }
 /// The right to do it is there for everybody, but switched off until asked for.
 fn may() -> bool { unsafe {
     let mut t = null_mut(); if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut t) == 0 { return false; }
@@ -78,13 +78,18 @@ fn may() -> bool { unsafe {
 } }
 /// Somebody else is signed in at this PC too: Windows says no, so that nothing of theirs is lost, and that stays so.
 pub const OTHERS: u32 = 1191;
+/// Empties Windows' Recycle Bin on every drive, for good. Whoever calls it has asked before: Windows doesn't ask again. One that is empty already is no fault.
+fn empty() -> Result<(), u32> { unsafe {
+    use windows_sys::Win32::{System::Com::*, UI::Shell::*}; CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32); let r = SHEmptyRecycleBinW(null_mut(), null(), SHERB_NOCONFIRMATION); let left = r < 0 && crate::apps::bin_full(); crate::log("bin emptied", &[r as i64, left as i64]); CoUninitialize(); if left { Err(r as u32) } else { Ok(()) }
+} }
 /// Programs are asked to close, never forced: what isn't saved can still be saved.
 pub fn power(p: Power) -> Result<(), u32> { unsafe {
+    if p == Power::Bin { return empty(); }
     use windows_sys::Win32::System::{Power::SetSuspendState, Shutdown::*};
     if p != Power::Lock && !may() { return Err(ERROR_PRIVILEGE_NOT_HELD); }
     // The way Windows' own `shutdown` goes. `ExitWindowsEx` never came back from shutting down in the throwaway Windows, with any numbers (`box-test.py <name> exits-8`), so it is only the second try.
     let end = |how: u32, old: u32| { let c = InitiateShutdownW(null(), null(), 0, how, SHTDN_REASON_FLAG_PLANNED); if c == 0 { 1 } else if c == OTHERS { SetLastError(c); 0 } else { ExitWindowsEx(old, SHTDN_REASON_FLAG_PLANNED) } };
-    let ok = match p { Power::Lock => LockWorkStation(), Power::Sleep => SetSuspendState(false, false, false) as i32, Power::SignOut => ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_FLAG_PLANNED), Power::Restart => end(SHUTDOWN_RESTART, EWX_REBOOT), Power::ShutDown => end(SHUTDOWN_POWEROFF | SHUTDOWN_HYBRID, EWX_POWEROFF | EWX_HYBRID_SHUTDOWN) };
+    let ok = match p { Power::Lock => LockWorkStation(), Power::Sleep => SetSuspendState(false, false, false) as i32, Power::SignOut => ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_FLAG_PLANNED), Power::Restart => end(SHUTDOWN_RESTART, EWX_REBOOT), Power::ShutDown => end(SHUTDOWN_POWEROFF | SHUTDOWN_HYBRID, EWX_POWEROFF | EWX_HYBRID_SHUTDOWN), Power::Bin => 1 };
     if ok == 0 { Err(GetLastError()) } else { Ok(()) }
 } }
 

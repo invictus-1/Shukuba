@@ -245,6 +245,7 @@
  "Search apps and files": "앱 및 파일 검색",
  "Searching Windows": "Windows 검색",
  "Seconds on the clock": "시계에 초 표시",
+ "The year in the date": "날짜에 연도 표시",
  "See-through curtain: {a} %": "커튼 투명도: {a} %",
  "See-through curtain||settings: of the taskbar": "커튼 투명도",
  "Settings": "설정",
@@ -484,5 +485,11 @@
   "앱 {n}개 더"
  ],
  "{p}. Asks open-meteo.com every half hour, with this place alone.": "{p}. 30분마다 이 장소만 보내 open-meteo.com에 묻습니다.",
- "{s} is on the desktop.": "{s}이(가) 바탕 화면에 있습니다."
+ "{s} is on the desktop.": "{s}이(가) 바탕 화면에 있습니다.",
+ "Windows' Recycle Bin": "Windows 휴지통",
+ "recycle bin trash deleted files": "휴지통 쓰레기통 삭제 파일",
+ "Empty…||the recycle bin": "비우기…",
+ "Empty it||the recycle bin": "비우기",
+ "Empty Windows' Recycle Bin? Everything in it is then gone for good.": "Windows 휴지통을 비울까요? 안에 있는 모든 것이 영구히 사라집니다.",
+ "Windows didn't empty its Recycle Bin.": "Windows가 휴지통을 비우지 못했습니다."
 }

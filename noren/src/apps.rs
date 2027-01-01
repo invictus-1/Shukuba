@@ -101,6 +101,19 @@ fn windows_list() -> Vec<(String, String)> { unsafe {
     }
     v
 } }
+/// Windows' own Recycle Bin: no program, but it is found, pinned and dragged like one. Its stamp says how full it was: 1 empty, 2 not.
+pub const BIN: &str = "shell:RecycleBinFolder";
+pub fn bin_name() -> &'static str { crate::words::tr("Windows' Recycle Bin") }
+/// What a program is found by. The bin has other names too, and the English one in every language.
+fn sought(key: &str, name: &str) -> String { if key != BIN { return plain(name); } let w = crate::words::key("recycle bin trash deleted files"); format!("{} {} {w}", plain(name), plain(crate::words::tr(w))) }
+/// The bin is called as the menu's language has it now.
+pub fn named(a: &mut App) { if a.key == BIN { a.name = bin_name().into(); a.plain = sought(BIN, &a.name); } }
+pub fn bin() -> App { let mut a = App { key: BIN.into(), name: String::new(), plain: String::new(), how: How::Shell(BIN.into()), stamp: 0, pic: None, aside: false, loose: false }; named(&mut a); a }
+/// Whether something lies in it. Only the first thing is asked for: counting all of it can take long.
+pub fn bin_full() -> bool { unsafe {
+    let Ok(f) = SHCreateItemFromParsingName::<_, _, IShellItem>(&w(BIN), None) else { return false }; let Ok(e) = f.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else { return false };
+    let mut one = [None]; let mut n = 0; e.Next(&mut one, Some(&mut n)).is_ok() && n > 0
+} }
 /// Everything that can be started. `old` gives the icons it has already.
 pub fn scan(old: &[App], pins: &[Pin]) -> Vec<App> {
     let mut files = vec![]; let mut seen = HashSet::new(); for r in roots() { walk(&r, &mut files, 0); }
@@ -113,10 +126,10 @@ pub fn scan(old: &[App], pins: &[Pin]) -> Vec<App> {
         let how = if store { How::Store(id.clone()) } else { How::Shell(format!(r"shell:AppsFolder\{id}")) };
         v.push(App { key: id, aside: aside(&n), plain: p, name: n, how, stamp: 0, pic: None, loose: false });
     }
-    let have: HashSet<String> = v.iter().map(|a| a.key.clone()).collect();
+    v.push(bin()); let have: HashSet<String> = v.iter().map(|a| a.key.clone()).collect();
     for p in pins { if !have.contains(&p.key) && Path::new(&p.key).is_file() { if let Some(a) = from_link(Path::new(&p.key), true) { v.push(a); } } }
     let was: HashMap<&str, &App> = old.iter().map(|a| (a.key.as_str(), a)).collect();
-    for a in &mut v { if let Some(o) = was.get(a.key.as_str()) { if o.stamp == a.stamp { a.pic = o.pic.clone(); } } }
+    for a in &mut v { if let Some(o) = was.get(a.key.as_str()) { if a.key == BIN { a.stamp = o.stamp; } if o.stamp == a.stamp { a.pic = o.pic.clone(); } } }
     v.sort_by(|a, b| a.plain.cmp(&b.plain).then_with(|| a.key.cmp(&b.key))); v
 }
 
@@ -189,7 +202,7 @@ pub fn read(b: &[u8]) -> Option<Vec<App>> {
         let how = match i.n(1)?[0] { 0 => { let (exe, args, dir, link) = (i.text()?, i.text()?, i.text()?, i.text()?); How::Direct { exe, args, dir, link, show: i.u16()? } } 1 => How::Shell(i.text()?), 2 => How::Store(i.text()?), _ => return None };
         let (pw, ph) = (i.u16()? as i32, i.u16()? as i32); if pw > 1024 || ph > 1024 { return None; }
         let pic = if pw * ph > 0 { Some(Arc::new(Pic { w: pw, h: ph, px: i.n((pw * ph * 4) as usize)?.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect() })) } else { None };
-        v.push(App { plain: plain(&name), key, name, how, stamp, pic, aside: f & 1 != 0, loose: f & 2 != 0 });
+        v.push(App { plain: sought(&key, &name), key, name, how, stamp, pic, aside: f & 1 != 0, loose: f & 2 != 0 });
     }
     i.0.is_empty().then_some(v)
 }

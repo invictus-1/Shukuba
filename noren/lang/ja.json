@@ -245,6 +245,7 @@
  "Search apps and files": "アプリとファイルを検索",
  "Searching Windows": "Windows 検索",
  "Seconds on the clock": "時計に秒を表示",
+ "The year in the date": "日付に年を表示",
  "See-through curtain: {a} %": "のれんの透け具合: {a} %",
  "See-through curtain||settings: of the taskbar": "のれんの透け具合",
  "Settings": "設定",
@@ -484,5 +485,11 @@
   "ほかに{n}個のアプリ"
  ],
  "{p}. Asks open-meteo.com every half hour, with this place alone.": "{p}。30分ごとに open-meteo.com に、この場所だけを送って尋ねます。",
- "{s} is on the desktop.": "{s} をデスクトップに置きました。"
+ "{s} is on the desktop.": "{s} をデスクトップに置きました。",
+ "Windows' Recycle Bin": "Windows のごみ箱",
+ "recycle bin trash deleted files": "ごみ箱 ゴミ箱 削除 ファイル",
+ "Empty…||the recycle bin": "空にする…",
+ "Empty it||the recycle bin": "空にする",
+ "Empty Windows' Recycle Bin? Everything in it is then gone for good.": "Windows のごみ箱を空にしますか？中のものはすべて完全に消えます。",
+ "Windows didn't empty its Recycle Bin.": "Windows のごみ箱を空にできませんでした。"
 }

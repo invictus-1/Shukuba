@@ -245,6 +245,7 @@
  "Search apps and files": "搜索应用和文件",
  "Searching Windows": "搜索 Windows",
  "Seconds on the clock": "时钟显示秒",
+ "The year in the date": "日期中显示年份",
  "See-through curtain: {a} %": "门帘透明度：{a} %",
  "See-through curtain||settings: of the taskbar": "门帘透明度",
  "Settings": "设置",
@@ -484,5 +485,11 @@
   "还有 {n} 个应用"
  ],
  "{p}. Asks open-meteo.com every half hour, with this place alone.": "{p}。每半小时向 open-meteo.com 查询，只发送这个地点。",
- "{s} is on the desktop.": "{s} 已放到桌面。"
+ "{s} is on the desktop.": "{s} 已放到桌面。",
+ "Windows' Recycle Bin": "Windows 回收站",
+ "recycle bin trash deleted files": "回收站 垃圾桶 已删除 文件",
+ "Empty…||the recycle bin": "清空…",
+ "Empty it||the recycle bin": "清空",
+ "Empty Windows' Recycle Bin? Everything in it is then gone for good.": "要清空 Windows 回收站吗？其中的所有内容将永久消失。",
+ "Windows didn't empty its Recycle Bin.": "Windows 未能清空回收站。"
 }

@@ -75,7 +75,7 @@ pub fn of_icon(h: HICON, size: i32) -> Option<Pic> { unsafe {
 /// Whether Windows shows the signs of this program without its arrow. Only read.
 fn promoted(wnd: isize) -> (String, bool) { let e = exe_of(wnd); let on = !e.is_empty() && listed(&e); (e, on) }
 fn exe_of(wnd: isize) -> String { unsafe {
-    let mut p = 0; GetWindowThreadProcessId(wnd as HWND, &mut p); let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, p); if h.is_null() { return String::new(); } let mut b = vec![0u16; 32768]; let mut n = b.len() as u32; let ok = QueryFullProcessImageNameW(h, 0, b.as_mut_ptr(), &mut n); CloseHandle(h); if ok == 0 { return String::new(); } String::from_utf16_lossy(&b[..n as usize]).to_lowercase()
+    let mut p = 0; GetWindowThreadProcessId(wnd as HWND, &mut p); crate::who::exe(p).unwrap_or_default().to_lowercase()
 } }
 fn listed(exe: &str) -> bool { unsafe {
     let mut k = null_mut(); if RegOpenKeyExW(HKEY_CURRENT_USER, wide(r"Control Panel\NotifyIconSettings").as_ptr(), 0, KEY_READ, &mut k) != 0 { return false; } let mut found = false;
@@ -187,10 +187,12 @@ fn words(version: u32, id: u32, hand: Hand, x: i32, y: i32) -> Vec<(usize, isize
     let v: &[u32] = match (hand, version >= 3) { (Hand::Over, _) => &[WM_MOUSEMOVE], (Hand::Left, false) => &[WM_LBUTTONDOWN, WM_LBUTTONUP], (Hand::Left, true) => &[WM_LBUTTONDOWN, WM_LBUTTONUP, WM_USER], (Hand::Twice, _) => &[WM_LBUTTONDBLCLK, WM_LBUTTONUP], (Hand::Right, false) => &[WM_RBUTTONDOWN, WM_RBUTTONUP], (Hand::Right, true) => &[WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU], (Hand::Middle, _) => &[WM_MBUTTONDOWN, WM_MBUTTONUP] };
     v.iter().map(|m| if version >= 4 { ((x as u16 as usize) | (y as u16 as usize) << 16, (*m | (id & 0xffff) << 16) as i32 as isize) } else { (id as usize, *m as isize) }).collect()
 }
+/// After a real click, never for the mouse passing over: whoever it concerns may come to the front. Not only the sign's own program, for some start another one for their window.
+pub fn may_front() { unsafe { AllowSetForegroundWindow(u32::MAX); } }
 pub fn click(key: (isize, u32), hand: Hand) { let Some(s) = lock(&SIGNS).iter().find(|s| s.key() == key).cloned() else { return }; unsafe {
     // The message comes from us, so it must be one Windows lets anybody send: never a command or a close for a window whoever made the sign only named. And none to ourselves.
     if !(0x400..=0xffff).contains(&s.call) || exe_of(s.wnd) == std::env::current_exe().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default() { return; }
-    let mut p = POINT { x: 0, y: 0 }; GetCursorPos(&mut p); if hand != Hand::Over { let mut o = 0; GetWindowThreadProcessId(s.wnd as HWND, &mut o); AllowSetForegroundWindow(o); } for (w, l) in words(s.version, s.id, hand, p.x, p.y) { SendNotifyMessageW(s.wnd as HWND, s.call, w, l); }
+    let mut p = POINT { x: 0, y: 0 }; GetCursorPos(&mut p); if hand != Hand::Over { may_front(); } for (w, l) in words(s.version, s.id, hand, p.x, p.y) { SendNotifyMessageW(s.wnd as HWND, s.call, w, l); }
 } }
 
 // ---- sound and network ----

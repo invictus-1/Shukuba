@@ -346,17 +346,14 @@ fn look() -> bool { if dragged() { return false; } unsafe {
 } }
 /// The clock counts seconds too, if somebody wants that. Then it is woken just after each new one: every half second alone would let it stumble.
 static SECONDS: AtomicBool = AtomicBool::new(false);
-/// The date has its year, if somebody wants that.
-static YEAR: AtomicBool = AtomicBool::new(false);
-/// How the date is written.
-fn dated(l: words::Lang, year: bool) -> &'static str { use words::Lang::*; match (l, year) { (En, false) => "ddd d MMM", (En, true) => "ddd d MMM yyyy", (Ja | Zh, false) => "M月d日 ddd", (Ja | Zh, true) => "yyyy年M月d日 ddd", (Ko, false) => "M월 d일 ddd", (Ko, true) => "yyyy년 M월 d일 ddd", (_, false) => "ddd d. MMM", (_, true) => "ddd d. MMM yyyy" } }
+/// How its date is written, and whether numbers have the weekday with them.
+static DATE: Mutex<(crate::date::Day, bool)> = Mutex::new((crate::date::Day::Words, false));
 unsafe fn next_second(h: HWND) { unsafe { if SECONDS.load(SeqCst) { let mut n: SYSTEMTIME = std::mem::zeroed(); windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut n); SetTimer(h, SECOND, 1005 - (n.wMilliseconds as u32).min(999), None); } else { KillTimer(h, SECOND); } } }
 /// New time: true if it reads differently now.
 fn tells() -> bool { let t = clock(); with(|a| { let n = (a.bar.time.as_str(), a.bar.day.as_str()) != (&t.0, &t.1); (a.bar.time, a.bar.day) = t; n }).unwrap_or(false) }
 /// The clock, in the way this PC writes it.
 fn clock() -> (String, String) { unsafe { let short = if SECONDS.load(SeqCst) { 0 } else { TIME_NOSECONDS };
-    let mut b = [0u16; 80]; let n = GetTimeFormatEx(null(), short, null(), null(), b.as_mut_ptr(), 80); let t = String::from_utf16_lossy(&b[..(n - 1).max(0) as usize]); let l = wide(words::lang().locale()); let f = wide(dated(words::lang(), YEAR.load(SeqCst)));
-    let n = GetDateFormatEx(l.as_ptr(), 0, null(), f.as_ptr(), b.as_mut_ptr(), 80, null()); (t, String::from_utf16_lossy(&b[..(n - 1).max(0) as usize]))
+    let mut b = [0u16; 80]; let n = GetTimeFormatEx(null(), short, null(), null(), b.as_mut_ptr(), 80); let t = String::from_utf16_lossy(&b[..(n - 1).max(0) as usize]); let (d, week) = *DATE.lock().unwrap_or_else(|e| e.into_inner()); (t, d.write(&crate::date::today(), week))
 } }
 static PAPERS: Mutex<Vec<(isize, Paper)>> = Mutex::new(vec![]);
 /// Works out the glass again, on a thread of its own.
@@ -365,7 +362,7 @@ fn papers() { let Some((to, v)) = with(|a| { a.copied = paper::changed(); let mu
 /// Colours, glass and language stand in Noren's settings. True if they changed.
 fn settings() -> bool { let f = home().join("set.txt"); let at = std::fs::metadata(&f).and_then(|m| m.modified()).ok(); if with(|a| a.set == at && at.is_some()).unwrap_or(true) { return false; } with(|a| a.set = at);
     let s = std::fs::read_to_string(&f).unwrap_or_default(); let said = |k: &str| s.lines().find_map(|l| l.strip_prefix(k)).unwrap_or_default().trim().to_string(); words::load(&s); c::load(&s); c::wear(c::named(&said("colours="))); c::tune(if crate::see_through() { said("glass=").parse().unwrap_or(5).min(c::CLEAR) } else { 0 });
-    let style = Style::of(&s); let rod = style != Style::Islands; ROD.store(rod, SeqCst); with(|a| { a.moves = said("moves=") != "0"; SECONDS.store(said("seconds=") == "1", SeqCst); YEAR.store(said("year=") == "1", SeqCst); music::want(said("music=") != "0"); weather::want(said("weather=") == "1"); a.bar.wood = style == Style::Wood; a.bar.veil = said("veil=").parse().unwrap_or(0).min(VEILS); if a.bar.rod != rod { a.bar.rod = rod; for w in &mut a.wins { w.shown = false; } } }); true }
+    let style = Style::of(&s); let rod = style != Style::Islands; ROD.store(rod, SeqCst); with(|a| { a.moves = said("moves=") != "0"; SECONDS.store(said("seconds=") == "1", SeqCst); *DATE.lock().unwrap_or_else(|e| e.into_inner()) = (crate::date::Day::of(&s), said("weekday=") == "1"); music::want(said("music=") != "0"); weather::want(said("weather=") == "1"); a.bar.wood = style == Style::Wood; a.bar.veil = said("veil=").parse().unwrap_or(0).min(VEILS); if a.bar.rod != rod { a.bar.rod = rod; for w in &mut a.wins { w.shown = false; } } }); true }
 /// Windows gives a window that isn't active a plain grey in place of its glass. Ours never is, so it is told so, and only a change counts.
 unsafe fn fresh(h: HWND) { unsafe { DefWindowProcW(h, WM_NCACTIVATE, 0, -1); DefWindowProcW(h, WM_NCACTIVATE, 1, -1); } }
 unsafe fn dress(h: HWND) { unsafe {
@@ -593,7 +590,7 @@ impl Bar {
     fn number(&self, a: Act) -> u64 { match a { Act::Item(i) => access::id(("item", self.items.get(i).map(|i| &i.id))), Act::Sign(i) => access::id(("sign", self.signs.get(i).map(|s| s.key()))), a => access::id(format!("{a:?}")) } }
     /// Its name, what else there is to say.
     fn called(&self, a: Act) -> (String, String) { let s = |t: &str| (t.to_string(), String::new()); match a {
-        Act::Start => s(tr("Start")), Act::More => s(tr("Hidden icons")), Act::Clock => s(&format!("{}, {}", self.time, self.day)), Act::Tongue | Act::Way => (self.tongue.name.clone(), tr("Language").into()),
+        Act::Start => s(tr("Start")), Act::More => s(tr("Hidden icons")), Act::Clock => s(&format!("{}, {}", self.time, /* Numbers say nobody which one is the month. */ if DATE.lock().unwrap_or_else(|e| e.into_inner()).0.numbers() { crate::date::spoken(&crate::date::today()) } else { self.day.clone() })), Act::Tongue | Act::Way => (self.tongue.name.clone(), tr("Language").into()),
         Act::Quick => (tr("Sound and network").into(), self.levels(true)), Act::Music => (self.song.as_ref().map(|s| s.line()).unwrap_or_default(), match &self.song { Some(s) if s.plays => tr("Playing||music").into(), _ => tr("Paused||music").into() }), Act::Weather => s(&self.sky.as_ref().map(|s| s.line()).unwrap_or_default()), Act::Sign(i) => s(&self.signs.get(i).map(|s| s.tip.replace(['\r', '\n'], "  ")).unwrap_or_default()),
         Act::Item(i) => { let Some(i) = self.items.get(i) else { return s("") }; let mut h = vec![]; if !i.wins.is_empty() { h.push(crate::fill!("Open windows: {n}", n = i.wins.len())); } if i.wins.iter().any(|w| self.wants.contains(w)) { h.push(tr("Wants attention").into()); } if let Some(n) = self.counts.get(&i.id) { h.push(crate::fill!("New: {n}||so many messages", n = n)); } (i.app.name.clone(), h.join(", ")) }
     } }
@@ -723,11 +720,6 @@ pub fn run(door: u32, kept: bool) -> i32 { unsafe {
 mod tests {
     use super::*;
     fn app(n: &str) -> App { let k = format!(r"C:\made up\{n}.exe"); App { how: bare(&k), key: k, name: n.into(), plain: n.into(), stamp: 0, pic: None, aside: false, loose: false } }
-    #[test]
-    fn the_date_has_its_year_if_wanted() {
-        let on = |l: words::Lang, year| unsafe { let mut t: SYSTEMTIME = std::mem::zeroed(); (t.wYear, t.wMonth, t.wDay) = (2026, 12, 31); let mut b = [0u16; 80]; let n = GetDateFormatEx(wide(l.locale()).as_ptr(), 0, &t, wide(dated(l, year)).as_ptr(), b.as_mut_ptr(), 80, null()); String::from_utf16_lossy(&b[..(n - 1).max(0) as usize]) };
-        use words::Lang::*; for l in [En, De, Es, Ja, Ko, Ru, Zh] { let (a, b) = (on(l, false), on(l, true)); println!("{a} | {b}"); assert!(!a.contains("2026") && b.contains("2026") && b.contains("31") && a.contains("31"), "{a} {b}"); } assert_eq!(on(En, true), "Thu 31 Dec 2026"); assert_eq!(on(De, true), "Do 31. Dez 2026"); assert_eq!(on(Ja, true), "2026年12月31日 木");
-    }
     #[test]
     fn windows_keep_their_order() {
         let mut o = vec![]; let mut go = |v: &[isize], gone: &[isize]| { let mut v = v.to_vec(); let new = settle(&mut o, &mut v, |h| !gone.contains(&h)); (v, new) };

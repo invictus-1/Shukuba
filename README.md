@@ -1,3 +1,5 @@
+![Shukuba 宿場: Kaidō, a file manager, and Noren, a Start menu for Windows](docs/banner.png)
+
 # 宿場 Shukuba
 
 **Two free programs for 64-bit Windows 10 and 11 that take over from Explorer and the Start menu, and give both back whenever you like.**

@@ -1146,5 +1146,20 @@
  "{who}, and it holds||whose signature a program has": "{who}, und sie ist gültig",
  "{who}, but Windows doesn't trust it||whose signature a program has": "{who}, aber Windows vertraut ihr nicht",
  "{w} × {h} pixels": "{w} × {h} Pixel",
- "“{a}” is the folder of the 生活 Suite, with everything in it.": "„{a}“ ist der Ordner der 生活 Suite mit allem, was darin ist."
+ "“{a}” is the folder of the 生活 Suite, with everything in it.": "„{a}“ ist der Ordner der 生活 Suite mit allem, was darin ist.",
+ "freed at least {a}": "mindestens {a} frei geworden",
+ "frees at least {a}": "macht mindestens {a} frei",
+ "freed {a}": "{a} frei geworden",
+ "frees {a}": "macht {a} frei",
+ "That frees at least {a}. Not everything could be read.": "Das macht mindestens {a} frei. Nicht alles ließ sich lesen.",
+ "That frees no space worth mentioning.": "Das macht keinen nennenswerten Platz frei.",
+ "That frees {a} on the drive.": "Das macht {a} auf dem Laufwerk frei.",
+ "Some of these files are also somewhere else on the drive and stay there.": "Einige dieser Dateien liegen auch noch woanders auf dem Laufwerk und bleiben dort.",
+ "counting what it frees": "zählt, was es frei macht",
+ "{a} still open in another program": "{a} noch in einem anderen Programm offen",
+ "Counting how much space that frees …": "Zählt, wie viel Platz das frei macht …",
+ "{n} files are gone, but another program still has them open. Their {a} are free once it lets go.": [
+  "{n} Datei ist weg, aber ein anderes Programm hat sie noch offen. Ihre {a} sind frei, sobald es sie loslässt.",
+  "{n} Dateien sind weg, aber ein anderes Programm hat sie noch offen. Ihre {a} sind frei, sobald es sie loslässt."
+ ]
 }

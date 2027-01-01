@@ -255,10 +255,11 @@ impl App {
         for k in 0..=fit { let Some(&i) = v.get((from + k) as usize) else { break };
             let b = R::new(r.x + px(6.0), r.y + k * row, r.w - px(22.0), row - px(2.0)); let hot = self.hit(b, Act::Entry(i)); let on = i == self.entry; if on || hot { self.cv.round(b, 7.0, if on { chosen() } else { hover() }); }
             let d = self.batches[i].clone(); let live = d.state == State::Here; let s = px(20.0); let sort = if d.items[0].dir { Sort::Folder } else { list::kind_of(&d.items[0].name.to_lowercase()) }; self.emblem(&d.items[0].name.to_lowercase(), None, sort, R::new(b.x + px(8.0), b.y + px(9.0), s, s), if live { tone(sort) } else { faint() }, !live);
-            let w = px(230.0).min(b.w / 2); let (l, e) = (R::new(b.x + px(40.0), b.y + px(6.0), b.w - px(60.0) - w, px(22.0)), R::new(b.right() - w - px(10.0), b.y + px(6.0), w, px(22.0)));
+            let more = d.sum.and_then(|(_, n)| match (d.state, d.room) { (State::Here, None) => Some(tr("counting what it frees").to_string()), (State::Here, Some(r)) => r.beside(n, false), (State::Gone(_), Some(r)) => r.beside(n, true), _ => None });
+            let sum = d.sum.map_or(String::new(), |(f, n)| { let (f, n) = (list::files(f), list::size(n)); more.map_or_else(|| words::list(&[&f, &n]), |m| words::list(&[&f, &n, &m])) });
+            let (state, c) = match d.state { State::Here => (fill!("Deleted {t}", t = lower(&list::day(list::from_unix(d.when), self.now))), muted()), State::Going => (tr("Space is being freed").into(), road()), State::Gone(t) => { let s = fill!("Gone for good, {t}", t = lower(&list::day(list::from_unix(t), self.now))); (match d.room.filter(|r| r.open > 0) { Some(r) => words::list(&[&s, &fill!("{a} still open in another program", a = list::size(r.held))]), None => s }, muted()) }, State::Back(t) => (fill!("Put back {t}||when it was put back", t = lower(&list::day(list::from_unix(t), self.now))), muted()) };
+            let w = (self.cv.width(BODY, &sum).max(self.cv.width(CAPTION, &state)) + px(8.0)).clamp(px(230.0).min(b.w / 2), b.w * 3 / 5); let (l, e) = (R::new(b.x + px(40.0), b.y + px(6.0), b.w - px(60.0) - w, px(22.0)), R::new(b.right() - w - px(10.0), b.y + px(6.0), w, px(22.0)));
             self.cv.text(STRONG, l, if live { ink() } else { muted() }, &names(&d.items)); self.cv.text(CAPTION, R::new(l.x, l.bottom(), l.w, l.h), muted(), &fill!("From {p}", p = d.from));
-            let sum = d.sum.map_or(String::new(), |(f, n)| words::list(&[&list::files(f), &list::size(n)]));
-            let (state, c) = match d.state { State::Here => (fill!("Deleted {t}", t = lower(&list::day(list::from_unix(d.when), self.now))), muted()), State::Going => (tr("Space is being freed").into(), road()), State::Gone(t) => (fill!("Gone for good, {t}", t = lower(&list::day(list::from_unix(t), self.now))), muted()), State::Back(t) => (fill!("Put back {t}||when it was put back", t = lower(&list::day(list::from_unix(t), self.now))), muted()) };
             self.cv.text_r(BODY, e, if live { ink() } else { muted() }, &sum); self.cv.text_r(CAPTION, R::new(e.x, e.bottom(), e.w, e.h), c, &state);
         }
         self.cv.unclip(old);
@@ -490,23 +491,26 @@ impl App {
             About::Join(m) => { let (old, new) = (&m.v[0].0.name, &m.v[0].1); (fill!("There is a folder “{a}” already", a = new), join(&m.to, new), fill!("Put both together? What is in “{a}” goes into it.", a = old), tr("Nothing is ever replaced. Files with the same name get a number.").into(), tr("Put together")) }
             About::Close if !self.work.courier.busy() => (tr("Kaidō is still deleting something").into(), self.leaving.iter().find(|l| l.burn).map_or(String::new(), |l| l.from.clone()), self.work.burning.lock().unwrap().as_ref().map_or(String::new(), |f| list::files(f.t.files.load(Relaxed))), tr("If you close it now, the rest stays where it is.").into(), tr("Close")),
             About::Close => { let h = self.work.courier.haul(); (if h.as_ref().is_some_and(|h| h.gone) { tr("Kaidō is still moving something").into() } else { tr("Kaidō is still copying something").into() }, h.as_ref().map_or(String::new(), |h| h.to.clone()), h.map_or(String::new(), |h| h.words().0), { let a = tr("If you close it now, you can go on the next time you open it."); let burns = self.leaving.iter().any(|l| l.burn); let a = if self.work.courier.haul().is_some_and(|h| h.sheds()) { tr("If you close it now, the rest stays where it is.") } else { a }; let s = match self.work.courier.waiting() { 0 if burns => a.to_string(), 0 => words::sentences(&[a, tr("Nothing is lost.")]), n => words::sentences(&[a, &count!("{n} more that are waiting have not begun yet and won't be done.", n)]) }; if burns { words::sentences(&[&s, tr("Something is being deleted for good as well. What isn't gone yet then stays where it is.")]) } else { s } }, tr("Close")) }
-            About::Delete { from, items, good, card, t, done, .. } => {
+            About::Delete { from, items, good, card, w, .. } => { let (t, done) = (&w.t, &w.done);
                 let one = items.len() == 1; let p = if one { join(from, &items[0].name) } else { from.clone() }; let ready = done.load(Acquire);
                 let (f, d, b, l) = (t.files.load(Relaxed), t.folders.load(Relaxed), t.bytes.load(Relaxed), t.links.load(Relaxed));
                 let mut s = held(f, d + items.iter().filter(|i| i.dir).count() as u64, b); if !ready { s = fill!("Counting: {what}", what = s); }
                 if l > 0 { s = words::sentences(&[&words::ended(&s), &count!("{n} links: only the links go, not what they lead to.", l)]); }
+                if *good && !card.is_some_and(|c| c.bare) { s = frees(s, ready.then(|| w.room.get()).flatten()); }
                 (if *good { fill!("Delete {what} for good?", what = names(items)) } else { fill!("Delete {what}?", what = names(items)) }, p, s, if card.is_some_and(|c| c.bare) { tr("A drive like this can't have a bin, so this can't be undone.").to_string() } else if *good { tr("This can't be undone.").to_string() } else { tr("It goes into Kaidō's bin and can be put back. The space is free once you empty the bin.").into() }, if *good { tr("Delete for good") } else { tr("Delete") })
             }
             About::Twins { n, bytes, top } => (count!("Delete {n} duplicates?", *n), top.clone(), words::list(&[&list::files(*n as u64), &list::size(*bytes)]), tr("One of each stays where it is. The others go into Kaidō's bin and can be put back. The space is free once you empty the bin.").into(), tr("Delete")),
-            About::Give(v) => { let s = v.iter().filter_map(|b| b.sum).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1)); let sure = v.iter().all(|b| b.sum.is_some());
-                (if v.len() == 1 { fill!("Delete {what} for good?", what = names(&v[0].items)) } else { tr("Empty the bin?").into() }, if v.len() == 1 { fill!("It was in {p}", p = v[0].from) } else { count!("{n} deletions", v.len()) }, if sure { words::list(&[&list::files(s.0), &list::size(s.1)]) } else { tr("Not all of it is counted yet").into() }, tr("This can't be undone.").into(), tr("Delete for good")) }
+            About::Give(v, w, _) => { let s = v.iter().filter_map(|b| b.sum).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1)); let sure = v.iter().all(|b| b.sum.is_some());
+                (if v.len() == 1 { fill!("Delete {what} for good?", what = names(&v[0].items)) } else { tr("Empty the bin?").into() }, if v.len() == 1 { fill!("It was in {p}", p = v[0].from) } else { count!("{n} deletions", v.len()) }, frees(if sure { words::list(&[&list::files(s.0), &list::size(s.1)]) } else { tr("Not all of it is counted yet").into() }, w.room.get()), tr("This can't be undone.").into(), tr("Delete for good")) }
         };
         // The suite's own folder is named once more, and the button says it too.
         let suite = if let About::Delete { from, items, .. } = &q.about { items.iter().find(|i| i.dir && bin::suite(&join(from, &i.name))).map(|i| i.name.clone()) } else { None };
         let (warn, go) = match &suite { Some(n) => (words::sentences(&[&fill!("“{a}” is the folder of the 生活 Suite, with everything in it.", a = n), &warn]), tr("Delete it all the same")), None => (warn, go) };
-        let grave = suite.is_some() || matches!(&q.about, About::Give(_) | About::Delete { good: true, .. });
+        let grave = suite.is_some() || matches!(&q.about, About::Give(..) | About::Delete { good: true, .. });
         let drive = if matches!(&q.about, About::Delete { .. }) { fill!("On drive {d}", d = &path[..2]) } else { String::new() };
-        let w = px(560.0).min(full.w - px(40.0)); let iw = w - px(48.0); let ph = self.cv.words_h(BODY, iw - px(24.0), 20.0, &path).min(px(100.0)); let wh = self.cv.words_h(BODY, iw, 20.0, &warn); let fh = self.cv.words_h(BODY, iw, 20.0, &facts);
+        let w = px(560.0).min(full.w - px(40.0)); let iw = w - px(48.0); let ph = self.cv.words_h(BODY, iw - px(24.0), 20.0, &path).min(px(100.0)); let wh = self.cv.words_h(BODY, iw, 20.0, &warn); let mut fh = self.cv.words_h(BODY, iw, 20.0, &facts);
+        // What it frees is known a moment later. The buttons are where they will be from the beginning, so that nobody hits the wrong one.
+        if let Some((a, _)) = facts.split_once('\n') { let most = crate::room::Room { back: 888 << 30, shared: 1, ..Default::default() }; fh = fh.max(self.cv.words_h(BODY, iw, 20.0, &frees(a.into(), Some(&most)))); }
         let h = px(24.0 + 30.0 + 12.0) + ph + px(20.0) + if drive.is_empty() { 0 } else { px(24.0) } + px(12.0) + fh + px(8.0) + wh + px(24.0 + 36.0 + 24.0);
         let b = R::new((full.w - w) / 2, ((full.h - h) / 2).max(0), w, h); self.cv.pane(b, 12.0, above(), edge(), through());
         let (x, mut y) = (b.x + px(24.0), b.y + px(24.0)); self.cv.text(TITLE, R::new(x, y, iw, px(30.0)), ink(), &title); y += px(42.0);
@@ -533,5 +537,7 @@ pub fn sign_of(s: Sort) -> &'static str { match s { Sort::Folder => path::FOLDER
 fn shade(s: Sort) -> u32 { let c = more(which(s)); if now().dark { c } else { blend(0xffffff, c, 120) } }
 /// How long a count took, in words.
 pub fn took(l: &crate::space::Live) -> String { let t = l.took.load(Relaxed); if t < 10 { tr("under 0.01 seconds").into() } else { fill!("{t} seconds||how long it took", t = words::hundredth(t as f64 / 1000.0)) } }
+/// What it is, and below that what deleting it gives back. It is never guessed: as long as it is counted, that is what it says.
+fn frees(what: String, r: Option<&crate::room::Room>) -> String { let s = match r { None => Some(tr("Counting how much space that frees …").to_string()), Some(r) => r.told() }; s.map_or(what.clone(), |s| format!("{what}\n{s}")) }
 /// 3 files in 2 folders, 12 MB.
 fn held(f: u64, d: u64, b: u64) -> String { words::list(&[&fill!("{files} {folders}||3 files / in 2 folders", files = list::files(f), folders = count!("in {n} folders", d)), &list::size(b)]) }

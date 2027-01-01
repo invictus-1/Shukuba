@@ -178,5 +178,9 @@
  "{n} names for the same file": [
   "{n} name for the same file",
   "{n} names for the same file"
+ ],
+ "{n} files are gone, but another program still has them open. Their {a} are free once it lets go.": [
+  "{n} file is gone, but another program still has it open. Its {a} are free once it lets go.",
+  "{n} files are gone, but another program still has them open. Their {a} are free once it lets go."
  ]
 }

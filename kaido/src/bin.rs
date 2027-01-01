@@ -1,7 +1,7 @@
 //! Kaidō's own bin: a folder on the same drive, so that what is deleted only gets a new place, however big it is.
 //! Each deletion has a folder of its own there: `note.txt` says where everything was and is written first, the things are called 0, 1, 2 …
 //! So after a crash or a power cut it is always clear what is where. Whatever is deleted for good lies in here first: nothing else can be.
-use crate::words::key;
+use crate::{room::{self, Gauge, Room}, words::key};
 use crate::safe::{self, count, erase, exactly, put, sweep, Handle, Res, Tally, Why};
 use std::{fs, io::Write, os::windows::fs::OpenOptionsExt, path::PathBuf, ptr::null_mut, sync::{atomic::{AtomicUsize, Ordering::*}, Mutex, OnceLock}, thread, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use windows_sys::Win32::{Foundation::*, Security::{Authorization::*, *}, Storage::FileSystem::*, System::Threading::{GetCurrentProcess, OpenProcessToken}, UI::Shell::*};
@@ -12,7 +12,7 @@ pub struct Item { pub name: String, pub dir: bool, pub size: u64 }
 pub enum State { Here, /** Being deleted for good. */ Going, Gone(u64), Back(u64) }
 /// One deletion.
 #[derive(Clone, Debug)]
-pub struct Batch { pub id: String, /** The bin it is in. */ pub bin: String, pub from: String, pub when: u64, pub items: Vec<Item>, pub state: State, /** Files and bytes, once counted. */ pub sum: Option<(u64, u64)> }
+pub struct Batch { pub id: String, /** The bin it is in. */ pub bin: String, pub from: String, pub when: u64, pub items: Vec<Item>, pub state: State, /** Files and bytes, once counted. */ pub sum: Option<(u64, u64)>, /** How much space that gives back, once counted; gave back, once it is gone. */ pub room: Option<Room> }
 #[derive(Debug, Default)]
 pub struct Report { pub id: String, pub moved: usize, pub failed: Vec<(String, Why)>, /** The folder it was in had gone, and is there again. */ pub made: bool, /** Neither in the bin any more nor where they were. */ pub lost: Vec<String> }
 
@@ -132,26 +132,27 @@ fn locks() -> &'static Vec<(String, bool, &'static str)> { static L: OnceLock<Ve
 fn write_note(b: &Batch) -> String {
     let mut s = format!("kaido 1\nwhen={}\nfrom={}\n", b.when, b.from);
     match b.state { State::Going => s += "going=1\n", State::Gone(t) => s += &format!("gone={t}\n"), State::Back(t) => s += &format!("back={t}\n"), State::Here => {} }
-    if let Some((f, n)) = b.sum { s += &format!("sum={f} {n}\n"); }
+    if let Some((f, n)) = b.sum { s += &format!("sum={f} {n}{}\n", b.room.map_or(String::new(), |r| format!(" {}", r.line()))); } else if let Some(r) = b.room { s += &format!("sum=- - {}\n", r.line()); }
     for i in &b.items { s += &format!("{} {} {}\n", if i.dir { "folder" } else { "file" }, i.size, i.name); }
     s + "end\n"
 }
 fn read_note(id: &str, bin: &str, s: &str) -> Option<Batch> {
-    let mut b = Batch { id: id.into(), bin: bin.into(), from: String::new(), when: 0, items: vec![], state: State::Here, sum: None };
+    let mut b = Batch { id: id.into(), bin: bin.into(), from: String::new(), when: 0, items: vec![], state: State::Here, sum: None, room: None };
     let mut l = s.split('\n');
     if l.next() != Some("kaido 1") { return None; }
     for l in l {
         if l == "end" { return (!b.from.is_empty() && !b.items.is_empty()).then_some(b); }
         if let Some((k, v)) = l.split_once('=').filter(|x| !x.0.contains(' ')) { match k {
             "when" => b.when = v.parse().ok()?, "from" => b.from = v.into(), "going" => b.state = State::Going, "gone" => b.state = State::Gone(v.parse().ok()?), "back" => b.state = State::Back(v.parse().ok()?),
-            "sum" => b.sum = two(v), _ => return None } continue; }
+            "sum" => (b.sum, b.room) = sums(v), _ => return None } continue; }
         let mut p = l.splitn(3, ' ');
         let (k, n, name) = (p.next()?, p.next()?.parse().ok()?, p.next()?);
         b.items.push(Item { name: name.into(), dir: match k { "folder" => true, "file" => false, _ => return None }, size: n });
     }
     None // cut off: nothing had been moved yet
 }
-fn two(s: &str) -> Option<(u64, u64)> { let (a, b) = s.trim().split_once(' ')?; Some((a.parse().ok()?, b.parse().ok()?)) }
+/// Files, bytes, and then how much space. A Kaidō from before 1.1.11 doesn't understand a line with all of it, and counts once more.
+fn sums(s: &str) -> (Option<(u64, u64)>, Option<Room>) { let mut p = s.trim().splitn(3, ' '); let mut n = || p.next().and_then(|x| x.parse().ok()); let (a, b) = (n(), n()); (a.zip(b), p.next().and_then(Room::of)) }
 /// Writes a file completely, or not at all.
 fn keep(p: &std::path::Path, s: &str) -> std::io::Result<()> { let n = p.with_extension("new"); let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).open(&n)?; f.write_all(s.as_bytes())?; f.sync_all()?; drop(f); fs::rename(&n, p) }
 fn remember(b: &Batch) { let _ = fs::create_dir_all(past()); let _ = keep(&past().join(format!("{}.txt", b.id)), &write_note(b)); }
@@ -176,7 +177,7 @@ pub fn away_as(from: &str, items: &[Item], stop: &Tally, good: bool) -> Report {
     let Some(d) = drive_of(from) else { return all(Why::Lock(key("it is not on a drive of this PC"))) };
     let src = match exactly(from) { Ok(h) => h, Err(w) => return all(w) };
     let (bin, bh) = match open_bin(d, true) { Ok(b) => b, Err(_) => return all(Why::NoBin) };
-    let b = Batch { id: new_id(), bin, from: from.into(), when: now(), items: ok, state: State::Here, sum: None };
+    let b = Batch { id: new_id(), bin, from: from.into(), when: now(), items: ok, state: State::Here, sum: None, room: None };
     let to = match safe::new_dir(&bh, &b.id) { Ok(h) => h, Err(w) => return all(w) };
     if keep(&PathBuf::from(format!(r"{}\{}\note.txt", b.bin, b.id)), &write_note(&b)).is_err() { let _ = erase(&to); return all(Why::NoBin); }
     let t = Instant::now();
@@ -209,7 +210,7 @@ pub fn burn(from: &str, items: &[Item], card: Card, t: &Tally) -> Report {
         loop {
             // Whatever ends it: once something of a folder is gone, nobody may hear that nothing was deleted.
             let end = |w: Why| Err(if it.dir && had() > was.2 { Why::Part } else { w }); if t.stopped() { return end(Why::Stopped); }
-            let r = if it.dir { match safe::child_dir(&src, &it.name) { Err(Why::NotThere) if begun => Ok(()), Err(w) => Err(w), Ok(h) => { begun = true; sweep(h, t); match safe::child(&src, &it.name) { Err(Why::NotThere) => Ok(()), Err(w) => Err(w), Ok(_) => Err(Why::InUse) } } } }
+            let r = if it.dir { match safe::child_dir(&src, &it.name) { Err(Why::NotThere) if begun => Ok(()), Err(w) => Err(w), Ok(h) => { begun = true; sweep(h, t, None); match safe::child(&src, &it.name) { Err(Why::NotThere) => Ok(()), Err(w) => Err(w), Ok(_) => Err(Why::InUse) } } } }
                 else { safe::child(&src, &it.name).and_then(|h| { if safe::kind(&h)?.0 & safe::DIR != 0 { return Err(Why::Changed); } erase(&h) }) };
             match r {
                 Ok(()) => { let (f, b) = if it.dir { (t.files.load(Relaxed) - was.0, t.bytes.load(Relaxed) - was.1) } else { t.files.fetch_add(1, Relaxed); t.bytes.fetch_add(it.size, Relaxed); (1, it.size) }; files.fetch_add(f, Relaxed); bytes.fetch_add(b, Relaxed); return Ok(()); }
@@ -220,7 +221,7 @@ pub fn burn(from: &str, items: &[Item], card: Card, t: &Tally) -> Report {
     };
     let (dirs, single): (Vec<&Item>, Vec<&Item>) = items.iter().partition(|i| i.dir); let mut r = many(single.len(), |i| one(single[i])); r.extend(dirs.iter().map(|i| one(i))); let mut gone = vec![];
     for (i, r) in single.into_iter().chain(dirs).zip(r) { match r { Ok(()) => { rep.moved += 1; gone.push(i.clone()); } Err(w) => rep.failed.push((i.name.clone(), w)) } }
-    if !gone.is_empty() { let n = now(); remember(&Batch { id: new_id(), bin: String::new(), from: from.into(), when: n, items: gone, state: State::Gone(n), sum: Some((files.into_inner(), bytes.into_inner())) }); } rep
+    if !gone.is_empty() { let n = now(); remember(&Batch { id: new_id(), bin: String::new(), from: from.into(), when: n, items: gone, state: State::Gone(n), sum: Some((files.into_inner(), bytes.into_inner())), room: None }); } rep
 }
 /// Whether this is a real stick or card with an old kind of drive on it. Some programs show their cloud as a drive with FAT32 and small stand-ins on it: those aren't the thing itself, so nothing may be taken away there.
 pub fn stick(path: &str) -> bool {
@@ -268,7 +269,7 @@ pub fn back(b: &Batch) -> Report {
     let mut rep = Report { id: b.id.clone(), made: !made.is_empty(), ..Default::default() };
     let mut left = 0;
     for (i, r) in r.into_iter().enumerate() { match r { Ok(()) => rep.moved += 1, /* never got here, or is back already */ Err(Why::NotThere) => if matches!(safe::child(&to, &b.items[i].name), Err(Why::NotThere)) { rep.lost.push(b.items[i].name.clone()); }, Err(w) => { left += 1; rep.failed.push((b.items[i].name.clone(), w)); } } }
-    if left == 0 { if clear(&h) { remember(&Batch { state: State::Back(now()), ..b.clone() }); } else { rep.failed.push((String::new(), Why::Changed)); } }
+    if left == 0 { if clear(&h) { remember(&Batch { state: State::Back(now()), room: None, ..b.clone() }); } else { rep.failed.push((String::new(), Why::Changed)); } }
     // Nothing came: then no empty folders stay behind either.
     if rep.moved == 0 && rep.made { rep.made = false; let _ = erase(&to); drop(to); for h in made.iter().rev().take(made.len() - 1) { let _ = erase(h); } }
     rep
@@ -280,21 +281,37 @@ pub fn back(b: &Batch) -> Report {
 pub fn give_up(b: &Batch) -> Res<()> {
     let (bh, h) = open_batch(b)?;
     put(&h, &bh, &format!("{}.going", b.id))?;
-    remember(&Batch { state: State::Going, ..b.clone() });
+    remember(&Batch { state: State::Going, room: Some(Room::default()), ..b.clone() });
     Ok(())
 }
 /// Deletions that were given up and aren't gone yet, also from before the last restart.
 pub fn waiting() -> Vec<(String, String)> { let mut v = vec![]; for (p, h) in bins() { let _ = safe::list(&h, |e| { let n = String::from_utf16_lossy(e.name); if n.strip_suffix(".going").is_some_and(is_id) { v.push((p.clone(), n)); } }); } v.sort(); v }
+/// What became of one that was deleted for good: nothing of it is left, how much space it gave back, and what another program still has open, by number.
+#[derive(Default)]
+pub struct Ended { pub gone: bool, pub room: Option<Room>, pub open: Vec<(u64, u64)> }
 /// Deletes one of `waiting` for good. True if nothing of it is left.
-pub fn finish(bin: &str, name: &str, t: &Tally) -> bool {
-    let Some(id) = name.strip_suffix(".going").filter(|n| is_id(n)) else { return false };
-    let Ok(h) = exactly(bin).and_then(|b| safe::child_dir(&b, name)) else { return false };
+#[cfg(test)]
+pub fn finish(bin: &str, name: &str, t: &Tally) -> bool { end(bin, name, t).gone }
+/// The same, and says what came of it.
+pub fn end(bin: &str, name: &str, t: &Tally) -> Ended {
+    let Some(id) = name.strip_suffix(".going").filter(|n| is_id(n)) else { return Ended::default() };
+    let Ok((on, h)) = exactly(bin).and_then(|b| safe::child_dir(&b, name).map(|h| (b, h))) else { return Ended::default() };
     let old = fs::read_to_string(past().join(format!("{id}.txt"))).ok().and_then(|s| read_note(id, bin, &s));
-    sweep(h, t);
+    // Its own notes go first. Whoever finds none knows that somebody began before, and what that one freed is only known if it could still write it down.
+    let mut first = false; for _ in 0..10 { match safe::child(&h, "note.txt").and_then(|f| erase(&f)) { Ok(()) => { first = true; break; } Err(Why::Denied | Why::InUse) => thread::sleep(Duration::from_millis(50)), Err(_) => break } } let _ = safe::child(&h, "count.txt").and_then(|f| erase(&f));
+    let mut was = old.as_ref().and_then(|b| b.room).unwrap_or(Room { unread: 1, ..Default::default() }); if !first && was.parts == 0 { was.unread += 1; }
+    if was.parts > 0 { was.parts = 0; if let Some(b) = &old { remember(&Batch { room: Some(was), ..b.clone() }); } }
+    let g = Gauge::on(&on); sweep(h, t, g.as_ref()); let (mut room, open) = g.as_ref().map_or((Room { mute: true, ..Default::default() }, vec![]), |g| g.did(&|| t.stopped())); room.back += was.back; room.unread += was.unread;
     let gone = !t.stopped() && /* A drive that was pulled out is no proof. */ matches!(exactly(bin), Ok(b) if matches!(safe::child_dir(&b, name), Err(Why::NotThere)));
-    if let (true, Some(b)) = (gone, old) { remember(&Batch { state: State::Gone(now()), ..b }); }
-    gone
+    if let Some(b) = old {
+        // Nobody may have counted it before. Then this was the count, if it was done in one go.
+        let sum = b.sum.or((first && gone).then(|| (t.files.load(Relaxed), t.bytes.load(Relaxed))));
+        if gone { remember(&Batch { state: State::Gone(now()), sum, room: Some(room), ..b }); } else if t.stopped() { remember(&Batch { room: Some(Room { parts: 1, open: 0, held: 0, unread: room.unread + room.open, ..room }), ..b }); }
+    }
+    Ended { gone, room: Some(room), open }
 }
+/// Another program let go of something that was deleted: so that much more came back.
+pub fn freed(id: &str, open: &[(u64, u64)]) { let Some(mut b) = fs::read_to_string(past().join(format!("{id}.txt"))).ok().and_then(|s| read_note(id, "", &s)) else { return }; if let (State::Gone(_), Some(r)) = (b.state, &mut b.room) { let n: u64 = open.iter().map(|f| f.1).sum(); r.back += r.held.saturating_sub(n); (r.open, r.held) = (open.len() as u64, n); remember(&b); } }
 /// Counts a deletion and writes it down, for the list. Stops when `t.stop` is set.
 pub fn measure(b: &Batch, t: &Tally) -> Option<(u64, u64)> {
     let (_bh, h) = open_batch(b).ok()?;
@@ -303,6 +320,27 @@ pub fn measure(b: &Batch, t: &Tally) -> Option<(u64, u64)> {
     let s = (t.files.load(Relaxed), t.bytes.load(Relaxed));
     let _ = keep(&PathBuf::from(format!(r"{}\{}\count.txt", b.bin, b.id)), &format!("{} {}\n", s.0, s.1));
     Some(s)
+}
+
+/// What is known in this run. Where a file has another name elsewhere, that can change at any time: then it is never written down, and counted again.
+static ROOMS: Mutex<Option<std::collections::HashMap<String, Room>>> = Mutex::new(None);
+/// Something was deleted for good, or somebody looks: what shares its files with others has to be counted again. True if there is such a one.
+pub fn unsure() -> bool { ROOMS.lock().unwrap().as_mut().is_some_and(|m| { let n = m.len(); m.retain(|_, r| r.shared == 0); m.len() < n }) }
+/// How much space these deletions give back together. A file that lies in two of them counts once. None: it was broken off.
+pub fn weigh(v: &[Batch], t: &Tally) -> Option<Room> {
+    let mut by: Vec<(&str, Vec<&Batch>)> = vec![]; for b in v { match by.iter_mut().find(|x| x.0 == b.bin) { Some(x) => x.1.push(b), None => by.push((&b.bin, vec![b])) } }
+    let (mut sum, mut mute) = (Room::default(), 0); let n = by.len();
+    for (bin, v) in by { let Some(g) = exactly(bin).ok().and_then(|h| Gauge::on(&h)) else { mute += 1; continue };
+        for b in v { let Ok((_bh, h)) = open_batch(b) else { g.missed(); continue }; let names: Vec<(String, bool)> = b.items.iter().enumerate().map(|(i, it)| (i.to_string(), it.dir)).collect(); weigh_in(&h, &names, t, &g); if t.stopped() { return None; } }
+        let r = g.would(); sum.back += r.back; sum.shared += r.shared; sum.unread += r.unread; }
+    if mute == n { sum.mute = true; } else if mute > 0 { sum.unread += 1; } Some(sum)
+}
+/// Looks at some things in an open folder. What never got here, or is a link, frees nothing.
+pub fn weigh_in(h: &Handle, v: &[(String, bool)], t: &Tally, g: &Gauge) { for (n, dir) in v { if t.stopped() { return; } match if *dir { safe::child_dir(h, n).map(|x| room::weigh(x, t, g)) } else { safe::child(h, n).and_then(|x| { let k = safe::kind(&x)?; g.look(&x, k.0, k.1); Ok(()) }) } { Ok(()) | Err(Why::NotThere | Why::Link) => {} Err(_) => g.missed() } } }
+/// The same for one in the bin, and keeps it for the list. False: it was broken off.
+pub fn weigh_one(b: &Batch, t: &Tally) -> bool {
+    let Some(r) = weigh(std::slice::from_ref(b), t) else { return false }; ROOMS.lock().unwrap().get_or_insert_default().insert(b.id.clone(), r);
+    if r.shared == 0 && r.unread == 0 { let p = PathBuf::from(format!(r"{}\{}\count.txt", b.bin, b.id)); if let Some((f, n)) = fs::read_to_string(&p).ok().and_then(|s| sums(&s).0) { let _ = keep(&p, &format!("{f} {n} {}\n", r.line())); } } true
 }
 
 /// So many deletions have a note that can't be read, though it is there: they are never taken for gone. And drives whose bin can't be read at all.
@@ -318,7 +356,7 @@ pub fn all() -> Vec<Batch> {
     for (p, h) in bins() {
         let mut ids = vec![];
         let r = safe::list(&h, |e| { let n = String::from_utf16_lossy(e.name); if is_id(&n) { ids.push(n); } }); torn += r.is_err_and(|w| w.torn()) as usize;
-        for id in ids { let d = format!(r"{p}\{id}"); let s = note_in(&d); torn += s.as_ref().is_err_and(torn_code) as usize; if let Some(mut b) = s.ok().and_then(|s| read_note(&id, &p, &s)) { /* A bin belongs to its own drive, and that can have another letter by now. */ if b.from.as_bytes().get(1) == Some(&b':') && p.as_bytes().get(1) == Some(&b':') { b.from.replace_range(..1, &p[..1]); } b.sum = fs::read_to_string(format!(r"{d}\count.txt")).ok().and_then(|s| two(&s)); v.push(b); } }
+        for id in ids { let d = format!(r"{p}\{id}"); let s = note_in(&d); torn += s.as_ref().is_err_and(torn_code) as usize; if let Some(mut b) = s.ok().and_then(|s| read_note(&id, &p, &s)) { /* A bin belongs to its own drive, and that can have another letter by now. */ if b.from.as_bytes().get(1) == Some(&b':') && p.as_bytes().get(1) == Some(&b':') { b.from.replace_range(..1, &p[..1]); } (b.sum, b.room) = fs::read_to_string(format!(r"{d}\count.txt")).map_or((None, None), |s| sums(&s)); if let Some(r) = ROOMS.lock().unwrap().as_ref().and_then(|m| m.get(&b.id)) { b.room = Some(*r); } v.push(b); } }
     }
     let mut old: Vec<Batch> = fs::read_dir(past()).into_iter().flatten().flatten().filter_map(|e| { let n = e.file_name().into_string().ok()?; let id = n.strip_suffix(".txt").filter(|i| is_id(i))?; read_note(id, "", &fs::read_to_string(e.path()).ok()?) }).collect();
     old.sort_by(|a, b| b.id.cmp(&a.id));

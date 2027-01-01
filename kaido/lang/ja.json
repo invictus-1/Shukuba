@@ -1101,5 +1101,19 @@
  "{who}, and it holds||whose signature a program has": "{who} (有効)",
  "{who}, but Windows doesn't trust it||whose signature a program has": "{who}。ただしWindowsは信頼していません",
  "{w} × {h} pixels": "{w} × {h} ピクセル",
- "“{a}” is the folder of the 生活 Suite, with everything in it.": "「{a}」は生活 Suiteのフォルダーで、中身もすべて含みます。"
+ "“{a}” is the folder of the 生活 Suite, with everything in it.": "「{a}」は生活 Suiteのフォルダーで、中身もすべて含みます。",
+ "freed at least {a}": "{a}以上空きました",
+ "frees at least {a}": "{a}以上空きます",
+ "freed {a}": "{a}空きました",
+ "frees {a}": "{a}空きます",
+ "That frees at least {a}. Not everything could be read.": "これで{a}以上空きます。読み取れないものがありました。",
+ "That frees no space worth mentioning.": "これで空く容量はほとんどありません。",
+ "That frees {a} on the drive.": "これでドライブに{a}の空きができます。",
+ "Some of these files are also somewhere else on the drive and stay there.": "一部のファイルはドライブの別の場所にもあり、そちらは残ります。",
+ "counting what it frees": "空く容量を計算中",
+ "{a} still open in another program": "{a}は別のプログラムで使用中",
+ "Counting how much space that frees …": "空く容量を計算しています …",
+ "{n} files are gone, but another program still has them open. Their {a} are free once it lets go.": [
+  "{n}個のファイルを削除しましたが、別のプログラムがまだ開いています。閉じられると{a}が空きます。"
+ ]
 }

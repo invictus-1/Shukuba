@@ -1,13 +1,13 @@
 //! What happens behind the window, so that it never waits: one thread for the bin, one that frees the space, short ones for looking.
-use crate::{bin::{self, *}, courier::{self, Clash, Courier, Left, Tell}, meet::{self, Meet, Met, Move}, list::{self, By, Row}, problem_list::Problem, problems::{note, Detail}, safe::{self, Tally, Why}, shift::{self, Shifted}};
-use std::{collections::HashSet, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::*}, mpsc::*, Arc, Mutex}, thread::{self, JoinHandle}, time::{Duration, Instant}};
+use crate::{bin::{self, *}, courier::{self, Clash, Courier, Left, Tell}, meet::{self, Meet, Met, Move}, list::{self, By, Row}, problem_list::Problem, problems::{note, Detail}, room::{self, Gauge, Room}, safe::{self, Tally, Why}, shift::{self, Shifted}};
+use std::{collections::HashSet, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::*}, mpsc::*, Arc, Mutex, OnceLock}, thread::{self, JoinHandle}, time::{Duration, Instant}};
 use windows_sys::Win32::Storage::FileSystem::*;
 
-pub enum Do { /** Into the bin; for good if `good`. */ Away { from: String, items: Vec<Item>, good: bool, /** For good only from the drive that was asked about. */ card: Option<bin::Card>, wait: Option<JoinHandle<()>> }, Back(Batch), /** Duplicates, from many folders at once, and all of them back again. */ Twins(Vec<crate::twins::Group>), Backs(Vec<Batch>), Give(Vec<Batch>), /** A new place or name, or that taken back. */ Shift { from: String, to: String, v: Vec<(Item, String)>, undo: bool }, /** To where the names are taken, and that taken back. */ Meet(Meet, bool), Part(Vec<Item>, Vec<Move>, Vec<String>), Make(String), Unmake(String, String), /** A new file of a kind, and that one into the bin again unless somebody worked on it. */ Blank(String, Arc<crate::kin::Blank>), Unblank(String, String, u64), /** Copied and checked: what was to move leaves its old place, into the bin. */ Settle(courier::Done, courier::Away, courier::Busy), /** Copies into the bin again. What was moved comes back first. */ Uncarry { batches: Vec<Batch>, to: String, tops: Vec<(Item, u64)> }, /** The history of the bin, what is over. */ Forget, Tell }
+pub enum Do { /** Into the bin; for good if `good`. */ Away { from: String, items: Vec<Item>, good: bool, /** For good only from the drive that was asked about. */ card: Option<bin::Card>, wait: Option<JoinHandle<()>> }, Back(Batch), /** Duplicates, from many folders at once, and all of them back again. */ Twins(Vec<crate::twins::Group>), Backs(Vec<Batch>), Give(Vec<Batch>, /** Who still counts them for the question. */ Option<JoinHandle<()>>), /** A new place or name, or that taken back. */ Shift { from: String, to: String, v: Vec<(Item, String)>, undo: bool }, /** To where the names are taken, and that taken back. */ Meet(Meet, bool), Part(Vec<Item>, Vec<Move>, Vec<String>), Make(String), Unmake(String, String), /** A new file of a kind, and that one into the bin again unless somebody worked on it. */ Blank(String, Arc<crate::kin::Blank>), Unblank(String, String, u64), /** Copied and checked: what was to move leaves its old place, into the bin. */ Settle(courier::Done, courier::Away, courier::Busy), /** Copies into the bin again. What was moved comes back first. */ Uncarry { batches: Vec<Batch>, to: String, tops: Vec<(Item, u64)> }, /** The history of the bin, what is over. */ Forget, Tell }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Did { Away, Good, /** On a drive without a bin. */ Burnt, Back, Give }
 pub struct Drive { pub at: String, pub free: u64, pub all: u64 }
-pub enum News { Listed(u64, Result<(String, Vec<Row>, Option<Why>), Why>, Option<bin::Card>), Did(Did, Report, Duration), Twins(crate::twins::Ended), Bin(Vec<Batch>), Drives(Vec<Drive>), /** Something was freed, or not all of it could be. */ Freed { left: u64 }, Unopened, Shifted { from: String, to: String, r: Shifted, undo: bool, v: Vec<Item> }, /** Put together with what was there, or taken apart again. */ Met { to: String, m: Met, undo: bool }, /** One folder got the name of another. */ Join(Meet), /** Of what was cut or copied, these are gone. */ Lost(HashSet<String>), Made(String, Result<String, Why>), Unmade(Result<(), Why>), Blank(String, Result<(String, u64), Why>), Unblank(Result<(), Why>), /** From the programs behind the right button. */ Others(crate::others::Said), Clash(Clash), Carried(courier::Done), /** What isn't finished and can go on. */ Lefts(Vec<Left>), Uncarried(bool, Result<(), Why>), Seen(String, crate::look::Seen), /** The key for "Save as" was pressed, for this folder. */ Saved(String, crate::saveas::How) }
+pub enum News { Listed(u64, Result<(String, Vec<Row>, Option<Why>), Why>, Option<bin::Card>), Did(Did, Report, Duration), Twins(crate::twins::Ended), Bin(Vec<Batch>), Drives(Vec<Drive>), /** Something was freed, or not all of it could be. */ Freed { left: u64, /** What is gone, but still open in another program: how many, and how much. */ open: (u64, u64) }, Unopened, Shifted { from: String, to: String, r: Shifted, undo: bool, v: Vec<Item> }, /** Put together with what was there, or taken apart again. */ Met { to: String, m: Met, undo: bool }, /** One folder got the name of another. */ Join(Meet), /** Of what was cut or copied, these are gone. */ Lost(HashSet<String>), Made(String, Result<String, Why>), Unmade(Result<(), Why>), Blank(String, Result<(String, u64), Why>), Unblank(Result<(), Why>), /** From the programs behind the right button. */ Others(crate::others::Said), Clash(Clash), Carried(courier::Done), /** What isn't finished and can go on. */ Lefts(Vec<Left>), Uncarried(bool, Result<(), Why>), Seen(String, crate::look::Seen), /** The key for "Save as" was pressed, for this folder. */ Saved(String, crate::saveas::How) }
 /// What is being freed right now.
 #[derive(Clone)]
 pub struct Freeing { pub t: Arc<Tally>, pub all: Option<(u64, u64)> }
@@ -15,6 +15,9 @@ pub struct Freeing { pub t: Arc<Tally>, pub all: Option<(u64, u64)> }
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 /// To be deleted for good, on a drive that can't have a bin. `all`: how much that is, if it was counted to the end.
 pub struct Burn { pub from: String, pub items: Vec<Item>, pub card: bin::Card, pub all: Option<(u64, u64)>, pub wait: Option<JoinHandle<()>> }
+/// Counted for a question: what it is, and then how much space that gives back.
+#[derive(Clone, Default)]
+pub struct Weighed { pub t: Arc<Tally>, pub done: Arc<AtomicBool>, pub room: Arc<OnceLock<Room>> }
 pub struct Work { burns: Sender<Option<Burn>>, burnt: Arc<AtomicUsize>, /** What is being deleted for good right now. */ pub burning: Arc<Mutex<Option<Freeing>>>, pub courier: Courier, /** The menus of other programs. */ pub others: Sender<crate::others::Ask>, pub news: Receiver<News>, tell: Sender<News>, wake: Wake, jobs: Sender<Do>, pending: Arc<AtomicUsize>, counting: Arc<Mutex<Option<Arc<Tally>>>>, moving: Arc<Tally>, sweep: Sender<()>, pub freeing: Arc<Mutex<Option<Freeing>>>, pub paused: Arc<AtomicBool>, over: Arc<AtomicBool>, hands: Vec<JoinHandle<()>> }
 
 fn wrong(p: Problem, w: Why) { note(p, match w.code() { 0 => Detail::None, c => Detail::System(c as i32) }); }
@@ -27,21 +30,24 @@ impl Work {
         let lists = Arc::new(Mutex::new(())); let (freeing, paused, over) = (Arc::new(Mutex::new(None::<Freeing>)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let mut hands = vec![];
         { // the bin
-            let (lists, tell, wake, pending, counting, moving, over, sweep) = (lists.clone(), tell.clone(), wake.clone(), pending.clone(), counting.clone(), moving.clone(), over.clone(), sweep.clone());
+            let (lists, tell, wake, pending, counting, moving, over, sweep) = (lists.clone(), tell.clone(), wake.clone(), pending.clone(), counting.clone(), moving.clone(), over.clone(), sweep.clone()); let freeing = freeing.clone();
             hands.push(thread::spawn(move || {
                 let say = |n: News| { let _ = tell.send(n); wake(); };
-                let mut uncounted: Vec<Batch> = vec![];
+                // What isn't counted yet: how many files first, and with `true` how much space that is.
+                let mut uncounted: Vec<(Batch, bool)> = vec![];
                 loop {
                     // With nothing to do, it counts what is in the bin. The next job comes first, always: an open folder can't be moved.
                     let job = match todo.try_recv() { Ok(j) => j, Err(TryRecvError::Disconnected) => break, Err(TryRecvError::Empty) => {
-                        if let Some(b) = uncounted.pop() {
+                        // How much space that is takes longer, and the drive belongs to whatever is being deleted.
+                        if uncounted.last().is_some_and(|b| b.1) && freeing.lock().unwrap().is_some() { match todo.recv_timeout(Duration::from_millis(200)) { Ok(j) => j, Err(RecvTimeoutError::Timeout) => continue, Err(_) => break } } else {
+                        if let Some((b, room)) = uncounted.pop() {
                             let t = Arc::new(Tally::default()); *counting.lock().unwrap() = Some(t.clone());
-                            if pending.load(Acquire) == 0 { bin::measure(&b, &t); }
+                            if pending.load(Acquire) == 0 && !(room && freeing.lock().unwrap().is_some()) { if room { bin::weigh_one(&b, &t); } else { bin::measure(&b, &t); } } else { t.stop.store(true, Release); }
                             *counting.lock().unwrap() = None;
-                            if t.stopped() { uncounted.push(b); } else if uncounted.is_empty() { let _hold = lists.lock().unwrap(); say(News::Bin(bin::all())); }
+                            if t.stopped() { uncounted.push((b, room)); } else if uncounted.last().is_none_or(|n| n.1 != room) { let _hold = lists.lock().unwrap(); say(News::Bin(bin::all())); }
                             continue;
                         }
-                        match todo.recv() { Ok(j) => j, Err(_) => break }
+                        match todo.recv() { Ok(j) => j, Err(_) => break } }
                     } };
                     if over.load(Acquire) { break; }
                     let t = Instant::now(); let mut then = None;
@@ -57,7 +63,7 @@ impl Work {
                         Do::Back(b) => { let r = bin::back(&b); for (_, w) in r.failed.iter().filter(|f| f.1 != Why::Taken).take(3) { wrong(Problem::Back, *w); } Some(News::Did(Did::Back, r, t.elapsed())) }
                         Do::Twins(v) => { let quiet = crate::pics::hold(); let r = crate::twins::away(&v, &moving); drop(quiet); if let Some(w) = r.why.filter(|w| !matches!(w, Why::Lock(_) | Why::Cloud | Why::NotThere | Why::Stopped)) { wrong(Problem::Away, w); } Some(News::Twins(r)) }
                         Do::Backs(v) => { let mut r = Report::default(); for b in &v { let mut x = bin::back(b); r.moved += x.moved; r.made |= x.made; r.failed.append(&mut x.failed); r.lost.append(&mut x.lost); } for (_, w) in r.failed.iter().filter(|f| f.1 != Why::Taken).take(3) { wrong(Problem::Back, *w); } Some(News::Did(Did::Back, r, t.elapsed())) }
-                        Do::Give(v) => { let mut r = Report::default(); for b in &v { match bin::give_up(b) { Ok(()) => r.moved += 1, Err(w) => { wrong(Problem::Free, w); r.failed.push((b.items[0].name.clone(), w)); } } } let _ = sweep.send(()); Some(News::Did(Did::Give, r, t.elapsed())) }
+                        Do::Give(v, wait) => { if let Some(w) = wait { let _ = w.join(); } let mut r = Report::default(); for b in &v { match bin::give_up(b) { Ok(()) => r.moved += 1, Err(w) => { wrong(Problem::Free, w); r.failed.push((b.items[0].name.clone(), w)); } } } let _ = sweep.send(()); Some(News::Did(Did::Give, r, t.elapsed())) }
                         Do::Shift { from, to, v, undo } => { let quiet = crate::pics::hold(); let mut r = shift::shift(&from, &to, &v); let mut met = None;
                             // Its name is taken over there. Folders become one, and only files that meet another of the same name are asked about.
                             if !undo && r.failed.iter().any(|f| f.1 == Why::Taken) && !r.failed.iter().any(|f| f.1 == Why::OtherDrive) {
@@ -83,7 +89,7 @@ impl Work {
                         Do::Tell => None
                     };
                     let hold = lists.lock().unwrap(); let all = bin::all();
-                    uncounted = all.iter().filter(|b| b.state == State::Here && b.sum.is_none()).rev().cloned().collect();
+                    uncounted = all.iter().filter(|b| b.state == State::Here && b.room.is_none()).rev().map(|b| (b.clone(), true)).collect(); uncounted.extend(all.iter().filter(|b| b.state == State::Here && b.sum.is_none()).rev().map(|b| (b.clone(), false)));
                     // The bin first: whoever hears that it is done must never put back an older thing instead.
                     say(News::Bin(all)); drop(hold); if let Some(d) = done { say(d); } if let Some(d) = then { say(d); } say(News::Drives(drives())); pending.fetch_sub(1, AcqRel); wake();
                 }
@@ -99,9 +105,11 @@ impl Work {
             }));
         }
         { // freeing the space
-            let (lists, tell, wake, freeing, paused, over) = (lists.clone(), tell.clone(), wake.clone(), freeing.clone(), paused.clone(), over.clone());
+            let (lists, tell, wake, freeing, paused, over, counting, pending, jobs) = (lists.clone(), tell.clone(), wake.clone(), freeing.clone(), paused.clone(), over.clone(), counting.clone(), pending.clone(), jobs.clone());
             hands.push(thread::spawn(move || {
                 let mut tried: HashSet<String> = HashSet::new();
+                // Gone, but still open in another program: the space comes back when that lets go. So it is asked again, soon at first and then less and less often.
+                let mut open: Vec<(String, String, Vec<(u64, u64)>)> = vec![]; let mut rest = Duration::from_secs(1);
                 loop {
                     // What couldn't be deleted is tried again at the next start, not over and over.
                     while !over.load(Acquire) && !paused.load(Acquire) {
@@ -109,14 +117,23 @@ impl Work {
                         let t = Arc::new(Tally::default());
                         *freeing.lock().unwrap() = Some(Freeing { t: t.clone(), all: bin::all().into_iter().find(|b| n.starts_with(&b.id)).and_then(|b| b.sum) });
                         if over.load(Acquire) || paused.load(Acquire) { t.stop.store(true, Release); }
+                        if let Some(c) = &*counting.lock().unwrap() { c.stop.store(true, Release); }
                         wake();
-                        let gone = bin::finish(&p, &n, &t);
+                        let e = bin::end(&p, &n, &t); let gone = e.gone; if gone && !e.open.is_empty() { open.push((p.clone(), n.trim_end_matches(".going").into(), e.open)); rest = Duration::from_secs(1); }
                         *freeing.lock().unwrap() = None;
                         if !gone && !t.stopped() { tried.insert(n); note(Problem::Free, Detail::None); }
-                        if !t.stopped() { let _ = tell.send(News::Freed { left: if gone { 0 } else { t.failed.load(Relaxed).max(1) } }); }
+                        if !t.stopped() { let _ = tell.send(News::Freed { left: if gone { 0 } else { t.failed.load(Relaxed).max(1) }, open: open.iter().flat_map(|o| &o.2).fold((0, 0), |a, f| (a.0 + 1, a.1 + f.1)) }); }
                         { let _hold = lists.lock().unwrap(); let _ = tell.send(News::Bin(bin::all())); } let _ = tell.send(News::Drives(drives())); wake();
+                        // A file may have had its last other name in there. Whoever shared it is counted again.
+                        if bin::unsure() { pending.fetch_add(1, AcqRel); let _ = jobs.send(Do::Tell); }
                     }
-                    if over.load(Acquire) || go.recv().is_err() { break; }
+                    if over.load(Acquire) { break; }
+                    if open.is_empty() { if go.recv().is_err() { break; } continue; }
+                    match go.recv_timeout(rest) { Ok(()) => {} Err(RecvTimeoutError::Disconnected) => break, Err(RecvTimeoutError::Timeout) => {
+                        rest = (rest * 2).min(Duration::from_secs(300)); let mut less = false;
+                        open.retain_mut(|(p, id, v)| { let Ok(on) = safe::exactly(p) else { return true }; let now = room::still(&on, v); if now.len() < v.len() { bin::freed(id, &now); less = true; *v = now; } !v.is_empty() });
+                        if less { { let _hold = lists.lock().unwrap(); let _ = tell.send(News::Bin(bin::all())); } let _ = tell.send(News::Drives(drives())); wake(); }
+                    } }
                 }
             }));
         }
@@ -133,13 +150,18 @@ impl Work {
     pub fn look(&self, ticket: u64, path: String, by: By, down: bool) { let (tell, wake) = (self.tell.clone(), self.wake.clone()); thread::spawn(move || { let (r, card) = match list::read_on(&path) { Ok((mut x, c)) => { list::sort(&mut x.1, by, down); (Ok(x), c) } Err(w) => (Err(w), None) }; match &r { Err(w) if !matches!(w, Why::Denied | Why::NotThere) => wrong(Problem::Look, *w), Ok((_, _, Some(w))) => wrong(Problem::Look, *w), _ => {} } let _ = tell.send(News::Listed(ticket, r, card)); wake(); }); }
     /// Whether a job for the bin is waiting or being done.
     pub fn busy(&self) -> bool { self.pending.load(Acquire) > 0 }
-    /// Counts what someone is about to delete, for the question.
-    pub fn weigh(&self, from: String, items: Vec<Item>) -> (Arc<Tally>, Arc<AtomicBool>, JoinHandle<()>) {
-        let (t, done, wake) = (Arc::new(Tally::default()), Arc::new(AtomicBool::new(false)), self.wake.clone()); let (t2, d2) = (t.clone(), done.clone());
-        (t, done, thread::spawn(move || {
+    /// Somebody looks into the bin. What shares its files with others is counted again: those may have gone meanwhile.
+    pub fn look_again(&self) { if bin::unsure() { self.give(Do::Tell); } }
+    /// Counts what is about to leave the bin for good, all of it together, for the question.
+    pub fn weigh_bin(&self, v: Vec<Batch>) -> (Weighed, JoinHandle<()>) { let w = Weighed::default(); let (x, wake) = (w.clone(), self.wake.clone()); (w, thread::spawn(move || { if let Some(r) = bin::weigh(&v, &x.t) { let _ = x.room.set(r); wake(); } })) }
+    /// Counts what someone is about to delete, for the question. How much space that gives back only matters if it goes for `good`.
+    pub fn weigh(&self, from: String, items: Vec<Item>, good: bool) -> (Weighed, JoinHandle<()>) {
+        let w = Weighed::default(); let (x, wake) = (w.clone(), self.wake.clone()); let (t2, d2) = (w.t.clone(), w.done.clone());
+        (w, thread::spawn(move || {
             let Ok(h) = safe::exactly(&from) else { return };
-            for i in items { if t2.stopped() { return; } if i.dir { if let Ok(x) = safe::child_dir(&h, &i.name) { safe::count(x, &t2); } } else { t2.files.fetch_add(1, Relaxed); t2.bytes.fetch_add(i.size, Relaxed); } }
-            d2.store(true, Release); wake();
+            for i in &items { if t2.stopped() { return; } if i.dir { if let Ok(x) = safe::child_dir(&h, &i.name) { safe::count(x, &t2); } } else { t2.files.fetch_add(1, Relaxed); t2.bytes.fetch_add(i.size, Relaxed); } }
+            d2.store(true, Release); wake(); if !good { return; }
+            let r = match Gauge::on(&h) { None => Room { mute: true, ..Default::default() }, Some(g) => { bin::weigh_in(&h, &items.iter().map(|i| (i.name.clone(), i.dir)).collect::<Vec<_>>(), &t2, &g); g.would() } }; if !t2.stopped() { let _ = x.room.set(r); wake(); }
         }))
     }
     /// A page of the suite, in the browser.

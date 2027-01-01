@@ -1,5 +1,5 @@
 //! What the window shows, and what happens on a click or a key. Knows nothing about Windows' messages, so tests can use it without a window.
-use crate::{like::{self, Part, K}, words::{self, key, tr}, look::Look, courier::{self, Clash, Left, Tell}, safe, helper, deep::Deep, hunt::{Got, Hunt}, names::{self, Kinds, Order}, bin::{self, Batch, Item, State}, gfx::{Canvas, R}, list::{self, By, Row}, pics::Pics, problem_list::Problem, problems, safe::{Tally, Why}, shift::good, space::{self, Bit, Block, Live, Tree}, work::*};
+use crate::{like::{self, Part, K}, words::{self, key, tr}, look::Look, courier::{self, Clash, Left, Tell}, safe, helper, deep::Deep, hunt::{Got, Hunt}, names::{self, Kinds, Order}, bin::{self, Batch, Item, State}, gfx::{Canvas, R}, list::{self, By, Row}, pics::Pics, problem_list::Problem, problems, safe::Why, shift::good, space::{self, Bit, Block, Live, Tree}, work::*};
 use std::{collections::{HashMap, HashSet, VecDeque}, sync::{atomic::{AtomicBool, Ordering::*}, Arc}, thread::JoinHandle, time::{Duration, Instant}};
 use hikyaku::transfer::Conflict; pub use view::View;
 
@@ -15,7 +15,7 @@ pub struct Mods { pub ctrl: bool, pub shift: bool, pub alt: bool }
 pub enum Tone { Plain, Good, Bad }
 
 /// What a question is about.
-pub enum About { /** Files with the same names are there. */ Clash(Clash), /** One folder got the name of another. */ Join(crate::meet::Meet), /** Copying isn't finished. */ Close, Delete { from: String, items: Vec<Item>, good: bool, /** The drive it is about. */ card: Option<bin::Card>, t: Arc<Tally>, done: Arc<AtomicBool>, hand: Option<JoinHandle<()>> }, Give(Vec<Batch>), /** Duplicates: how many, how large, and from where. */ Twins { n: usize, bytes: u64, top: String } }
+pub enum About { /** Files with the same names are there. */ Clash(Clash), /** One folder got the name of another. */ Join(crate::meet::Meet), /** Copying isn't finished. */ Close, Delete { from: String, items: Vec<Item>, good: bool, /** The drive it is about. */ card: Option<bin::Card>, w: Weighed, hand: Option<JoinHandle<()>> }, Give(Vec<Batch>, Weighed, Option<JoinHandle<()>>), /** Duplicates: how many, how large, and from where. */ Twins { n: usize, bytes: u64, top: String } }
 pub struct Question { pub about: About, /** Which button Enter presses. */ pub yes: bool }
 /// Ready to be copied or moved: from where, and what. `theirs`: another program put it on the clipboard.
 pub struct Held { pub groups: Vec<(String, Vec<Item>)>, pub copy: bool, pub theirs: bool }
@@ -394,8 +394,8 @@ impl App {
         let card = self.card; let good = good || card.is_some_and(|c| c.bare);
         let suite = items.iter().any(|i| i.dir && bin::suite(&join(&self.path, &i.name)));
         if !good && !suite && (items.iter().all(|i| !i.dir) || like::get(K::Ask) == 1) { let p = self.path.clone(); return self.leave(p, items, false, None, None, None); }
-        let (t, done, hand) = self.work.weigh(self.path.clone(), items.clone());
-        self.question = Some(Question { about: About::Delete { from: self.path.clone(), items, good, card, t, done, hand: Some(hand) }, yes: !good && !suite });
+        let (w, hand) = self.work.weigh(self.path.clone(), items.clone(), good);
+        self.question = Some(Question { about: About::Delete { from: self.path.clone(), items, good, card, w, hand: Some(hand) }, yes: !good && !suite });
     }
     fn leave(&mut self, from: String, items: Vec<Item>, good: bool, card: Option<bin::Card>, all: Option<(u64, u64)>, wait: Option<JoinHandle<()>>) {
         let names: HashSet<String> = items.iter().map(|i| i.name.clone()).collect();
@@ -410,11 +410,13 @@ impl App {
     pub fn slow(&self) -> bool { self.since.is_some_and(|t| t.elapsed().as_millis() > 300) }
     /// The last deletion that can still be put back.
     pub fn undoable(&self) -> Option<&Batch> { if self.leaving.iter().all(|l| l.burn) { self.batches.iter().find(|b| b.state == State::Here) } else { None } }
+    /// Asks about deletions that are to go for good, and counts meanwhile what that gives back.
+    fn give_up(&mut self, v: Vec<Batch>) { let (w, hand) = self.work.weigh_bin(v.clone()); self.question = Some(Question { about: About::Give(v, w, Some(hand)), yes: false }); }
     fn answer(&mut self, yes: bool) {
         let Some(q) = self.question.take() else { return };
         match q.about {
-            About::Delete { from, items, good, card, t, done, hand } => { let all = done.load(Acquire).then(|| (t.files.load(Acquire), t.bytes.load(Acquire))); t.stop.store(true, Release); if yes { self.leave(from, items, good, card, all, hand); } }
-            About::Give(v) => if yes { self.work.give(Do::Give(v)); }
+            About::Delete { from, items, good, card, w, hand } => { let t = &w.t; let all = w.done.load(Acquire).then(|| (t.files.load(Acquire), t.bytes.load(Acquire))); t.stop.store(true, Release); if yes { self.leave(from, items, good, card, all, hand); } }
+            About::Give(v, w, hand) => { w.t.stop.store(true, Release); if yes { self.work.give(Do::Give(v, hand)); } }
             About::Clash(c) => match c.tell { Tell::Engine(t) => { let _ = t.send(if yes { Conflict::Both } else { Conflict::Skip }); } Tell::Near(m) => self.work.give(Do::Meet(m, yes)) },
             About::Join(m) => if yes { self.work.give(Do::Meet(m, true)); }
             About::Close => self.closing = yes, About::Twins { .. } => if yes { self.twins_go(); }
@@ -448,7 +450,8 @@ impl App {
                 News::Did(d, r, t) => { self.did(d, r, t); self.again(); }
                 News::Bin(b) => { let id = self.batches.get(self.entry).map(|b| b.id.clone()); self.batches = b; self.entry = id.and_then(|id| self.batches.iter().position(|b| b.id == id)).unwrap_or(self.entry).min(self.batches.len().saturating_sub(1)); if self.page == Page::Bin { let v = self.binned(); if !v.contains(&self.entry) { self.entry = v.iter().copied().find(|i| *i >= self.entry).or(v.last().copied()).unwrap_or(0); } } }
                 News::Drives(d) => self.drives = d,
-                News::Freed { left } => if left == 0 { self.say(tr("The space is free."), Tone::Good) } else { self.say(count!("Almost all of it is gone. {n} files couldn't be deleted. Kaidō tries again the next time it starts.", left), Tone::Bad) },
+                News::Freed { left: 0, open: (n, size) } if n > 0 => self.say(count!("{n} files are gone, but another program still has them open. Their {a} are free once it lets go.", n, a = list::size(size)), Tone::Plain),
+                News::Freed { left, .. } => if left == 0 { self.say(tr("The space is free."), Tone::Good) } else { self.say(count!("Almost all of it is gone. {n} files couldn't be deleted. Kaidō tries again the next time it starts.", left), Tone::Bad) },
                 News::Shifted { from, to, r, undo, v } => self.shifted(from, to, r, undo, v),
                 News::Seen(p, s) => if let Some(l) = self.look.as_mut().filter(|l| l.path == p && l.seen.is_none()) { l.seen = Some(s); } else if let Some(l) = self.panel.as_mut().filter(|l| l.path == p) { l.seen = Some(s); },
                 News::Clash(c) => self.clash.push_back(Question { about: About::Clash(c), yes: true }), News::Lost(v) => { self.seeking = false; self.lost = v; if std::mem::take(&mut self.seek_more) { self.seek(); } }, News::Join(m) => self.clash.push_back(Question { about: About::Join(m), yes: true }), News::Met { to, m, undo } => self.met(to, m, undo), News::Carried(d) => self.carried(d), News::Lefts(v) => self.lefts = v,
@@ -509,7 +512,7 @@ impl App {
             Act::Far(_) | Act::Split | Act::Vivid | Act::Edge(_) | Act::Rim(_) => {} Act::Shown(b) => self.column_turned(b), Act::ShownBack => self.columns_back(), Act::Sides => self.sides(), Act::Turn => self.turn(), Act::Beside(p) => self.next_to(&p), Act::Across(copy) => self.across(copy),
             Act::Tab(i) => self.to_tab(i), Act::NoTab(i) => self.close_tab(i), Act::NewTab(p) => self.new_tab(&p, true),
             Act::Go(p) => self.go(&p), Act::Group(g) => self.fold(g), Act::Stand(o) => self.stand(o), Act::Keep(p) => self.keep_place(&p), Act::Aside(p) => self.aside(&p), Act::Pin(p, f) => self.pin(&p, f), Act::ForgetOften => self.forget_all(), Act::Run(p) => self.run(p), Act::At(p) => self.pointed(&[p]), Act::SideSettings => { self.act(Act::Settings, m); self.act(Act::Part(Part::Side), m); }
-            Act::Bin => { if self.page != Page::Bin { self.past = false; self.entry = self.binned().first().copied().unwrap_or(0); self.bin_scroll = 0; } self.page = Page::Bin; self.ask_on = false; } Act::Problems => { self.bin_scroll = 0; self.page = Page::Problems; self.ask_on = false; }
+            Act::Bin => { if self.page != Page::Bin { self.past = false; self.entry = self.binned().first().copied().unwrap_or(0); self.bin_scroll = 0; self.work.look_again(); } self.page = Page::Bin; self.ask_on = false; } Act::Problems => { self.bin_scroll = 0; self.page = Page::Problems; self.ask_on = false; }
             Act::Before | Act::Up if self.page == Page::Space && self.space.as_ref().is_some_and(|s| s.at != 0) => { let s = self.space.as_ref().unwrap(); let u = s.tree.as_ref().map_or(0, |t| t.v[s.at as usize].up); self.into(u); }
             Act::Before => if self.page != Page::Folder { self.page = Page::Folder; } else if let Some(p) = self.before.last().cloned() { self.look(&p, Way::Before); },
             Act::After => if let Some(p) = self.after.last().cloned() { self.page = Page::Folder; self.look(&p, Way::After); },
@@ -521,8 +524,8 @@ impl App {
             Act::Entry(i) => self.entry = i,
             Act::PutBack => if let Some(b) = self.batches.get(self.entry).filter(|b| b.state == State::Here).cloned() { self.work.give(Do::Back(b)); },
             Act::Undo => self.undo(),
-            Act::ForGood => if let Some(b) = self.batches.get(self.entry).filter(|b| b.state == State::Here).cloned() { self.question = Some(Question { about: About::Give(vec![b]), yes: false }); },
-            Act::EmptyAll => { let v: Vec<Batch> = self.batches.iter().filter(|b| b.state == State::Here).cloned().collect(); if !v.is_empty() { self.question = Some(Question { about: About::Give(v), yes: false }); } }
+            Act::ForGood => if let Some(b) = self.batches.get(self.entry).filter(|b| b.state == State::Here).cloned() { self.give_up(vec![b]); },
+            Act::EmptyAll => { let v: Vec<Batch> = self.batches.iter().filter(|b| b.state == State::Here).cloned().collect(); if !v.is_empty() { self.give_up(v); } }
             Act::Delete => self.delete(m.shift), Act::Quench => self.work.quench(), Act::Pause => { let p = !self.work.paused.load(Acquire); self.work.pause(p); }
             Act::Yes => self.answer(true), Act::No => self.answer(false), Act::Cancel => self.cancel(),
             Act::Hold => if let Some(h) = self.work.courier.haul() { h.pause(!h.paused.load(Acquire)); }, Act::Halt => if let Some(h) = self.work.courier.haul() { h.stop(); },
@@ -729,7 +732,7 @@ impl App {
         if self.gather() || self.deep.as_ref().is_some_and(|d| !d.done()) || self.over_there(|a| a.gather() || a.deep.as_ref().is_some_and(|d| !d.done()) || a.waits.is_some()) == Some(true) { return true; }
         if self.work.busy() { self.since.get_or_insert(Instant::now()); return true; } else if self.since.take().is_some() { return true; }
         if self.said.as_ref().is_some_and(|s| s.2.elapsed().as_secs() >= if s.1 == Tone::Bad { 20 } else { 10 }) { self.said = None; return true; }
-        self.work.courier.busy() || self.work.freeing.lock().unwrap().is_some() || self.work.burning.lock().unwrap().is_some() || self.waits.is_some() || /* It only has to appear: afterwards it stands still. */ self.said.as_ref().is_some_and(|s| s.2.elapsed().as_millis() < 600) || matches!(&self.question, Some(Question { about: About::Delete { done, .. }, .. }) if !done.load(Acquire))
+        self.work.courier.busy() || self.work.freeing.lock().unwrap().is_some() || self.work.burning.lock().unwrap().is_some() || self.waits.is_some() || /* It only has to appear: afterwards it stands still. */ self.said.as_ref().is_some_and(|s| s.2.elapsed().as_millis() < 600) || matches!(&self.question, Some(Question { about: About::Delete { w, .. }, .. }) if !w.done.load(Acquire))
     }
 }
 /// What somebody typed or pasted, as a whole path: with "/", with %names% of Windows, or only the way from here.

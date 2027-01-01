@@ -1,6 +1,7 @@
 //! Every file and folder is opened as itself, and from then on it is that one thing: what is moved or deleted is what was looked at.
 //! A folder is opened through the folder it is in, never again by its path, so a link that somebody puts there in between leads nowhere.
 use std::{collections::BinaryHeap, ffi::c_void, ptr::{null, null_mut}, sync::{atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering::*}, Arc, Mutex}, thread, time::Duration};
+use crate::room::Gauge;
 use windows_sys::{
     Wdk::{Foundation::OBJECT_ATTRIBUTES, Storage::FileSystem::{NtCreateFile, NtSetInformationFile, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT}},
     Win32::{Foundation::*, Storage::FileSystem::*, System::IO::IO_STATUS_BLOCK},
@@ -176,7 +177,7 @@ impl Tally {
 }
 
 /// A folder on the way. It counts what is still in it: whoever takes out the last thing removes the folder, and so on upwards.
-struct Dir { h: Handle, up: Option<Arc<Dir>>, left: AtomicUsize, /** Something in it stayed. */ kept: AtomicBool }
+struct Dir { h: Handle, /** Its number and what its list takes up, if that is asked for. */ lists: (u64, u64), up: Option<Arc<Dir>>, left: AtomicUsize, /** Something in it stayed. */ kept: AtomicBool }
 enum Job { Look(Arc<Dir>, Vec<u16>), Files(Arc<Dir>, Vec<(Vec<u16>, u64, u32, u32)>) }
 
 /// Pictures, documents and the like. Virus scanners look at each of them before it may go, one after the other, however many hands there are.
@@ -196,14 +197,16 @@ impl Ord for Slow { fn cmp(&self, o: &Slow) -> std::cmp::Ordering { self.most.cm
 const WAITING: usize = 50_000;
 
 /// Goes through everything in `top` with many threads at once, and deletes it if `delete`. `top` itself goes last. Links are deleted and never followed.
-fn through(top: Handle, threads: usize, t: &Tally, delete: bool) {
+/// With a gauge it also finds out how much space that gives back; without `delete` it then only looks, and adds nothing to the tally.
+pub(crate) fn through(top: Handle, threads: usize, t: &Tally, delete: bool, g: Option<&Gauge>) {
+    let weigh = if delete { None } else { g }; let size = |h: &Handle| g.map_or((0, 0), |g| g.lists(h)); let lost = || if let Some(g) = weigh { g.missed(); } else { t.failed.fetch_add(1, Relaxed); };
     let q = Mutex::new(Vec::<Job>::new()); let later = Mutex::new(BinaryHeap::<Slow>::new());
     let open = AtomicUsize::new(1);
     let less = |d: Arc<Dir>, n: usize| {
         let (mut d, mut n) = (d, n);
         while d.left.fetch_sub(n, AcqRel) == n {
             let mut kept = d.kept.load(Acquire);
-            if delete && !kept && !t.stopped() { if erase(&d.h).is_err() { t.failed.fetch_add(1, Relaxed); kept = true; } else if d.up.is_some() { t.folders.fetch_add(1, Relaxed); } }
+            if delete && !kept && !t.stopped() { if erase(&d.h).is_err() { t.failed.fetch_add(1, Relaxed); kept = true; } else if d.up.is_some() { t.folders.fetch_add(1, Relaxed); if let Some(g) = g { g.dir(d.lists, true); } } }
             d.h.close();
             let Some(u) = d.up.clone() else { break };
             if kept { u.kept.store(true, Release); }
@@ -212,8 +215,8 @@ fn through(top: Handle, threads: usize, t: &Tally, delete: bool) {
     };
     let look = |d: Arc<Dir>| {
         let (mut jobs, mut files) = (vec![], vec![]);
-        let r = list(&d.h, |e| if e.attr & DIR != 0 && !is_link(e.attr, e.tag) { jobs.push(Job::Look(d.clone(), e.name.to_vec())); } else if delete { files.push((e.name.to_vec(), e.size, e.attr, e.tag)); } else { t.add(e.attr, e.tag, e.size); });
-        if r.is_err() { t.failed.fetch_add(1, Relaxed); d.kept.store(true, Release); }
+        let r = list(&d.h, |e| if e.attr & DIR != 0 && !is_link(e.attr, e.tag) { jobs.push(Job::Look(d.clone(), e.name.to_vec())); } else if delete || weigh.is_some() { files.push((e.name.to_vec(), e.size, e.attr, e.tag)); } else { t.add(e.attr, e.tag, e.size); });
+        if r.is_err() { lost(); d.kept.store(true, Release); }
         d.left.fetch_add(jobs.len() + files.len(), AcqRel);
         let mut slow: Vec<_> = if delete && later.lock().unwrap().len() < WAITING { let (s, f) = files.into_iter().partition(|f| watched(&f.0)); files = f; s } else { vec![] };
         slow.sort_unstable_by_key(|f| f.1); let mut wait = vec![]; while !slow.is_empty() { let v = slow.split_off(slow.len().saturating_sub(4)); wait.push(Slow { most: v.last().map_or(0, |f| f.1), d: d.clone(), v }); }
@@ -222,9 +225,9 @@ fn through(top: Handle, threads: usize, t: &Tally, delete: bool) {
         q.lock().unwrap().extend(jobs); if !wait.is_empty() { later.lock().unwrap().extend(wait); }
         less(d, 1);
     };
-    look(Arc::new(Dir { h: top, up: None, left: AtomicUsize::new(1), kept: AtomicBool::new(false) }));
+    look(Arc::new(Dir { h: top, lists: (0, 0), up: None, left: AtomicUsize::new(1), kept: AtomicBool::new(false) }));
     open.fetch_sub(1, AcqRel);
-    let (q, later, open, look, less) = (&q, &later, &open, &look, &less);
+    let (q, later, open, look, less, size, lost) = (&q, &later, &open, &look, &less, &size, &lost);
     thread::scope(|s| for hand in 0..threads { s.spawn(move || { let mut idle = 0;
         while open.load(Acquire) > 0 && !t.stopped() {
             // Two hands look after those that wait. The others only when nothing else is left.
@@ -232,12 +235,13 @@ fn through(top: Handle, threads: usize, t: &Tally, delete: bool) {
             let Some(j) = (if hand < 2 { two().or_else(one) } else { one().or_else(|| if idle > 20 { two() } else { None }) }) else { idle += 1; thread::sleep(Duration::from_micros(200)); continue }; idle = 0;
             match j {
                 Job::Look(up, name) => match within(&up.h, &name, if delete { DELETE | LOOK } else { LOOK }, FILE_OPEN, FILE_DIRECTORY_FILE).and_then(|h| { let (a, g) = kind(&h)?; if is_link(a, g) { Err(Why::Link) } else { Ok(h) } }) {
-                    Ok(h) => { if !delete { t.folders.fetch_add(1, Relaxed); } look(Arc::new(Dir { h, up: Some(up), left: AtomicUsize::new(1), kept: AtomicBool::new(false) })); }
-                    Err(_) => { t.failed.fetch_add(1, Relaxed); up.kept.store(true, Release); less(up, 1); }
+                    Ok(h) => { let lists = size(&h); if let Some(g) = weigh { g.dir(lists, false); } else if !delete { t.folders.fetch_add(1, Relaxed); } look(Arc::new(Dir { h, lists, up: Some(up), left: AtomicUsize::new(1), kept: AtomicBool::new(false) })); }
+                    Err(_) => { lost(); up.kept.store(true, Release); less(up, 1); }
                 },
-                Job::Files(d, v) => { let n = v.len(); for (name, size, a, g) in v {
+                Job::Files(d, v) => { let n = v.len(); for (name, size, a, k) in v {
                     if t.stopped() { d.kept.store(true, Release); break; }
-                    if within(&d.h, &name, DELETE, FILE_OPEN, 0).and_then(|h| erase(&h)).is_ok() { t.add(a, g, size); } else { t.failed.fetch_add(1, Relaxed); d.kept.store(true, Release); }
+                    if let Some(w) = weigh { match within(&d.h, &name, 0, FILE_OPEN, 0) { Ok(h) => w.look(&h, a, k), Err(_) => w.missed() } continue; }
+                    if within(&d.h, &name, DELETE, FILE_OPEN, 0).and_then(|h| match g { Some(g) => g.erase(&h, a, k), None => erase(&h) }).is_ok() { t.add(a, k, size); } else { t.failed.fetch_add(1, Relaxed); d.kept.store(true, Release); }
                 } less(d, n); }
             }
             open.fetch_sub(1, AcqRel);
@@ -287,10 +291,10 @@ pub fn settle(p: &std::path::Path) -> bool { unsafe { let h = CreateFileW(long(&
 /// A virus scanner or the search may hold something for a moment. But where many files are in use for good, a program running from there for example, waiting for each would take minutes.
 pub fn patient(w: Why, start: std::time::Instant, t: &Tally) -> bool { if !matches!(w, Why::Other(ERROR_DIR_NOT_EMPTY) | Why::Denied | Why::InUse) || t.stopped() || t.failed.load(Relaxed) >= 5 { return false; } if start.elapsed().as_secs() < 2 { thread::sleep(Duration::from_millis(100)); return true; } t.failed.fetch_add(1, Relaxed); false }
 /// Deletes an open folder with everything in it, for good. Only `bin.rs` calls this, for what lies in our own bin, and on a drive without one for what somebody was asked about.
-pub(crate) fn sweep(top: Handle, t: &Tally) { let n = AT_ONCE.load(Relaxed); large_first(&top, n, t); through(top, n, t, true) }
+pub(crate) fn sweep(top: Handle, t: &Tally, g: Option<&Gauge>) { let n = AT_ONCE.load(Relaxed); large_first(&top, n, t, g); through(top, n, t, true, g) }
 /// Files from this size on go first, the largest at the very beginning: most of the space is free long before the last small file is gone.
 const LARGE: u64 = 1 << 20;
-fn large_first(top: &Handle, threads: usize, t: &Tally) {
+fn large_first(top: &Handle, threads: usize, t: &Tally, g: Option<&Gauge>) {
     type Large = (Arc<Handle>, Vec<u16>, u64, u32, u32);
     let (q, found, open) = (Mutex::new(Vec::<(Arc<Handle>, Vec<u16>)>::new()), Mutex::new(Vec::<Large>::new()), AtomicUsize::new(0));
     // Each folder is opened through the one it is in, as everywhere here. Only those with large files stay open.
@@ -299,11 +303,11 @@ fn large_first(top: &Handle, threads: usize, t: &Tally) {
     thread::scope(|s| for _ in 0..8 { s.spawn(|| while open.load(Acquire) > 0 && !t.stopped() { let Some((up, name)) = q.lock().unwrap().pop() else { thread::sleep(Duration::from_micros(200)); continue }; if let Ok(h) = within(&up, &name, LOOK, FILE_OPEN, FILE_DIRECTORY_FILE) { if kind(&h).is_ok_and(|k| !is_link(k.0, k.1)) { look(Arc::new(h)); } } open.fetch_sub(1, AcqRel); }); });
     let mut v = found.into_inner().unwrap(); v.sort_unstable_by_key(|l| l.2); let v = Mutex::new(v);
     // What doesn't work here is tried once more, and counted, when its folder has its turn.
-    thread::scope(|s| for _ in 0..threads { s.spawn(|| while !t.stopped() { let Some((h, name, size, a, g)) = v.lock().unwrap().pop() else { break }; if within(&h, &name, DELETE, FILE_OPEN, 0).and_then(|f| erase(&f)).is_ok() { t.add(a, g, size); } }); });
+    thread::scope(|s| for _ in 0..threads { s.spawn(|| while !t.stopped() { let Some((h, name, size, a, k)) = v.lock().unwrap().pop() else { break }; if within(&h, &name, DELETE, FILE_OPEN, 0).and_then(|f| match g { Some(g) => g.erase(&f, a, k), None => erase(&f) }).is_ok() { t.add(a, k, size); } }); });
 }
 /// The same open folder once more.
-fn again(h: &Handle) -> Res<Handle> { unsafe { let me = windows_sys::Win32::System::Threading::GetCurrentProcess(); let mut n: HANDLE = null_mut(); if DuplicateHandle(me, h.get(), me, &mut n, 0, 0, DUPLICATE_SAME_ACCESS) == 0 { return Err(Why::last()); } Ok(Handle::new(n)) } }
+pub(crate) fn again(h: &Handle) -> Res<Handle> { unsafe { let me = windows_sys::Win32::System::Threading::GetCurrentProcess(); let mut n: HANDLE = null_mut(); if DuplicateHandle(me, h.get(), me, &mut n, 0, 0, DUPLICATE_SAME_ACCESS) == 0 { return Err(Why::last()); } Ok(Handle::new(n)) } }
 /// How many files are deleted at once.
 pub static AT_ONCE: AtomicUsize = AtomicUsize::new(16);
 /// Counts what is in an open folder. Changes nothing.
-pub fn count(top: Handle, t: &Tally) { through(top, 8, t, false) }
+pub fn count(top: Handle, t: &Tally) { through(top, 8, t, false, None) }

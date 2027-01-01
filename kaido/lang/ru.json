@@ -1191,5 +1191,21 @@
  "{who}, and it holds||whose signature a program has": "{who}, подпись действительна",
  "{who}, but Windows doesn't trust it||whose signature a program has": "{who}, но Windows ей не доверяет",
  "{w} × {h} pixels": "{w} × {h} пикселей",
- "“{a}” is the folder of the 生活 Suite, with everything in it.": "«{a}» — это папка 生活 Suite со всем её содержимым."
+ "“{a}” is the folder of the 生活 Suite, with everything in it.": "«{a}» — это папка 生活 Suite со всем её содержимым.",
+ "freed at least {a}": "освобождено не менее {a}",
+ "frees at least {a}": "освободит не менее {a}",
+ "freed {a}": "освобождено {a}",
+ "frees {a}": "освободит {a}",
+ "That frees at least {a}. Not everything could be read.": "Это освободит не менее {a}. Не всё удалось прочитать.",
+ "That frees no space worth mentioning.": "Это почти не освободит места.",
+ "That frees {a} on the drive.": "Это освободит {a} на диске.",
+ "Some of these files are also somewhere else on the drive and stay there.": "Некоторые из этих файлов есть и в другом месте на диске и останутся там.",
+ "counting what it frees": "подсчёт освобождаемого места",
+ "{a} still open in another program": "{a} ещё открыто в другой программе",
+ "Counting how much space that frees …": "Подсчёт, сколько места это освободит …",
+ "{n} files are gone, but another program still has them open. Their {a} are free once it lets go.": [
+  "{n} файл удалён, но другая программа ещё держит его открытым. Его {a} освободятся, когда она его отпустит.",
+  "{n} файла удалены, но другая программа ещё держит их открытыми. Их {a} освободятся, когда она их отпустит.",
+  "{n} файлов удалены, но другая программа ещё держит их открытыми. Их {a} освободятся, когда она их отпустит."
+ ]
 }

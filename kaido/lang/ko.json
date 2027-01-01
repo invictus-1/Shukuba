@@ -1101,5 +1101,19 @@
  "{who}, and it holds||whose signature a program has": "{who} (유효함)",
  "{who}, but Windows doesn't trust it||whose signature a program has": "{who}, 하지만 Windows가 신뢰하지 않음",
  "{w} × {h} pixels": "{w} × {h} 픽셀",
- "“{a}” is the folder of the 生活 Suite, with everything in it.": "“{a}”은(는) 生活 Suite의 폴더이며 안에 있는 모든 것을 포함합니다."
+ "“{a}” is the folder of the 生活 Suite, with everything in it.": "“{a}”은(는) 生活 Suite의 폴더이며 안에 있는 모든 것을 포함합니다.",
+ "freed at least {a}": "최소 {a} 확보됨",
+ "frees at least {a}": "최소 {a} 확보",
+ "freed {a}": "{a} 확보됨",
+ "frees {a}": "{a} 확보",
+ "That frees at least {a}. Not everything could be read.": "최소 {a}가 확보됩니다. 일부는 읽을 수 없었습니다.",
+ "That frees no space worth mentioning.": "확보되는 공간이 거의 없습니다.",
+ "That frees {a} on the drive.": "드라이브에 {a}가 확보됩니다.",
+ "Some of these files are also somewhere else on the drive and stay there.": "이 파일 중 일부는 드라이브의 다른 곳에도 있으며 그곳에 남습니다.",
+ "counting what it frees": "확보될 공간 계산 중",
+ "{a} still open in another program": "{a}는 다른 프로그램에서 아직 열려 있음",
+ "Counting how much space that frees …": "확보될 공간을 계산하는 중 …",
+ "{n} files are gone, but another program still has them open. Their {a} are free once it lets go.": [
+  "파일 {n}개가 삭제되었지만 다른 프로그램이 아직 열어 두고 있습니다. 그 프로그램이 닫으면 {a}가 확보됩니다."
+ ]
 }

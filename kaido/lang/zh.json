@@ -1101,5 +1101,19 @@
  "{who}, and it holds||whose signature a program has": "{who}，有效",
  "{who}, but Windows doesn't trust it||whose signature a program has": "{who}，但 Windows 不信任它",
  "{w} × {h} pixels": "{w} × {h} 像素",
- "“{a}” is the folder of the 生活 Suite, with everything in it.": "“{a}”是 生活 Suite 的文件夹，包括其中的全部内容。"
+ "“{a}” is the folder of the 生活 Suite, with everything in it.": "“{a}”是 生活 Suite 的文件夹，包括其中的全部内容。",
+ "freed at least {a}": "至少释放了 {a}",
+ "frees at least {a}": "至少可释放 {a}",
+ "freed {a}": "释放了 {a}",
+ "frees {a}": "可释放 {a}",
+ "That frees at least {a}. Not everything could be read.": "这样至少可释放 {a}。有些内容无法读取。",
+ "That frees no space worth mentioning.": "这样几乎不会释放空间。",
+ "That frees {a} on the drive.": "这样可在驱动器上释放 {a}。",
+ "Some of these files are also somewhere else on the drive and stay there.": "其中一些文件在驱动器的其他位置也有，那里的会保留。",
+ "counting what it frees": "正在计算可释放的空间",
+ "{a} still open in another program": "{a} 仍被其他程序打开",
+ "Counting how much space that frees …": "正在计算可释放多少空间 …",
+ "{n} files are gone, but another program still has them open. Their {a} are free once it lets go.": [
+  "{n} 个文件已删除，但其他程序仍打开着它们。等它关闭后，这 {a} 才会释放。"
+ ]
 }

@@ -35,7 +35,7 @@ fn never_through_a_link() {
     let r = away(s(&d), &[item("gone", true)], &Tally::default());
     assert_eq!((r.moved, r.failed.len()), (1, 0)); assert!(!x.exists());
     let t = for_good(&r.id);
-    assert_eq!((n(&t.files), n(&t.links), n(&t.failed)), (8, 3, 0)); // 7 of its own and the note
+    assert_eq!((n(&t.files), n(&t.links), n(&t.failed)), (7, 3, 0)); // Kaidō's own note isn't one of them
     for f in ["one.txt", "deep/two.txt", "hard.txt"] { assert_eq!(fs::read_to_string(out.join(f)).unwrap(), "stays"); }
     // Symbolic links, where Windows lets us make them (the throwaway Windows does).
     fs::create_dir(d.join("sym")).unwrap();
@@ -224,7 +224,7 @@ fn damaged_is_neither_empty_nor_gone() {
 fn large_ones_first() {
     let (_g, d) = ground("large"); let out = d.join("outside"); fs::create_dir(&out).unwrap(); fs::write(out.join("big.bin"), vec![1u8; 3 << 20]).unwrap(); let x = d.join("gone");
     for i in 0..20 { let p = x.join(format!("f{i}")).join("in"); fs::create_dir_all(&p).unwrap(); fs::write(p.join("big.bin"), vec![1u8; (1 << 20) + i * 1000]).unwrap(); for k in 0..20 { fs::write(p.join(format!("s{k}")), "x").unwrap(); } } junction(&x.join("way"), &out);
-    let r = away(s(&d), &[item("gone", true)], &Tally::default()); assert_eq!(r.moved, 1); let t = for_good(&r.id); assert_eq!((n(&t.files), n(&t.links), n(&t.failed)), (20 * 21 + 1, 1, 0)); assert_eq!(fs::metadata(out.join("big.bin")).unwrap().len(), 3 << 20);
+    let r = away(s(&d), &[item("gone", true)], &Tally::default()); assert_eq!(r.moved, 1); let t = for_good(&r.id); assert_eq!((n(&t.files), n(&t.links), n(&t.failed)), (20 * 21, 1, 0)); assert_eq!(fs::metadata(out.join("big.bin")).unwrap().len(), 3 << 20);
 }
 
 /// Things that lie only in a cloud go into the bin and come back. By hand, with the made-up cloud of `cloud-test.ps1`.

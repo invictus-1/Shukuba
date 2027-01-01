@@ -4,7 +4,7 @@ import ctypes, ctypes.wintypes as wt, os, pathlib, sys, threading, time
 H = pathlib.Path(__file__).parent; sys.path.insert(0, str(H.parent/'Security'/'fast')); from desk import Desk
 from PIL import Image
 ground, name, home, out = sys.argv[1:5]; wait = float((sys.argv[6:] or ['9'])[0]); most = float((sys.argv[5:] or ['25'])[0]) * 60; out = pathlib.Path(out); out.mkdir(parents=True, exist_ok=True); thing = os.path.join(ground, name)
-assert 'To Delete' in ground and 'To Delete' in home and os.path.isdir(thing), 'only made-up folders in To Delete'
+assert all('To Delete' in x or 'suite-work' in x for x in (ground, home)) and os.path.isdir(thing), 'only made-up folders in To Delete or suite-work'
 ctypes.WinDLL('user32').SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)); u = ctypes.WinDLL('user32'); g = ctypes.WinDLL('gdi32'); u.SetThreadDesktop.argtypes = (wt.HANDLE,); u.PostMessageW.argtypes = (wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM); u.PrintWindow.argtypes = (wt.HWND, wt.HDC, wt.UINT)
 for f in (u.GetDC, g.CreateCompatibleDC, g.CreateCompatibleBitmap): f.restype = wt.HANDLE
 u.GetDC.argtypes = (wt.HWND,); g.CreateCompatibleDC.argtypes = (wt.HDC,); g.CreateCompatibleBitmap.argtypes = (wt.HDC, ctypes.c_int, ctypes.c_int); g.SelectObject.argtypes = (wt.HDC, wt.HANDLE); g.GetDIBits.argtypes = (wt.HDC, wt.HANDLE, wt.UINT, wt.UINT, ctypes.c_void_p, ctypes.c_void_p, wt.UINT); u.ReleaseDC.argtypes = (wt.HWND, wt.HDC); g.DeleteDC.argtypes = (wt.HDC,); g.DeleteObject.argtypes = (wt.HANDLE,)

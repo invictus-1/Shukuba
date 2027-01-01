@@ -100,7 +100,7 @@ mod tests {
         for n in [r"..\out.txt", "in/x", "x:stream", "NUL", ".."] { assert_eq!(shift(sb, sb, &[(it("TWO.txt", false), n.into())]).failed[0].1, Why::Other(123)); } assert_eq!(fs::read_to_string(b.join("TWO.txt")).unwrap(), "two");
         // A folder into itself, something that is a different kind by now, another drive, something locked.
         let deep = b.join("in").join("deep"); assert_eq!(shift(sb, deep.to_str().unwrap(), &same(&[it("in", true)])).failed[0].1, Why::Inside); assert_eq!(shift(sb, b.join("in").to_str().unwrap(), &same(&[it("IN", true)])).failed[0].1, Why::Inside); assert_eq!(shift(sb, sa, &same(&[it("in", false)])).failed[0].1, Why::Changed); assert_eq!(shift(sb, r"D:\nowhere", &same(&[it("in", true)])).failed[0].1, Why::OtherDrive);
-        assert!(matches!(shift(sb, r"C:\Windows", &same(&[it("TWO.txt", false)])).failed[0].1, Why::Lock(_))); assert!(matches!(shift(r"C:\", r"C:\", &[(it("Windows", true), "Windows 2".into())]).failed[0].1, Why::Lock(_)));
+        let w = shift(sb, r"C:\Windows", &same(&[it("TWO.txt", false)])).failed[0].1; if sb.starts_with('C') { assert!(matches!(w, Why::Lock(_))); } else { assert_eq!(w, Why::OtherDrive); } assert!(matches!(shift(r"C:\", r"C:\", &[(it("Windows", true), "Windows 2".into())]).failed[0].1, Why::Lock(_)));
         // A link moves as a link. Through a link nothing is moved.
         let link = d.join("link"); assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&a).output().unwrap().status.success());
         assert_eq!(shift(sb, link.to_str().unwrap(), &same(&[it("TWO.txt", false)])).failed[0].1, Why::Link); assert_eq!(shift(link.to_str().unwrap(), sb, &[(it("one.txt", false), "new.txt".into())]).failed[0].1, Why::Link);

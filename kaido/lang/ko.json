@@ -1115,5 +1115,9 @@
  "Counting how much space that frees …": "확보될 공간을 계산하는 중 …",
  "{n} files are gone, but another program still has them open. Their {a} are free once it lets go.": [
   "파일 {n}개가 삭제되었지만 다른 프로그램이 아직 열어 두고 있습니다. 그 프로그램이 닫으면 {a}가 확보됩니다."
- ]
+ ],
+ "at least {a}": "최소 {a}",
+ "Also elsewhere||in Properties": "다른 곳에도 있음",
+ "{a} of that is somewhere else on the drive too. Deleting this wouldn't free it.": "그중 {a}는 드라이브의 다른 곳에도 있습니다. 여기를 삭제해도 확보되지 않습니다.",
+ "Files that are in several places count only once here, which makes {a} less.": "여러 곳에 있는 파일은 여기서 한 번만 세므로 {a} 적게 나옵니다."
 }

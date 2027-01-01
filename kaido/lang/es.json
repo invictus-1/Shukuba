@@ -1161,5 +1161,9 @@
  "{n} files are gone, but another program still has them open. Their {a} are free once it lets go.": [
   "{n} archivo ya no está, pero otro programa aún lo tiene abierto. Sus {a} quedarán libres cuando lo suelte.",
   "{n} archivos ya no están, pero otro programa aún los tiene abiertos. Sus {a} quedarán libres cuando los suelte."
- ]
+ ],
+ "at least {a}": "al menos {a}",
+ "Also elsewhere||in Properties": "También en otro lugar",
+ "{a} of that is somewhere else on the drive too. Deleting this wouldn't free it.": "{a} de eso están también en otro lugar de la unidad. Eliminar esto no los liberaría.",
+ "Files that are in several places count only once here, which makes {a} less.": "Los archivos que están en varios lugares cuentan aquí una sola vez, lo que hace {a} menos."
 }

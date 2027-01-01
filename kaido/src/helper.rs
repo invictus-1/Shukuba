@@ -55,8 +55,10 @@ pub fn read(letter: char, mut take: impl FnMut(Found)) -> Result<ntfs::Sum, Not>
 
 // ---- how it is written down on the way ----
 
-fn pack(f: &Found, o: &mut Vec<u8>) { let n = f.name.as_bytes(); o.extend(f.rec.to_le_bytes()); o.extend(f.up.to_le_bytes()); o.extend(f.size.to_le_bytes()); o.extend(f.disk.to_le_bytes()); o.extend((f.lists.min(u32::MAX as u64) as u32).to_le_bytes()); o.push(f.dir as u8 | (f.link as u8) << 1 | (f.part as u8) << 2 | (f.more as u8) << 3); o.push(f.names); o.extend((n.len() as u16).to_le_bytes()); o.extend(n); }
-fn unpack(b: &[u8]) -> Option<(Found, usize)> { let four = |i: usize| Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?)); let eight = |i: usize| Some(u64::from_le_bytes(b.get(i..i + 8)?.try_into().ok()?)); let n = u16::from_le_bytes(b.get(30..32)?.try_into().ok()?) as usize; let k = b[28]; Some((Found { rec: four(0)?, up: four(4)?, size: eight(8)?, disk: eight(16)?, lists: four(24)? as u64, dir: k & 1 != 0, link: k & 2 != 0, part: k & 4 != 0, more: k & 8 != 0, names: b[29], name: std::str::from_utf8(b.get(32..32 + n)?).ok()?.into() }, 32 + n)) }
+fn pack(f: &Found, o: &mut Vec<u8>) { let n = f.name.as_bytes(); o.extend(f.rec.to_le_bytes()); o.extend(f.up.to_le_bytes()); o.extend(f.size.to_le_bytes()); o.extend(f.disk.to_le_bytes()); o.extend((f.lists.min(u32::MAX as u64) as u32).to_le_bytes()); o.push(f.dir as u8 | (f.link as u8) << 1 | (f.part as u8) << 2 | (f.more as u8) << 3); o.push(0); o.extend((n.len() as u16).to_le_bytes()); o.extend(n); o.extend(f.names.to_le_bytes()); o.extend((f.also.len() as u16).to_le_bytes()); for (up, n) in &f.also { o.extend(up.to_le_bytes()); o.extend((n.len() as u16).to_le_bytes()); o.extend(n.as_bytes()); } }
+fn unpack(b: &[u8]) -> Option<(Found, usize)> { let four = |i: usize| Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?)); let eight = |i: usize| Some(u64::from_le_bytes(b.get(i..i + 8)?.try_into().ok()?)); let n = u16::from_le_bytes(b.get(30..32)?.try_into().ok()?) as usize; let k = b[28];
+    let two = |i: usize| Some(u16::from_le_bytes(b.get(i..i + 2)?.try_into().ok()?)); let text = |i: usize, n: usize| Some(std::str::from_utf8(b.get(i..i + n)?).ok()?.to_string()); let mut at = 36 + n; let mut also = vec![]; for _ in 0..two(34 + n)? { let l = two(at + 4)? as usize; also.push((four(at)?, text(at + 6, l)?)); at += 6 + l; }
+    Some((Found { rec: four(0)?, up: four(4)?, size: eight(8)?, disk: eight(16)?, lists: four(24)? as u64, dir: k & 1 != 0, link: k & 2 != 0, part: k & 4 != 0, more: k & 8 != 0, names: two(32 + n)?, name: text(32, n)?, also }, at)) }
 
 // ---- the side of the helper ----
 
@@ -85,7 +87,7 @@ mod tests {
     use super::*;
     #[test]
     fn what_is_sent_arrives_whole() {
-        let v = [Found { rec: 4_000_000_000, up: 5, size: 1 << 50, disk: 77, lists: 4096, dir: true, link: false, part: false, more: true, names: 2, name: "写真 of the harbour.png".into() }, Found { link: true, part: true, ..Default::default() }]; let mut b = vec![]; for f in &v { pack(f, &mut b); }
+        let v = [Found { rec: 4_000_000_000, up: 5, size: 1 << 50, disk: 77, lists: 4096, dir: true, link: false, part: false, more: true, names: 2, name: "写真 of the harbour.png".into(), also: vec![(7, "写真".into()), (4_000_000_000, String::new())] }, Found { link: true, part: true, ..Default::default() }]; let mut b = vec![]; for f in &v { pack(f, &mut b); }
         let (a, n) = unpack(&b).unwrap(); assert_eq!(a, v[0]); let (c, m) = unpack(&b[n..]).unwrap(); assert_eq!((c, n + m), (v[1].clone(), b.len())); for i in 0..n { assert!(unpack(&b[..i]).is_none()); } let mut b = b; b[33] = 0xff; assert!(unpack(&b).is_none());
     }
 }

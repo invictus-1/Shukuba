@@ -132,7 +132,7 @@ fn sorted(e: &str) -> (Sort, Option<&'static str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn row(n: &str, attr: u32, size: u64) -> Row { Row::new(&safe::Entry { name: &n.encode_utf16().collect::<Vec<_>>(), size, disk: size, time: size as i64, made: 0, seen: 0, attr, tag: 0 }) }
+    fn row(n: &str, attr: u32, size: u64) -> Row { Row::new(&safe::Entry { name: &n.encode_utf16().collect::<Vec<_>>(), size, disk: size, time: size as i64, made: 0, seen: 0, attr, tag: 0, id: 0 }) }
     #[test]
     fn sorts_and_sifts() {
         let mut v: Vec<Row> = ["item 10.png", "Item 9.PNG", "b", "写真 2.txt", "item 1.txt", "png notes.md"].iter().enumerate().map(|(i, n)| row(n, if *n == "b" { DIR } else { 0 }, i as u64)).collect();

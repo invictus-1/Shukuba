@@ -1115,5 +1115,9 @@
  "Counting how much space that frees …": "正在计算可释放多少空间 …",
  "{n} files are gone, but another program still has them open. Their {a} are free once it lets go.": [
   "{n} 个文件已删除，但其他程序仍打开着它们。等它关闭后，这 {a} 才会释放。"
- ]
+ ],
+ "at least {a}": "至少 {a}",
+ "Also elsewhere||in Properties": "其他位置也有",
+ "{a} of that is somewhere else on the drive too. Deleting this wouldn't free it.": "其中 {a} 在驱动器的其他位置也有。删除这里的不会释放它们。",
+ "Files that are in several places count only once here, which makes {a} less.": "位于多个位置的文件在这里只计算一次，因此少了 {a}。"
 }

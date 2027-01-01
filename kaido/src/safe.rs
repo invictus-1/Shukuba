@@ -1,7 +1,7 @@
 //! Every file and folder is opened as itself, and from then on it is that one thing: what is moved or deleted is what was looked at.
 //! A folder is opened through the folder it is in, never again by its path, so a link that somebody puts there in between leads nowhere.
 use std::{collections::BinaryHeap, ffi::c_void, ptr::{null, null_mut}, sync::{atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering::*}, Arc, Mutex}, thread, time::Duration};
-use crate::room::Gauge;
+use crate::room::{Gauge, Once};
 use windows_sys::{
     Wdk::{Foundation::OBJECT_ATTRIBUTES, Storage::FileSystem::{NtCreateFile, NtSetInformationFile, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT}},
     Win32::{Foundation::*, Storage::FileSystem::*, System::IO::IO_STATUS_BLOCK},
@@ -143,7 +143,7 @@ pub fn erase(h: &Handle) -> Res<()> { unsafe {
     r
 } }
 
-pub struct Entry<'a> { pub name: &'a [u16], pub size: u64, /** What it takes up on the drive. */ pub disk: u64, pub time: i64, /** Made, and opened last. */ pub made: i64, pub seen: i64, pub attr: u32, pub tag: u32 }
+pub struct Entry<'a> { pub name: &'a [u16], pub size: u64, /** What it takes up on the drive. */ pub disk: u64, pub time: i64, /** Made, and opened last. */ pub made: i64, pub seen: i64, pub attr: u32, pub tag: u32, /** The file's own number on its drive, if it was asked for. */ pub id: u64 }
 /// Only for tests: a folder with this at the end of its name can't be read, or only its first part.
 #[cfg(test)]
 pub fn broken(h: &Handle, first: bool) -> bool { real(h).is_ok_and(|p| p.ends_with("(torn)") && first || p.ends_with("(half torn)") && !first) }
@@ -161,9 +161,23 @@ pub fn list(h: &Handle, mut each: impl FnMut(Entry)) -> Res<()> { unsafe {
         loop {
             let i = &*(p as *const FILE_FULL_DIR_INFO);
             let name = std::slice::from_raw_parts(p.add(std::mem::offset_of!(FILE_FULL_DIR_INFO, FileName)) as *const u16, i.FileNameLength as usize / 2);
-            if name != [46] && name != [46, 46] { each(Entry { name, size: i.EndOfFile as u64, disk: i.AllocationSize as u64, time: i.LastWriteTime, made: i.CreationTime, seen: i.LastAccessTime, attr: i.FileAttributes, tag: if i.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 { i.EaSize } else { 0 } }); }
+            if name != [46] && name != [46, 46] { each(Entry { name, size: i.EndOfFile as u64, disk: i.AllocationSize as u64, time: i.LastWriteTime, made: i.CreationTime, seen: i.LastAccessTime, attr: i.FileAttributes, tag: if i.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 { i.EaSize } else { 0 }, id: 0 }); }
             if i.NextEntryOffset == 0 { break; }
             p = p.add(i.NextEntryOffset as usize);
+        }
+    }
+} }
+/// The same with the number of each file, for drives with NTFS.
+pub fn list_known(h: &Handle, mut each: impl FnMut(Entry)) -> Res<()> { unsafe {
+    let mut b = vec![0u64; 8192]; let mut what = FileIdExtdDirectoryRestartInfo;
+    loop {
+        if broken(h, what == FileIdExtdDirectoryRestartInfo) { return Err(Why::Torn(1392)); }
+        if GetFileInformationByHandleEx(h.get(), what, b.as_mut_ptr() as *mut c_void, 65536) == 0 { return match GetLastError() { ERROR_NO_MORE_FILES => Ok(()), ERROR_FILE_NOT_FOUND if what == FileIdExtdDirectoryRestartInfo => Ok(()), c => Err(Why::of(c)) }; }
+        what = FileIdExtdDirectoryInfo; let mut p = b.as_ptr() as *const u8;
+        loop {
+            let i = &*(p as *const FILE_ID_EXTD_DIR_INFO); let name = std::slice::from_raw_parts(p.add(std::mem::offset_of!(FILE_ID_EXTD_DIR_INFO, FileName)) as *const u16, i.FileNameLength as usize / 2);
+            if name != [46] && name != [46, 46] { each(Entry { name, size: i.EndOfFile as u64, disk: i.AllocationSize as u64, time: i.LastWriteTime, made: i.CreationTime, seen: i.LastAccessTime, attr: i.FileAttributes, tag: if i.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 { i.ReparsePointTag } else { 0 }, id: u64::from_le_bytes(i.FileId.Identifier[..8].try_into().unwrap()) }); }
+            if i.NextEntryOffset == 0 { break; } p = p.add(i.NextEntryOffset as usize);
         }
     }
 } }
@@ -198,7 +212,7 @@ const WAITING: usize = 50_000;
 
 /// Goes through everything in `top` with many threads at once, and deletes it if `delete`. `top` itself goes last. Links are deleted and never followed.
 /// With a gauge it also finds out how much space that gives back; without `delete` it then only looks, and adds nothing to the tally.
-pub(crate) fn through(top: Handle, threads: usize, t: &Tally, delete: bool, g: Option<&Gauge>) {
+pub(crate) fn through(top: Handle, threads: usize, t: &Tally, delete: bool, g: Option<&Gauge>, o: Option<&Once>) {
     let weigh = if delete { None } else { g }; let size = |h: &Handle| g.map_or((0, 0), |g| g.lists(h)); let lost = || if let Some(g) = weigh { g.missed(); } else { t.failed.fetch_add(1, Relaxed); };
     let q = Mutex::new(Vec::<Job>::new()); let later = Mutex::new(BinaryHeap::<Slow>::new());
     let open = AtomicUsize::new(1);
@@ -215,7 +229,7 @@ pub(crate) fn through(top: Handle, threads: usize, t: &Tally, delete: bool, g: O
     };
     let look = |d: Arc<Dir>| {
         let (mut jobs, mut files) = (vec![], vec![]);
-        let r = list(&d.h, |e| if e.attr & DIR != 0 && !is_link(e.attr, e.tag) { jobs.push(Job::Look(d.clone(), e.name.to_vec())); } else if delete || weigh.is_some() { files.push((e.name.to_vec(), e.size, e.attr, e.tag)); } else { t.add(e.attr, e.tag, e.size); });
+        let r = list(&d.h, |e| if e.attr & DIR != 0 && !is_link(e.attr, e.tag) { jobs.push(Job::Look(d.clone(), e.name.to_vec())); } else if delete || weigh.is_some() { files.push((e.name.to_vec(), e.size, e.attr, e.tag)); } else { t.add(e.attr, e.tag, o.filter(|_| !is_link(e.attr, e.tag)).map_or(e.size, |o| o.size(&d.h, e.name, e.size))); });
         if r.is_err() { lost(); d.kept.store(true, Release); }
         d.left.fetch_add(jobs.len() + files.len(), AcqRel);
         let mut slow: Vec<_> = if delete && later.lock().unwrap().len() < WAITING { let (s, f) = files.into_iter().partition(|f| watched(&f.0)); files = f; s } else { vec![] };
@@ -241,7 +255,7 @@ pub(crate) fn through(top: Handle, threads: usize, t: &Tally, delete: bool, g: O
                 Job::Files(d, v) => { let n = v.len(); for (name, size, a, k) in v {
                     if t.stopped() { d.kept.store(true, Release); break; }
                     if let Some(w) = weigh { match within(&d.h, &name, 0, FILE_OPEN, 0) { Ok(h) => w.look(&h, a, k), Err(_) => w.missed() } continue; }
-                    if within(&d.h, &name, DELETE, FILE_OPEN, 0).and_then(|h| match g { Some(g) => g.erase(&h, a, k), None => erase(&h) }).is_ok() { t.add(a, k, size); } else { t.failed.fetch_add(1, Relaxed); d.kept.store(true, Release); }
+                    if let Ok(size) = within(&d.h, &name, DELETE, FILE_OPEN, 0).and_then(|h| match g { Some(g) => g.erase(&h, a, k, size), None => erase(&h).map(|_| size) }) { t.add(a, k, size); } else { t.failed.fetch_add(1, Relaxed); d.kept.store(true, Release); }
                 } less(d, n); }
             }
             open.fetch_sub(1, AcqRel);
@@ -291,7 +305,7 @@ pub fn settle(p: &std::path::Path) -> bool { unsafe { let h = CreateFileW(long(&
 /// A virus scanner or the search may hold something for a moment. But where many files are in use for good, a program running from there for example, waiting for each would take minutes.
 pub fn patient(w: Why, start: std::time::Instant, t: &Tally) -> bool { if !matches!(w, Why::Other(ERROR_DIR_NOT_EMPTY) | Why::Denied | Why::InUse) || t.stopped() || t.failed.load(Relaxed) >= 5 { return false; } if start.elapsed().as_secs() < 2 { thread::sleep(Duration::from_millis(100)); return true; } t.failed.fetch_add(1, Relaxed); false }
 /// Deletes an open folder with everything in it, for good. Only `bin.rs` calls this, for what lies in our own bin, and on a drive without one for what somebody was asked about.
-pub(crate) fn sweep(top: Handle, t: &Tally, g: Option<&Gauge>) { let n = AT_ONCE.load(Relaxed); large_first(&top, n, t, g); through(top, n, t, true, g) }
+pub(crate) fn sweep(top: Handle, t: &Tally, g: Option<&Gauge>) { let n = AT_ONCE.load(Relaxed); large_first(&top, n, t, g); through(top, n, t, true, g, None) }
 /// Files from this size on go first, the largest at the very beginning: most of the space is free long before the last small file is gone.
 const LARGE: u64 = 1 << 20;
 fn large_first(top: &Handle, threads: usize, t: &Tally, g: Option<&Gauge>) {
@@ -303,11 +317,11 @@ fn large_first(top: &Handle, threads: usize, t: &Tally, g: Option<&Gauge>) {
     thread::scope(|s| for _ in 0..8 { s.spawn(|| while open.load(Acquire) > 0 && !t.stopped() { let Some((up, name)) = q.lock().unwrap().pop() else { thread::sleep(Duration::from_micros(200)); continue }; if let Ok(h) = within(&up, &name, LOOK, FILE_OPEN, FILE_DIRECTORY_FILE) { if kind(&h).is_ok_and(|k| !is_link(k.0, k.1)) { look(Arc::new(h)); } } open.fetch_sub(1, AcqRel); }); });
     let mut v = found.into_inner().unwrap(); v.sort_unstable_by_key(|l| l.2); let v = Mutex::new(v);
     // What doesn't work here is tried once more, and counted, when its folder has its turn.
-    thread::scope(|s| for _ in 0..threads { s.spawn(|| while !t.stopped() { let Some((h, name, size, a, k)) = v.lock().unwrap().pop() else { break }; if within(&h, &name, DELETE, FILE_OPEN, 0).and_then(|f| match g { Some(g) => g.erase(&f, a, k), None => erase(&f) }).is_ok() { t.add(a, k, size); } }); });
+    thread::scope(|s| for _ in 0..threads { s.spawn(|| while !t.stopped() { let Some((h, name, size, a, k)) = v.lock().unwrap().pop() else { break }; if let Ok(size) = within(&h, &name, DELETE, FILE_OPEN, 0).and_then(|f| match g { Some(g) => g.erase(&f, a, k, size), None => erase(&f).map(|_| size) }) { t.add(a, k, size); } }); });
 }
 /// The same open folder once more.
 pub(crate) fn again(h: &Handle) -> Res<Handle> { unsafe { let me = windows_sys::Win32::System::Threading::GetCurrentProcess(); let mut n: HANDLE = null_mut(); if DuplicateHandle(me, h.get(), me, &mut n, 0, 0, DUPLICATE_SAME_ACCESS) == 0 { return Err(Why::last()); } Ok(Handle::new(n)) } }
 /// How many files are deleted at once.
 pub static AT_ONCE: AtomicUsize = AtomicUsize::new(16);
 /// Counts what is in an open folder. Changes nothing.
-pub fn count(top: Handle, t: &Tally) { through(top, 8, t, false, None) }
+pub fn count(top: Handle, t: &Tally, o: &Once) { through(top, 8, t, false, None, Some(o)) }

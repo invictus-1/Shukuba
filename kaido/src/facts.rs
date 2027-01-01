@@ -71,11 +71,12 @@ const COUNT: Duration = Duration::from_millis(if cfg!(test) { 5000 } else { 1500
 fn folder(p: &str, s: &(Mutex<Shared>, Condvar)) -> Known {
     // Not waited for: a drive far away can take its time with a single list.
     let l = Arc::new(Live::default()); let (m, q) = (l.clone(), p.to_string()); std::thread::spawn(move || space::run(&[q], false, &m)); let t = Instant::now(); while !l.done.load(Acquire) && t.elapsed() < COUNT && !passed(s) { std::thread::sleep(Duration::from_millis(5)); }
-    let whole = l.done.load(Acquire); l.stop.store(true, Release); let mut v = counted(&l); if !whole { v.push((Partly, Val::N(1))); } v
+    // What nobody may look into isn't in it: then it is more than that.
+    let whole = l.done.load(Acquire) && l.shut.load(Relaxed) + l.torn.load(Relaxed) == 0; l.stop.store(true, Release); let mut v = counted(&l); if !whole { v.push((Partly, Val::N(1))); } v
 }
 /// What a count says, finished or not.
 pub fn counted(l: &Live) -> Known {
-    let g = |a: &std::sync::atomic::AtomicU64| Val::N(a.load(Relaxed)); let mut v = vec![(Files, g(&l.files)), (Folders, g(&l.folders)), (Bytes, g(&l.bytes)), (Disk, g(&l.disk))];
+    let g = |a: &std::sync::atomic::AtomicU64| Val::N(a.load(Relaxed)); let mut v = vec![(Files, g(&l.files)), (Folders, g(&l.folders)), (Bytes, g(&l.bytes))]; if !l.mute.load(Relaxed) { v.push((Disk, g(&l.disk))); }
     let b = l.big.lock().unwrap().clone(); if b.0 > 0 { v.extend([(Biggest, Val::T(b.1)), (BiggestSize, Val::N(b.0))]); } let t = l.fresh.load(Relaxed); if t > 0 { v.push((Newest, Val::N(t as u64))); } v
 }
 /// How long the helper may take.
@@ -133,7 +134,7 @@ fn base(p: &str, attr: u32) -> Known { unsafe {
     if let Some(f) = safe::facts(p) { v.extend([(Made, Val::N(f.made.max(0) as u64)), (Changed, Val::N(f.changed.max(0) as u64)), (Attr, Val::N(f.attr as u64))]); if f.link { if let Ok(q) = std::fs::read_link(safe::far(p)) { v.push((Leads, Val::T(safe::plain(&q.to_string_lossy())))); } } }
     let w = wide(&safe::far(p)); let mut h = CreateFileW(w.as_ptr(), FILE_READ_ATTRIBUTES | READ_CONTROL, 7, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, std::ptr::null_mut()); if h == INVALID_HANDLE_VALUE { h = CreateFileW(w.as_ptr(), FILE_READ_ATTRIBUTES, 7, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, std::ptr::null_mut()); } if h == INVALID_HANDLE_VALUE { return v; }
     let mut b: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed(); if GetFileInformationByHandle(h, &mut b) != 0 { v.push((Seen, Val::N((b.ftLastAccessTime.dwHighDateTime as u64) << 32 | b.ftLastAccessTime.dwLowDateTime as u64))); if b.dwFileAttributes & DIR == 0 { v.push((Names, Val::N(b.nNumberOfLinks as u64))); } }
-    let mut s: FILE_STANDARD_INFO = std::mem::zeroed(); if b.dwFileAttributes & DIR == 0 && GetFileInformationByHandleEx(h, FileStandardInfo, &mut s as *mut _ as _, size_of::<FILE_STANDARD_INFO>() as u32) != 0 { v.push((Disk, Val::N(s.AllocationSize.max(0) as u64))); }
+    let mut s: FILE_STANDARD_INFO = std::mem::zeroed(); if b.dwFileAttributes & DIR == 0 && GetFileInformationByHandleEx(h, FileStandardInfo, &mut s as *mut _ as _, size_of::<FILE_STANDARD_INFO>() as u32) != 0 { v.push((Disk, Val::N(crate::room::whole(s.AllocationSize.max(0) as u64, 512)))); }
     let (mut who, mut sd): (PSID, PSECURITY_DESCRIPTOR) = (std::ptr::null_mut(), std::ptr::null_mut()); if GetSecurityInfo(h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &mut who, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut sd) == 0 { let (mut a, mut d, mut an, mut dn, mut kind) = ([0u16; 256], [0u16; 256], 256, 256, 0); if LookupAccountSidW(std::ptr::null(), who, a.as_mut_ptr(), &mut an, d.as_mut_ptr(), &mut dn, &mut kind) != 0 { v.push((Owner, Val::T(String::from_utf16_lossy(&a[..an as usize])))); } LocalFree(sd as _); } CloseHandle(h);
     // Browsers note beside a file that it came from the internet, and mostly from where.
     if attr & (AWAY | DIR) == 0 { let mut z = String::new(); if open(&format!("{p}:Zone.Identifier")).is_some_and(|f| f.take(8192).read_to_string(&mut z).is_ok()) && z.lines().any(|l| matches!(l.trim(), "ZoneId=3" | "ZoneId=4")) { let of = |k: &str| z.lines().find_map(|l| l.trim().strip_prefix(k)).and_then(host); v.push((From, Val::T(of("HostUrl=").or_else(|| of("ReferrerUrl=")).unwrap_or_default()))); } } v

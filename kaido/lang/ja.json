@@ -1115,5 +1115,9 @@
  "Counting how much space that frees …": "空く容量を計算しています …",
  "{n} files are gone, but another program still has them open. Their {a} are free once it lets go.": [
   "{n}個のファイルを削除しましたが、別のプログラムがまだ開いています。閉じられると{a}が空きます。"
- ]
+ ],
+ "at least {a}": "{a}以上",
+ "Also elsewhere||in Properties": "別の場所にもある",
+ "{a} of that is somewhere else on the drive too. Deleting this wouldn't free it.": "そのうち{a}はドライブの別の場所にもあります。ここを削除しても空きません。",
+ "Files that are in several places count only once here, which makes {a} less.": "複数の場所にあるファイルはここでは1回だけ数えるため、{a}少なくなっています。"
 }

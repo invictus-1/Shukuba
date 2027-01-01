@@ -6,7 +6,8 @@ use std::{fs, path::{Path, PathBuf}};
 /// Less than this isn't worth a place, and less than `SHOWN` isn't said.
 const LEAST: u64 = 64 * 1024;
 pub const SHOWN: u64 = 1024 * 1024;
-const HEAD: &[u8; 16] = b"Kaido sizes 1\n\0\0";
+/// A count from before 1.1.11 had files with several names in it several times: compared with that, everything would seem to have shrunk.
+const HEAD: &[u8; 16] = b"Kaido sizes 2\n\0\0";
 /// A count younger than this isn't replaced: then there is always one to compare with.
 const FRESH: u64 = 20 * 3600;
 const MOST: usize = 40;

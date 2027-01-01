@@ -1,7 +1,7 @@
 """Runs box-test.ps1 with the built program in the throwaway Windows. Pictures and answers land in the folder named here; a second name is the program to test, a third the script to run, and any more files go along."""
 import pathlib, shutil, subprocess, sys, json
 H = pathlib.Path(__file__).parent; sys.path.insert(0, str(H.parent.parent/'Security'/'fast')); from box import Box
-out = pathlib.Path.home()/'Desktop'/'To Delete'/'Kaido building 2026-12-27'/sys.argv[1]; out.mkdir(parents=True)
+out = H.parents[2]/'suite-work'/'kaido'/sys.argv[1]; out.mkdir(parents=True)
 import os; t = os.environ.get('KAIDO_TESTS')        # The tests of a finished build, so that the source can change meanwhile.
 if not t:
     r = subprocess.run(['cargo', 'test', '--offline', '--no-run', '--message-format=json'], cwd=H, capture_output=True, text=True, encoding='utf-8', timeout=300)

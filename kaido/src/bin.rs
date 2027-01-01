@@ -312,13 +312,13 @@ pub fn end(bin: &str, name: &str, t: &Tally) -> Ended {
 }
 /// Another program let go of something that was deleted: so that much more came back.
 pub fn freed(id: &str, open: &[(u64, u64)]) { let Some(mut b) = fs::read_to_string(past().join(format!("{id}.txt"))).ok().and_then(|s| read_note(id, "", &s)) else { return }; if let (State::Gone(_), Some(r)) = (b.state, &mut b.room) { let n: u64 = open.iter().map(|f| f.1).sum(); r.back += r.held.saturating_sub(n); (r.open, r.held) = (open.len() as u64, n); remember(&b); } }
-/// Counts a deletion and writes it down, for the list. Stops when `t.stop` is set.
+/// Counts a deletion and writes it down, for the list. The third sign says that each file was counted once: before 1.1.11 there was none, and those are counted again. Stops when `t.stop` is set.
 pub fn measure(b: &Batch, t: &Tally) -> Option<(u64, u64)> {
-    let (_bh, h) = open_batch(b).ok()?;
-    for (i, it) in b.items.iter().enumerate() { if t.stopped() { return None; } if it.dir { if let Ok(x) = safe::child_dir(&h, &i.to_string()) { count(x, t); } } else if safe::child(&h, &i.to_string()).is_ok() { t.files.fetch_add(1, Relaxed); t.bytes.fetch_add(it.size, Relaxed); } }
+    let (_bh, h) = open_batch(b).ok()?; let o = room::Once::on(&h);
+    for (i, it) in b.items.iter().enumerate() { if t.stopped() { return None; } if it.dir { if let Ok(x) = safe::child_dir(&h, &i.to_string()) { count(x, t, &o); } } else if safe::child(&h, &i.to_string()).is_ok() { t.files.fetch_add(1, Relaxed); t.bytes.fetch_add(o.size(&h, &i.to_string().encode_utf16().collect::<Vec<_>>(), it.size), Relaxed); } }
     if t.stopped() { return None; }
     let s = (t.files.load(Relaxed), t.bytes.load(Relaxed));
-    let _ = keep(&PathBuf::from(format!(r"{}\{}\count.txt", b.bin, b.id)), &format!("{} {}\n", s.0, s.1));
+    let _ = keep(&PathBuf::from(format!(r"{}\{}\count.txt", b.bin, b.id)), &format!("{} {} -\n", s.0, s.1));
     Some(s)
 }
 
@@ -356,7 +356,7 @@ pub fn all() -> Vec<Batch> {
     for (p, h) in bins() {
         let mut ids = vec![];
         let r = safe::list(&h, |e| { let n = String::from_utf16_lossy(e.name); if is_id(&n) { ids.push(n); } }); torn += r.is_err_and(|w| w.torn()) as usize;
-        for id in ids { let d = format!(r"{p}\{id}"); let s = note_in(&d); torn += s.as_ref().is_err_and(torn_code) as usize; if let Some(mut b) = s.ok().and_then(|s| read_note(&id, &p, &s)) { /* A bin belongs to its own drive, and that can have another letter by now. */ if b.from.as_bytes().get(1) == Some(&b':') && p.as_bytes().get(1) == Some(&b':') { b.from.replace_range(..1, &p[..1]); } (b.sum, b.room) = fs::read_to_string(format!(r"{d}\count.txt")).map_or((None, None), |s| sums(&s)); if let Some(r) = ROOMS.lock().unwrap().as_ref().and_then(|m| m.get(&b.id)) { b.room = Some(*r); } v.push(b); } }
+        for id in ids { let d = format!(r"{p}\{id}"); let s = note_in(&d); torn += s.as_ref().is_err_and(torn_code) as usize; if let Some(mut b) = s.ok().and_then(|s| read_note(&id, &p, &s)) { /* A bin belongs to its own drive, and that can have another letter by now. */ if b.from.as_bytes().get(1) == Some(&b':') && p.as_bytes().get(1) == Some(&b':') { b.from.replace_range(..1, &p[..1]); } (b.sum, b.room) = fs::read_to_string(format!(r"{d}\count.txt")).ok().filter(|s| s.split_whitespace().count() > 2).map_or((None, None), |s| sums(&s)); if let Some(r) = ROOMS.lock().unwrap().as_ref().and_then(|m| m.get(&b.id)) { b.room = Some(*r); } v.push(b); } }
     }
     let mut old: Vec<Batch> = fs::read_dir(past()).into_iter().flatten().flatten().filter_map(|e| { let n = e.file_name().into_string().ok()?; let id = n.strip_suffix(".txt").filter(|i| is_id(i))?; read_note(id, "", &fs::read_to_string(e.path()).ok()?) }).collect();
     old.sort_by(|a, b| b.id.cmp(&a.id));

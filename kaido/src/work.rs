@@ -159,7 +159,7 @@ impl Work {
         let w = Weighed::default(); let (x, wake) = (w.clone(), self.wake.clone()); let (t2, d2) = (w.t.clone(), w.done.clone());
         (w, thread::spawn(move || {
             let Ok(h) = safe::exactly(&from) else { return };
-            for i in &items { if t2.stopped() { return; } if i.dir { if let Ok(x) = safe::child_dir(&h, &i.name) { safe::count(x, &t2); } } else { t2.files.fetch_add(1, Relaxed); t2.bytes.fetch_add(i.size, Relaxed); } }
+            let o = room::Once::on(&h); for i in &items { if t2.stopped() { return; } if i.dir { if let Ok(x) = safe::child_dir(&h, &i.name) { safe::count(x, &t2, &o); } } else { t2.files.fetch_add(1, Relaxed); t2.bytes.fetch_add(o.size(&h, &i.name.encode_utf16().collect::<Vec<_>>(), i.size), Relaxed); } }
             d2.store(true, Release); wake(); if !good { return; }
             let r = match Gauge::on(&h) { None => Room { mute: true, ..Default::default() }, Some(g) => { bin::weigh_in(&h, &items.iter().map(|i| (i.name.clone(), i.dir)).collect::<Vec<_>>(), &t2, &g); g.would() } }; if !t2.stopped() { let _ = x.room.set(r); wake(); }
         }))

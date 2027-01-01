@@ -1,7 +1,7 @@
 //! What takes up the space: everything below a folder, counted with many hands at a time, and laid out as a map.
-//! It only reads names and sizes. Links aren't followed. A file with two names is counted twice, as Windows does.
-use crate::{grown::{self, Past}, helper::{self, Not}, list::{self, Sort}, ntfs::{self, Found}, safe::{self, DIR}, work::Wake};
-use std::{collections::HashMap, sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*}, Arc, Mutex}, thread, time::{Duration, Instant}};
+//! It only reads names and sizes. Links aren't followed. A file with several names (hard links) counts as often as it has a name, but its size only once: in each folder, and in the one above them.
+use crate::{grown::{self, Past}, helper::{self, Not}, list::{self, Sort}, ntfs::{self, Found}, room, safe::{self, DIR}, work::Wake};
+use std::{collections::{HashMap, HashSet}, sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*}, Arc, Mutex, OnceLock}, thread, time::{Duration, Instant}};
 
 /// A file: where its name begins, how long it is, and what it takes up on the drive.
 #[derive(Clone, Copy)]
@@ -12,11 +12,13 @@ pub struct Dir { at: u32, len: u16, pub up: u32, pub size: u64, pub files: u32, 
 pub struct Tree { pub v: Vec<Dir>, kids: Vec<u32>, own: Vec<File>, names: Vec<u8> }
 /// The same before it is put in order. The first folder is the one that was asked for.
 #[derive(Default)]
-struct Raw { names: Vec<u8>, dirs: Vec<(u32, u16, u32)>, files: Vec<(u32, File)> }
+struct Raw { names: Vec<u8>, dirs: Vec<(u32, u16, u32)>, /** In which folder, and its number on the drive. */ files: Vec<(u32, u32, File)>, /** Those with several names, by number, and what they take up. */ many: HashMap<u32, u64> }
+/// The number of a file that has none.
+const NONE: u32 = u32::MAX;
 impl Raw {
     fn name(&mut self, n: &str) -> (u32, u16) { let at = self.names.len(); if at + n.len() > u32::MAX as usize { return (0, 0); } self.names.extend(n.as_bytes()); (at as u32, n.len() as u16) }
     fn dir(&mut self, up: u32, n: &str) -> u32 { let (a, l) = self.name(n); self.dirs.push((a, l, up)); self.dirs.len() as u32 - 1 }
-    fn file(&mut self, dir: u32, n: &str, size: u64) { let (at, len) = self.name(n); self.files.push((dir, File { at, len, size })); }
+    fn file(&mut self, dir: u32, rec: u32, n: &str, size: u64) { let (at, len) = self.name(n); self.files.push((dir, rec, File { at, len, size })); }
     /// Puts it in order: folders from the top down, in each one the largest first. What hangs in the air is left out.
     fn tree(self) -> Tree {
         let n = self.dirs.len(); let mut first = vec![0u32; n + 1]; for (i, d) in self.dirs.iter().enumerate().skip(1) { if (d.2 as usize) < n && d.2 as usize != i { first[d.2 as usize + 1] += 1; } } for i in 0..n { first[i + 1] += first[i]; }
@@ -24,38 +26,77 @@ impl Raw {
         let (mut order, mut new) = (Vec::with_capacity(n), vec![u32::MAX; n]); let mut v: Vec<Dir> = Vec::with_capacity(n); if n > 0 { order.push(0u32); new[0] = 0; let d = self.dirs[0]; v.push(Dir { at: d.0, len: d.1, ..Default::default() }); }
         let mut i = 0; while i < order.len() { let o = order[i] as usize; let from = v.len() as u32; for k in &kids[first[o] as usize..first[o + 1] as usize] { if new[*k as usize] != u32::MAX { continue; } new[*k as usize] = v.len() as u32; order.push(*k); let d = self.dirs[*k as usize]; v.push(Dir { at: d.0, len: d.1, up: i as u32, ..Default::default() }); } v[i].kids = (from, v.len() as u32); i += 1; }
         drop((order, kids, first, to)); let m = v.len(); let mut first = vec![0u32; m + 1]; let at = |d: u32| new.get(d as usize).copied().filter(|d| *d != u32::MAX); for f in &self.files { if let Some(d) = at(f.0) { first[d as usize + 1] += 1; } } for i in 0..m { first[i + 1] += first[i]; }
-        let mut own = vec![File { at: 0, len: 0, size: 0 }; first[m] as usize]; let mut to = first.clone(); for f in &self.files { if let Some(d) = at(f.0) { let t = &mut to[d as usize]; own[*t as usize] = f.1; *t += 1; v[d as usize].size += f.1.size; } } drop(self.files);
+        let mut own = vec![File { at: 0, len: 0, size: 0 }; first[m] as usize]; let mut to = first.clone(); let mut twice = vec![]; for (d, rec, mut f) in self.files { if let Some(d) = at(d) { if let Some(z) = (!self.many.is_empty()).then(|| self.many.get(&rec)).flatten() { f.size = *z; twice.push((rec, d, *z)); } let t = &mut to[d as usize]; own[*t as usize] = f; *t += 1; v[d as usize].size += f.size; } }
+        once(&mut v, twice);
         for i in 0..m { v[i].own = (first[i], first[i + 1]); v[i].files = first[i + 1] - first[i]; }
-        for i in (1..m).rev() { let (u, d) = (v[i].up as usize, v[i]); v[u].size += d.size; v[u].files += d.files; v[u].dirs += d.dirs + 1; }
+        for i in (1..m).rev() { let (u, d) = (v[i].up as usize, v[i]); v[u].size = v[u].size.wrapping_add(d.size); v[u].files += d.files; v[u].dirs += d.dirs + 1; }
         let mut kids: Vec<u32> = (0..m as u32).collect(); for d in &v { kids[d.kids.0 as usize..d.kids.1 as usize].sort_unstable_by_key(|k| std::cmp::Reverse(v[*k as usize].size)); }
         // Sorting the files is most of the work, and every folder stands for itself.
         thread::scope(|s| { let (mut rest, mut i, mut done) = (&mut own[..], 0, 0u32); let part = rest.len() / 8 + 1; while i < m { let from = i; let start = done; while i < m && ((done - start) as usize) < part { done = v[i].own.1; i += 1; } let (a, b) = std::mem::take(&mut rest).split_at_mut((done - start) as usize); rest = b; let v = &v; s.spawn(move || for d in &v[from..i] { a[(d.own.0 - start) as usize..(d.own.1 - start) as usize].sort_unstable_by_key(|f| std::cmp::Reverse(f.size)); }); } });
         let mut names = self.names; names.shrink_to_fit(); Tree { v, kids, own, names }
     }
 }
+/// A file with several names is in each of its folders, and in the one above them only once. So it is taken away again there: going through its names in the order
+/// of the folders, that is where the way to one meets the way to the next. Until the sums are made, a folder can have less than nothing.
+fn once(v: &mut [Dir], mut twice: Vec<(u32, u32, u64)>) {
+    if twice.is_empty() { return; } let m = v.len(); let mut n = vec![1u32; m]; for i in (1..m).rev() { n[v[i].up as usize] += n[i]; }
+    let (mut place, mut next) = (vec![0u32; m], vec![1u32; m]); for i in 1..m { let u = v[i].up as usize; place[i] = next[u]; next[u] += n[i]; next[i] = place[i] + 1; }
+    twice.sort_unstable_by_key(|t| (t.0, place[t.1 as usize])); for w in twice.windows(2) { if w[0].0 != w[1].0 { continue; } let (mut a, mut b) = (w[0].1, w[1].1); while a != b { if a > b { a = v[a as usize].up; } else { b = v[b as usize].up; } } let d = &mut v[a as usize]; d.size = d.size.wrapping_sub(w[0].2); }
+}
+/// Which files were met already, by their number: a bit for each, in pieces that are made when they are needed.
+struct Met(Vec<OnceLock<Box<[AtomicU64]>>>);
+impl Met {
+    fn new() -> Met { Met((0..4096).map(|_| OnceLock::new()).collect()) }
+    fn first(&self, rec: u32) -> bool { let b = self.0[rec as usize >> 20].get_or_init(|| (0..1 << 14).map(|_| AtomicU64::new(0)).collect()); let bit = 1 << (rec & 63); b[(rec as usize & 0xf_ffff) >> 6].fetch_or(bit, Relaxed) & bit == 0 }
+}
+/// One with several names: how many it has (if it was asked), how many of them were met, how long it is, and what it takes up.
+struct Shared { links: u32, met: u32, size: u64, disk: u64 }
 /// How far it is. The numbers count up while it runs.
 #[derive(Default)]
-pub struct Live { pub files: AtomicU64, pub folders: AtomicU64, pub bytes: AtomicU64, pub disk: AtomicU64, pub links: AtomicU64, pub shut: AtomicU64, /** Those that are damaged, not counted in `shut`. */ pub torn: AtomicU64, /** What the drive needs for its own lists. Known only when it was read directly. */ pub lists: AtomicU64, pub direct: AtomicBool, /** Why it couldn't be read directly: 1 the person said no, otherwise Windows' number. */ pub refused: AtomicU64, pub stop: AtomicBool, pub done: AtomicBool, pub took: AtomicU64, pub tree: Mutex<Option<Tree>>, /** An older count to compare with. */ pub past: Mutex<Option<Past>>, /** The largest file, and when something was changed last. Only known when the folders were read. */ pub big: Mutex<(u64, String)>, pub fresh: std::sync::atomic::AtomicI64 }
+pub struct Live { pub files: AtomicU64, pub folders: AtomicU64, pub bytes: AtomicU64, pub disk: AtomicU64, pub links: AtomicU64, pub shut: AtomicU64, /** Those that are damaged, not counted in `shut`. */ pub torn: AtomicU64, /** Files that could be listed, but not asked. */ pub blind: AtomicU64, /** How much of it has further names here, and was counted once. */ pub twice: AtomicU64, /** How much of it has a name elsewhere too. Only known if every file was asked. */ pub away: AtomicU64, /** This drive doesn't say what it takes up there. */ pub mute: AtomicBool, /** What the drive needs for its own lists. Known only when it was read directly. */ pub lists: AtomicU64, pub direct: AtomicBool, /** Why it couldn't be read directly: 1 the person said no, otherwise Windows' number. */ pub refused: AtomicU64, pub stop: AtomicBool, pub done: AtomicBool, pub took: AtomicU64, pub tree: Mutex<Option<Tree>>, /** An older count to compare with. */ pub past: Mutex<Option<Past>>, /** The largest file, and when something was changed last. Only known when the folders were read. */ pub big: Mutex<(u64, String)>, pub fresh: std::sync::atomic::AtomicI64 }
 pub static HANDS: AtomicUsize = AtomicUsize::new(16);
 
 /// Counts everything in these folders. With `keep` it also remembers it, for the map: then it is one folder.
 pub fn count(tops: Vec<String>, keep: bool, wake: Wake) -> Arc<Live> { let l = Arc::new(Live::default()); let m = l.clone(); thread::spawn(move || { run(&tops, keep, &m); wake(); }); l }
-pub fn run(tops: &[String], keep: bool, l: &Live) {
+pub fn run(tops: &[String], keep: bool, l: &Live) { walk(tops, None, keep, false, l) }
+/// The same for Properties: some files of a folder can go along, and every file is asked how many names it has.
+pub fn count_all(tops: Vec<String>, some: Option<(String, Vec<String>)>, wake: Wake) -> Arc<Live> { let l = Arc::new(Live::default()); let m = l.clone(); thread::spawn(move || { walk(&tops, some, false, true, &m); wake(); }); l }
+pub fn walk(tops: &[String], some: Option<(String, Vec<String>)>, keep: bool, all: bool, l: &Live) {
     let t = Instant::now(); let tree = Mutex::new(Raw::default()); tree.lock().unwrap().dir(0, "");
-    let q = Mutex::new(tops.iter().map(|p| (0u32, p.trim_end_matches('\\').to_string())).collect::<Vec<_>>()); let open = AtomicUsize::new(tops.len());
-    thread::scope(|s| for _ in 0..HANDS.load(Relaxed) { s.spawn(|| { let mut idle = 0; while open.load(Acquire) > 0 && !l.stop.load(Relaxed) {
-        let Some((id, p)) = q.lock().unwrap().pop() else { idle += 1; if idle < 50 { thread::yield_now(); } else { thread::sleep(Duration::from_micros(100)); } continue }; idle = 0;
-        let (mut dirs, mut own, mut sum) = (vec![], vec![], (0, 0, 0)); let (mut big, mut fresh) = ((l.big.lock().unwrap().0, None), 0);
-        let r = safe::look(&if p.len() == 2 { format!("{p}\\") } else { p.clone() }).and_then(|h| safe::list(&h, |e| {
+    let (some, names) = some.map_or((None, Default::default()), |(d, n)| (Some(d), n.into_iter().collect::<HashSet<_>>())); let root = |p: &str| if p.len() == 2 { format!("{p}\\") } else { p.to_string() };
+    let q = Mutex::new(tops.iter().chain(&some).enumerate().map(|(i, p)| (0u32, p.trim_end_matches('\\').to_string(), i == tops.len())).collect::<Vec<_>>()); let open = AtomicUsize::new(q.lock().unwrap().len());
+    // Numbers only mean something on one and the same drive.
+    let first = q.lock().unwrap().first().map(|j| j.1.clone()); let one = q.lock().unwrap().iter().all(|j| j.1.get(..2).map(str::to_lowercase) == first.as_ref().and_then(|f| f.get(..2)).map(str::to_lowercase));
+    let (unit, kind) = first.and_then(|p| safe::look(&root(&p)).ok()).map_or((None, String::new()), |h| (room::unit(&h).filter(|_| one), safe::volume(&h).map_or(String::new(), |v| v.1))); l.mute.store(unit.is_none() && !kind.to_lowercase().contains("fat"), Relaxed);
+    let met = Met::new(); let (many, log) = (Mutex::new(HashMap::<u32, Shared>::new()), Mutex::new(vec![]));
+    thread::scope(|s| for _ in 0..HANDS.load(Relaxed) { s.spawn(|| { let mut idle = 0; let mut noted: Vec<(u32, u32, u64)> = vec![]; while open.load(Acquire) > 0 && !l.stop.load(Relaxed) {
+        let Some((id, p, part)) = q.lock().unwrap().pop() else { idle += 1; if idle < 50 { thread::yield_now(); } else { thread::sleep(Duration::from_micros(100)); } continue }; idle = 0;
+        let (mut dirs, mut own, mut sum, mut links) = (vec![], vec![], (0, 0, 0), vec![]); let (mut big, mut fresh) = ((l.big.lock().unwrap().0, None), 0);
+        let r = safe::look(&root(&p)).and_then(|h| { let each = |e: safe::Entry| {
+            if part && (e.attr & DIR != 0 || !names.contains(&String::from_utf16_lossy(e.name))) { return; }
             if safe::is_link(e.attr, e.tag) { l.links.fetch_add(1, Relaxed); } else if e.attr & DIR != 0 { dirs.push(String::from_utf16_lossy(e.name)); }
-            else { sum.0 += 1; sum.1 += e.size; sum.2 += e.disk; fresh = fresh.max(e.time); if e.size > big.0 { big = (e.size, Some(String::from_utf16_lossy(e.name))); } if keep { own.push((String::from_utf16_lossy(e.name), e.disk)); } }
-        }));
+            else {
+                let (mut size, mut disk, mut rec, mut n, mut again) = (e.size, e.disk, NONE, 0, false);
+                if let Some(u) = unit {
+                    disk = room::whole(disk, u); if (e.id & 0xffff_ffff_ffff) < NONE as u64 { rec = e.id as u32; again = !met.first(rec); }
+                    // A folder can say something old about a file with several names, and nothing right about a pressed one. Those are asked themselves.
+                    if all || again || e.disk < e.size { match room::by_name(&h, e.name).filter(|_| e.tag != 0x8000_0013) { Some(x) => (n, disk, size) = (x.0, room::whole(x.1, u), x.3), None => { l.blind.fetch_add(1, Relaxed); } } }
+                    if rec != NONE && (again || n > 1) { links.push((rec, n, size, disk)); } if rec != NONE && !again && !all { noted.push((rec, (disk / u) as u32, size)); }
+                }
+                sum.0 += 1; if again { l.twice.fetch_add(disk, Relaxed); } else { sum.1 += size; sum.2 += disk; }
+                fresh = fresh.max(e.time); if size > big.0 { big = (size, Some(String::from_utf16_lossy(e.name))); } if keep { own.push((String::from_utf16_lossy(e.name), rec, disk)); }
+            }
+        }; if unit.is_some() { safe::list_known(&h, each) } else { safe::list(&h, each) } });
         if let Err(w) = r { if w.torn() { &l.torn } else { &l.shut }.fetch_add(1, Relaxed); }
+        if !links.is_empty() { let mut m = many.lock().unwrap(); for (rec, n, size, disk) in links { let s = m.entry(rec).or_insert(Shared { links: 0, met: 0, size, disk }); s.met += 1; s.links = s.links.max(n); } }
         l.fresh.fetch_max(fresh, Relaxed); if let Some(n) = big.1 { let mut b = l.big.lock().unwrap(); if big.0 > b.0 { *b = (big.0, n); } } l.files.fetch_add(sum.0, Relaxed); l.bytes.fetch_add(sum.1, Relaxed); l.disk.fetch_add(sum.2, Relaxed); l.folders.fetch_add(dirs.len() as u64, Relaxed);
-        let first = if keep { let mut v = tree.lock().unwrap(); let first = v.dirs.len() as u32; for n in &dirs { v.dir(id, n); } for (n, z) in &own { v.file(id, n, *z); } first } else { 0 };
-        open.fetch_add(dirs.len(), AcqRel); q.lock().unwrap().extend(dirs.into_iter().enumerate().map(|(i, n)| (first + i as u32, format!(r"{p}\{n}")))); open.fetch_sub(1, AcqRel);
-    } }); });
-    let t = t.elapsed(); if keep && !l.stop.load(Relaxed) { finish(&tops[0], tree.into_inner().unwrap().tree(), t, l); } else { l.took.store(t.as_millis() as u64, Relaxed); l.done.store(true, Release); }
+        let first = if keep { let mut v = tree.lock().unwrap(); let first = v.dirs.len() as u32; for n in &dirs { v.dir(id, n); } for (n, rec, z) in &own { v.file(id, *rec, n, *z); } first } else { 0 };
+        open.fetch_add(dirs.len(), AcqRel); q.lock().unwrap().extend(dirs.into_iter().enumerate().map(|(i, n)| (first + i as u32, format!(r"{p}\{n}"), false))); open.fetch_sub(1, AcqRel);
+    } if !noted.is_empty() { log.lock().unwrap().push(noted); } }); });
+    // The first name of such a file was counted with what its folder said. Now it is known.
+    let many = many.into_inner().unwrap(); if !many.is_empty() { let u = unit.unwrap_or(1); for (rec, n, size) in log.into_inner().unwrap().into_iter().flatten() { if let Some(s) = many.get(&rec) { l.bytes.fetch_add(s.size.wrapping_sub(size), Relaxed); l.disk.fetch_add(s.disk.wrapping_sub(n as u64 * u), Relaxed); } } }
+    l.away.store(many.values().filter(|s| s.met < s.links).map(|s| s.disk).sum(), Relaxed);
+    if keep && !l.stop.load(Relaxed) { let mut raw = tree.into_inner().unwrap(); raw.many = many.into_iter().map(|(r, s)| (r, s.disk)).collect(); let top = raw.tree(); finish(&tops[0], top, t.elapsed(), l); } else { l.took.store(t.elapsed().as_millis() as u64, Relaxed); l.done.store(true, Release); }
 }
 
 /// Counts a whole drive by its own table. Windows asks first. If that doesn't work, `refused` says why, and nothing is counted.
@@ -80,13 +121,13 @@ impl Gather {
     pub fn take(&mut self, f: Found, l: &Live) {
         l.lists.fetch_add(f.lists, Relaxed);
         // Everything in several parts waits until all of them are there.
-        if f.part || f.more { let e = self.parts.entry(f.rec).or_default(); let whole = !f.part; e.rec = f.rec; e.size = e.size.max(f.size); e.disk += f.disk; e.names += f.names; e.link |= f.link; if whole { e.dir = f.dir; e.more = true; } if e.name.is_empty() && !f.name.is_empty() || whole && !f.name.is_empty() { e.name = f.name; e.up = f.up; } return; }
+        if f.part || f.more { let e = self.parts.entry(f.rec).or_default(); let whole = !f.part; e.rec = f.rec; e.size = e.size.max(f.size); e.disk += f.disk; e.names += f.names; e.link |= f.link; if whole { e.dir = f.dir; e.more = true; } e.also.extend(f.also); if !f.name.is_empty() { if e.name.is_empty() || whole { let old = (std::mem::replace(&mut e.up, f.up), std::mem::replace(&mut e.name, f.name)); if !old.1.is_empty() { e.also.push(old); } } else { e.also.push((f.up, f.name)); } } return; }
         self.put(f, l);
     }
     fn put(&mut self, f: Found, l: &Live) {
         if self.raw.dirs.is_empty() { self.raw.dir(u32::MAX, ""); } if f.name.is_empty() || f.rec == ntfs::ROOT { return; } if f.link { l.links.fetch_add(1, Relaxed); return; }
         if f.dir { let i = self.raw.dir(f.up, &f.name); let r = f.rec as usize; if self.place.len() <= r { self.place.resize(r + r / 8 + 1, u32::MAX); } self.place[r] = i; l.folders.fetch_add(1, Relaxed); }
-        else { self.raw.file(f.up, &f.name, f.disk); l.files.fetch_add(1, Relaxed); l.bytes.fetch_add(f.size, Relaxed); l.disk.fetch_add(f.disk, Relaxed); }
+        else { self.raw.file(f.up, f.rec, &f.name, f.disk); if !f.also.is_empty() { self.raw.many.insert(f.rec, f.disk); for (up, n) in &f.also { self.raw.file(*up, f.rec, n, f.disk); } l.twice.fetch_add(f.disk * f.also.len() as u64, Relaxed); } l.files.fetch_add(1 + f.also.len() as u64, Relaxed); l.bytes.fetch_add(f.size, Relaxed); l.disk.fetch_add(f.disk, Relaxed); }
     }
     pub fn end(mut self, l: &Live) -> Tree {
         for (_, f) in std::mem::take(&mut self.parts) { if f.more { self.put(f, l); } }
@@ -119,8 +160,9 @@ impl Tree {
     /// Lays a folder out: the area of each block is its share. `unit` is how much a point is on this screen.
     pub fn map(&self, d: u32, r: (f32, f32, f32, f32), unit: f32) -> Vec<Block> { let mut v = vec![]; self.lay(d, r, unit, 0, &mut v); v }
     fn lay(&self, d: u32, (x, y, w, h): (f32, f32, f32, f32), u: f32, deep: u32, out: &mut Vec<Block>) {
-        let total = self.v[d as usize].size; if total == 0 || w < 2.0 || h < 2.0 { return; }
-        let per = w as f64 * h as f64 / total as f64; let mut v = self.within(d); let many = v.len(); v.truncate(v.partition_point(|b| self.size(*b) as f64 * per >= (6.0 * u * u) as f64)); let cut = v.len() < many;
+        // What lies in here under several names is drawn under each, so together that can be more than the folder takes up.
+        let mut v = self.within(d); let total: u64 = v.iter().map(|b| self.size(*b)).sum(); if total == 0 || w < 2.0 || h < 2.0 { return; }
+        let per = w as f64 * h as f64 / total as f64; let many = v.len(); v.truncate(v.partition_point(|b| self.size(*b) as f64 * per >= (6.0 * u * u) as f64)); let cut = v.len() < many;
         let mut sizes: Vec<f64> = v.iter().map(|b| self.size(*b) as f64 * per).collect(); if cut { let rest = w as f64 * h as f64 - sizes.iter().sum::<f64>(); if rest >= 1.0 { sizes.push(rest); v.push(Bit::Rest(d)); } }
         for (b, (x, y, w, h)) in v.iter().zip(squares(&sizes, (x, y, w, h))) { match *b {
             Bit::Dir(i) if w > 5.0 * u && h > 5.0 * u && deep < 60 => {

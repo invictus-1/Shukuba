@@ -185,7 +185,7 @@ fn a_large_heap() {
 #[test]
 #[ignore]
 fn for_good_from_others() {
-    let Ok(d) = std::env::var("KAIDO_SETS") else { return }; assert!(d.contains("To Delete"));
+    let Ok(d) = std::env::var("KAIDO_SETS") else { return }; assert!(d.contains("To Delete") || d.contains("suite-work"));
     for (k, n) in std::env::var("KAIDO_HANDS").unwrap().split(',').map(|n| n.parse::<usize>().unwrap()).enumerate() {
         let r = away(&d, &[Item { name: format!("set {k}"), dir: true, size: 0 }], &crate::safe::Tally::default()); assert_eq!(r.moved, 1); let b = all().into_iter().find(|b| b.id == r.id).unwrap(); give_up(&b).unwrap();
         crate::safe::AT_ONCE.store(n, std::sync::atomic::Ordering::Relaxed); let t = Instant::now(); let y = crate::safe::Tally::default(); assert!(finish(&b.bin, &format!("{}.going", b.id), &y)); let f = y.files.load(std::sync::atomic::Ordering::Relaxed); println!("{n:3} at once: {f} files in {:.1?}, {:.2} ms each", t.elapsed(), t.elapsed().as_secs_f64() * 1000.0 / f as f64);
@@ -197,7 +197,7 @@ fn for_good_from_others() {
 fn how_fast_it_counts() {
     use std::sync::atomic::Ordering::Relaxed; let Ok(top) = std::env::var("KAIDO_LOOK") else { return };
     for n in [8, 16, 32, 48, 8, 16, 32, 48] { crate::space::HANDS.store(n, Relaxed); let mut l = vec![]; for keep in [false, true] { let v = crate::space::Live::default(); let t = Instant::now(); crate::space::run(&[top.clone()], keep, &v); l.push(format!("{:.0?}", t.elapsed())); if keep { l.push(format!("{} files, {} folders", v.files.load(Relaxed), v.folders.load(Relaxed))); let r = v.tree.lock().unwrap(); let t = Instant::now(); let m = r.as_ref().unwrap().map(0, (0.0, 0.0, 1400.0, 900.0), 1.0); l.push(format!("map of {} blocks {:.1?}", m.len(), t.elapsed())); } } println!("{n:2} hands: {}", l.join(", ")); }
-    let h = crate::safe::exactly(&top).unwrap(); let y = crate::safe::Tally::default(); let t = Instant::now(); crate::safe::count(h, &y); println!("the old way: {:.0?}", t.elapsed());
+    let h = crate::safe::exactly(&top).unwrap(); let y = crate::safe::Tally::default(); let t = Instant::now(); let o = crate::room::Once::on(&h); crate::safe::count(h, &y, &o); println!("the old way: {:.0?}", t.elapsed());
 }
 /// The space view and Properties, by mouse and by key.
 #[test]
@@ -233,7 +233,7 @@ fn space_and_properties() {
 #[ignore]
 fn where_the_time_goes() {
     use std::{io::Write, os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle}, sync::{atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed}, Mutex}}; use windows_sys::Win32::Storage::FileSystem::*;
-    let Ok(d) = std::env::var("KAIDO_SETS") else { return }; assert!(d.contains("To Delete")); let mut say = fs::File::create(std::env::var("KAIDO_SAY").unwrap()).unwrap();
+    let Ok(d) = std::env::var("KAIDO_SETS") else { return }; assert!(d.contains("To Delete") || d.contains("suite-work")); let mut say = fs::File::create(std::env::var("KAIDO_SAY").unwrap()).unwrap();
     for (k, how) in std::env::var("KAIDO_HANDS").unwrap().split(',').enumerate() {
         let (way, n) = how.split_at(1); let n: usize = n.parse().unwrap(); let mut v = vec![]; for f in fs::read_dir(format!(r"{d}\set {k}")).unwrap().flatten() { for g in fs::read_dir(f.path()).unwrap().flatten() { v.push(g.path()); } } let all = v.len();
         let q = Mutex::new(v); let (o, e, c) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)); let bad = AtomicUsize::new(0); let kinds: Mutex<std::collections::BTreeMap<String, (u64, u64)>> = Default::default(); let t = Instant::now();
@@ -250,7 +250,7 @@ fn where_the_time_goes() {
 #[test]
 #[ignore]
 fn how_soon_the_space_is_free() {
-    use std::{io::Write, sync::atomic::Ordering::Relaxed}; let Ok(d) = std::env::var("KAIDO_SETS") else { return }; assert!(d.contains("To Delete")); let mut say = fs::File::create(std::env::var("KAIDO_SAY").unwrap()).unwrap();
+    use std::{io::Write, sync::atomic::Ordering::Relaxed}; let Ok(d) = std::env::var("KAIDO_SETS") else { return }; assert!(d.contains("To Delete") || d.contains("suite-work")); let mut say = fs::File::create(std::env::var("KAIDO_SAY").unwrap()).unwrap();
     let r = away(&d, &[Item { name: "set 0".into(), dir: true, size: 0 }], &crate::safe::Tally::default()); assert_eq!(r.moved, 1); let b = all().into_iter().find(|b| b.id == r.id).unwrap(); let c = crate::safe::Tally::default(); let (files, bytes) = crate::bin::measure(&b, &c).unwrap(); give_up(&b).unwrap();
     let y = Arc::new(crate::safe::Tally::default()); let (z, id, bin) = (y.clone(), b.id.clone(), b.bin.clone()); let t = Instant::now(); let h = std::thread::spawn(move || finish(&bin, &format!("{id}.going"), &z)); let mut marks = vec![50, 90, 99];
     while !h.is_finished() { let n = y.bytes.load(Relaxed); while marks.first().is_some_and(|m| n * 100 >= bytes * m) { writeln!(say, "{} % of {} free after {:.2?}, {} of {files} files", marks.remove(0), crate::list::size(bytes), t.elapsed(), y.files.load(Relaxed)).unwrap(); } std::thread::sleep(Duration::from_millis(2)); }
@@ -294,10 +294,10 @@ fn table_against_folders() {
     let all = Mutex::new(vec![]); let t = Instant::now(); let s = ntfs::read(c, 8, &|v| { all.lock().unwrap().extend(v.to_vec()); true }).unwrap(); println!("table: {} records in {:.2?}, {} damaged", s.records, t.elapsed(), s.damaged); let all = all.into_inner().unwrap();
     let mut m: HashMap<u32, ntfs::Found> = HashMap::new(); let mut parts = 0; for f in all.iter().cloned() { if f.part { parts += 1; } let e = m.entry(f.rec).or_default(); e.size = e.size.max(f.size); e.disk += f.disk; e.dir |= f.dir; e.link |= f.link; e.names += f.names; if !f.name.is_empty() && (e.name.is_empty() || !f.part) { e.name = f.name; e.up = f.up; } }
     let path = |r: u32| { let (mut r, mut s) = (r, String::new()); for _ in 0..500 { if r == ntfs::ROOT { return Some(s); } let f = m.get(&r)?; s = format!(r"\{}{s}", f.name); r = f.up; } None };
-    let mut by: HashMap<String, (u64, u64, u8)> = m.iter().filter(|(r, f)| !f.dir && !f.link && !f.name.is_empty() && **r != ntfs::ROOT).filter_map(|(r, f)| Some((path(*r)?, (f.size, f.disk, f.names)))).collect(); let in_table = by.len();
+    let mut by: HashMap<String, (u64, u64, u16)> = m.iter().filter(|(r, f)| !f.dir && !f.link && !f.name.is_empty() && **r != ntfs::ROOT).filter_map(|(r, f)| Some((path(*r)?, (f.size, f.disk, f.names)))).collect(); let in_table = by.len();
     let (mut walked, mut same, mut twice, mut size, mut disk, mut none, mut shown) = (0, 0, 0, 0, 0, 0, 0); let mut q = vec![String::new()]; let t = Instant::now(); let mut lost = vec![];
     while let Some(d) = q.pop() { let Ok(h) = safe::look(&if d.is_empty() { format!("{c}:\\") } else { format!("{c}:{d}") }) else { continue }; let _ = safe::list(&h, |e| { let p = format!(r"{d}\{}", String::from_utf16_lossy(e.name)); if safe::is_link(e.attr, e.tag) { return; } if e.attr & 16 != 0 { q.push(p); return; } walked += 1;
-        match by.remove(&p) { None => lost.push(p), Some((z, k, _)) => { if p.ends_with("like pressed.exe") { println!("  {p}: {z} bytes, takes {k}, folder {}", e.disk); assert_eq!((z, k), (5 << 20, 409_600)); } let kept = k == 0 && e.size <= 1024; if z != e.size { size += 1; if shown < 6 { shown += 1; println!("  size {p}: table {z}, folder {}", e.size); } } else if k != e.disk && !kept && !takes(&format!("{c}:{p}"), k) { disk += 1; if shown < 6 { shown += 1; println!("  on the drive {p}: table {k}, folder {}", e.disk); } } else { same += 1; } } } }); }
+        match by.remove(&p) { None => lost.push(p), Some((z, k, n)) => { /* The folder can say something old about a file with several names. */ let real = if n > 1 { fs::metadata(format!("{c}:{p}")).map_or(e.size, |m| m.len()) } else { e.size }; if p.ends_with("like pressed.exe") { println!("  {p}: {z} bytes, takes {k}, folder {}", e.disk); assert_eq!((z, k), (5 << 20, 409_600)); } let kept = k == 0 && e.size <= 1024; if z != real { size += 1; if shown < 6 { shown += 1; println!("  size {p}: table {z}, folder {}", e.size); } } else if k != e.disk && !kept && !takes(&format!("{c}:{p}"), k) { disk += 1; if shown < 6 { shown += 1; println!("  on the drive {p}: table {k}, folder {}", e.disk); } } else { same += 1; } } } }); }
     // A file with several names stands in the table once, and in the folders under each of them.
     let several: HashMap<String, ()> = m.values().filter(|f| f.names > 1).map(|f| (f.name.clone(), ())).collect(); for p in lost { if fs::metadata(format!("{c}:{p}")).is_ok() && !several.is_empty() && links(&format!("{c}:{p}")) > 1 { twice += 1; } else { none += 1; if shown < 12 { shown += 1; println!("  only in its folder: {p}"); } } }
     let hidden = by.keys().filter(|p| !p.starts_with(r"\$") && !p.starts_with(r"\System Volume")).count(); println!("{walked} files in folders in {:.2?}; {in_table} in the table, {parts} parts; same {same}, more names {twice}, other size {size}, other room {disk}, only in folders {none}, only in the table {hidden}", t.elapsed());

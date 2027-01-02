@@ -72,7 +72,10 @@ fn many_names_at_once() {
     let (_g, d) = ground("Many names"); let top = d.join("Copies"); for k in 0..4 { fs::create_dir_all(top.join(format!("copy {k}"))).unwrap(); }
     for i in 0..1500 { let f = top.join("copy 0").join(format!("part {i}.dat")); fs::write(&f, noise(5000 + i)).unwrap(); for k in 1..4 { fs::hard_link(&f, top.join(format!("copy {k}")).join(format!("part {i}.dat"))).unwrap(); } }
     let want: u64 = (0..1500u64).map(|i| (5000 + i).next_multiple_of(4096)).sum(); let b = put_away(&d, &[("Copies", true)]); let r = weigh(std::slice::from_ref(&b), &Tally::default()).unwrap(); let lists = r.back - want; assert!(r.shared == 0 && r.unread == 0 && lists > 0 && lists < 2 << 20, "the folders' own lists: {lists}");
-    let x = gone(&b); assert_eq!(x.room, Some(Room { back: r.back, ..Default::default() })); assert_eq!(x.sum.unwrap().0, 6000);
+    // On a full PC a virus scanner still reads some of these new files. They count as open until it lets go, and nothing may be missing.
+    give_up(&b).unwrap(); let e = end(&b.bin, &format!("{}.going", b.id), &Tally::default()); assert!(e.gone); let x = e.room.unwrap(); assert_eq!(x, Room { back: r.back - x.held, open: x.open, held: x.held, ..Default::default() }); assert!(x.open < 100, "{} are open", x.open);
+    let on = exactly(&b.bin).unwrap(); let t = Instant::now(); while !room::still(&on, &e.open).is_empty() { assert!(t.elapsed().as_secs() < 20, "a scanner that never lets go?"); std::thread::sleep(Duration::from_millis(50)); }
+    freed(&b.id, &[]); let x = find(&b.id); assert_eq!(x.room, Some(Room { back: r.back, ..Default::default() })); assert_eq!(x.sum.unwrap().0, 6000);
 }
 
 #[test]

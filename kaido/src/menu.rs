@@ -6,7 +6,7 @@ use std::time::Duration;
 
 /// What only goes with one kind of file: a program with the rights of an administrator, a picture of a disc as a drive, a picture behind the desktop, the place a shortcut leads to.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Deed { Admin, Mount, Paper, Leads }
+pub enum Deed { Admin, Mount, Paper, Leads, /** In the Start menu or on the taskbar of Noren, or off it. */ Pin(crate::pins::Place, bool) }
 fn deeds(end: &str, p: &str) -> Vec<Line> { let admin = || line(tr("Run as administrator"), Act::Deed(Deed::Admin), "", path::LOCK); match end {
     "exe" | "bat" | "cmd" => vec![admin()],
     // A shortcut to a program is one as well. Only what stands in it is read, the place it leads to isn't asked.
@@ -44,7 +44,7 @@ const ALL: u32 = u32::MAX;
 /// As long as another program may take, before the menu goes without it.
 const PATIENCE: Duration = Duration::from_secs(5);
 
-pub(super) fn line(words: impl Into<String>, act: Act, key: &'static str, icon: &'static str) -> Line { Line { words: words.into(), act, key, face: if icon.is_empty() { Face::None } else { Face::Own(icon) }, more: None, gap: false, off: false, on: false, small: false } }
+pub(crate) fn line(words: impl Into<String>, act: Act, key: &'static str, icon: &'static str) -> Line { Line { words: words.into(), act, key, face: if icon.is_empty() { Face::None } else { Face::Own(icon) }, more: None, gap: false, off: false, on: false, small: false } }
 impl Line { pub(super) fn gap(mut self) -> Line { self.gap = true; self } fn small(mut self) -> Line { self.small = true; self } pub(super) fn on(mut self, on: bool) -> Line { self.on = on; self } pub(super) fn more(mut self, m: More) -> Line { self.more = Some(m); self } fn face(mut self, f: Face) -> Line { self.face = f; self } }
 /// Lines of another program. What Kaidō has itself is left out, by the name each has inside Windows and not by its words.
 fn theirs(v: &[Entry], ours: &[String], top: bool) -> Vec<Line> {
@@ -103,7 +103,7 @@ impl App {
     /// The menu of one file or folder.
     fn about_one(&mut self, x: i32, y: i32, p: &str, dir: bool) {
         let mut v = self.hands(); let here = self.page == Page::Folder && !self.below(); let link = here && self.chosen().first().is_some_and(|r| r.link); let name = last(p).to_lowercase(); let end = name.rsplit_once('.').filter(|e| !e.0.is_empty() && !dir).map_or("", |e| e.1).to_string(); v.push(line(tr("Open"), Act::Open, "Enter", path::OPEN));
-        let mut ours: Vec<String> = NAMES.map(String::from).to_vec(); let (top, own) = kins(kin::all(&end, if dir { list::Sort::Folder } else { list::sort_of(&end) }).into_iter().filter(|k| k.name != "Shimatsu" || end != "exe" || like_a_setup(&name)).collect(), &mut ours, self.over_to().map(String::from)); v.extend(top); if !dir { v.extend(deeds(&end, p)); }
+        let mut ours: Vec<String> = NAMES.map(String::from).to_vec(); let (top, own) = kins(kin::all(&end, if dir { list::Sort::Folder } else { list::sort_of(&end) }).into_iter().filter(|k| k.name != "Shimatsu" || end != "exe" || like_a_setup(&name)).collect(), &mut ours, self.over_to().map(String::from)); v.extend(top); if !dir { v.extend(deeds(&end, p)); } if crate::pins::fits(&end) { if let Some(r) = crate::pins::now(p) { v.extend(crate::pins::lines(r, &mut ours)); } }
         if dir { v.push(line(tr("Open in a new tab"), Act::NewTab(p.into()), "Middle button", path::TAB)); v.push(line(tr("Open on the other side"), Act::Beside(p.into()), "", path::TWO)); } else { v.push(line(tr("Open with"), Act::OpenWith, "", path::GRID).more(More::Asked(WITH))); }
         v.extend(own);
         if self.page == Page::Folder { v.push(line(tr("Quick look"), Act::Look, "Space", path::PICTURE).gap()); } if !here { let l = line(tr("Go to its folder"), Act::Where, if self.page == Page::Find { "Ctrl + Enter" } else { "" }, path::FOLDER); v.push(if self.page == Page::Find { l.gap() } else { l }); }

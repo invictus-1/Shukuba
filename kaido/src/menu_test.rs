@@ -138,3 +138,23 @@ fn every_kind_has_its_own() {
     // Somebody doesn't want them.
     like::set(K::Openers, 1); on(&mut a, "a.mp4"); assert_eq!(words(&a, 0)[5], "Open with"); a.menu = None; on(&mut a, "k.txt"); assert_eq!(words(&a, 0)[5], "Edit in Zakki"); a.act(Act::Settings, none); a.act(Act::Part(like::Part::Menu), none); shot(&mut a, &out, "the settings"); like::reset(like::Part::Menu);
 }
+
+/// Programs can be pinned if Noren is there, and only programs. The menu asks once, says how it is now, and Windows' own lines for the same thing stay away.
+#[test]
+fn a_program_is_pinned() {
+    use crate::pins::{MADE_UP, Place}; use crate::app::menu::Deed;
+    let (_g, d) = ground("Pins"); let out = d.join("pictures"); let d = d.join("Tools"); fs::create_dir_all(&out).unwrap(); fs::create_dir(&d).unwrap(); fs::create_dir(d.join("Harbour")).unwrap(); for n in ["Ship 01.txt", "Anchor light.exe", "Ring bell.BAT", "Winch.cmd", "Old chart.lnk", "Crane.msi"] { fs::write(d.join(n), "made up").unwrap(); } let root = d.to_str().unwrap().to_string(); let none = Mods::default(); fs::create_dir_all(crate::bin::home()).unwrap(); like::set(K::Others, 1);
+    let mut a = App::new(Arc::new(|| {}), 1.0); a.go(&root); calm(&mut a); let pins = |a: &App| words(a, 0).into_iter().filter(|w| w.contains("in to ") || w.contains("npin ")).collect::<Vec<_>>(); let asked = || std::mem::take(&mut MADE_UP.lock().unwrap().1); let be = |n: u32| MADE_UP.lock().unwrap().0 = n; let exe = d.join("Anchor light.exe").to_str().unwrap().to_string();
+    // No Noren, or an older one.
+    on(&mut a, "Anchor light.exe"); assert_eq!(asked(), [(0x4e80, exe.clone())]); assert!(pins(&a).is_empty()); say(&mut a, None, vec![e(1, "PinToStartScreen", "Pin to Start"), e(2, "taskbarpin", "Pin to tas&kbar")]); assert_eq!(words(&a, 1).len(), 2, "then Windows' own are as good"); a.key(Key::Escape, none);
+    // Without its taskbar only the one, and with it both. What is pinned can be taken off.
+    for (n, want) in [(1, vec!["Pin to Start"]), (3, vec!["Unpin from Start"]), (5, vec!["Pin to Start", "Pin to taskbar"]), (15, vec!["Unpin from Start", "Unpin from taskbar"])] { be(n); on(&mut a, "Anchor light.exe"); assert_eq!(pins(&a), want, "{n}"); a.key(Key::Escape, none); }
+    be(5); for n in ["Ring bell.BAT", "Winch.cmd", "Old chart.lnk"] { on(&mut a, n); assert_eq!(pins(&a).len(), 2, "{n}"); a.key(Key::Escape, none); } asked(); for n in ["Crane.msi", "Harbour", "Ship 01.txt"] { on(&mut a, n); assert!(pins(&a).is_empty(), "{n}"); a.key(Key::Escape, none); } assert!(asked().is_empty(), "nobody is asked about those");
+    // Windows' own stay away as far as ours are there.
+    on(&mut a, "Anchor light.exe"); say(&mut a, None, vec![e(1, "PinToStartScreen", "An Start anheften"), e(2, "taskbarpin", "An Taskleiste anheften"), e(3, "", "Weigh it")]); assert_eq!(words(&a, 1), ["Weigh it"]); shot(&mut a, &out, "p1 pins"); asked();
+    for (w, yes, no, s1, s2) in [(Place::Start, 0x4e81, 0x4e82, "“Anchor light.exe” is pinned to Start.", "“Anchor light.exe” is no longer pinned to Start."), (Place::Bar, 0x4e83, 0x4e84, "“Anchor light.exe” is pinned to the taskbar.", "“Anchor light.exe” is no longer pinned to the taskbar.")] { for (b, num, s) in [(true, yes, s1), (false, no, s2)] {
+        if a.menu.is_none() { on(&mut a, "Anchor light.exe"); } asked(); click(&mut a, Act::Deed(Deed::Pin(w, b))); assert!(a.menu.is_none()); calm(&mut a); assert_eq!(asked(), [(num, exe.clone())]); assert_eq!(a.said.as_ref().unwrap().0, s); } }
+    // It was gone in between: that is said, and nothing else happens.
+    on(&mut a, "Anchor light.exe"); be(0); click(&mut a, Act::Deed(Deed::Pin(Place::Start, true))); calm(&mut a); let t = a.said.as_ref().unwrap(); assert!(t.0.starts_with("Noren couldn't do that") && t.1 == Tone::Bad, "{}", t.0); shot(&mut a, &out, "p2 not now");
+    be(13); for l in crate::words::Lang::ALL { crate::words::set(l); on(&mut a, "Anchor light.exe"); shot(&mut a, &out, &format!("p3 {}", l.tag())); let w = words(&a, 0); assert!(l.tag() == "en" || !w.iter().any(|w| w == "Pin to Start" || w == "Unpin from taskbar"), "{w:?}"); a.key(Key::Escape, none); } crate::words::set(crate::words::Lang::En);
+}

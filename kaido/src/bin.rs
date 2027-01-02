@@ -284,11 +284,15 @@ pub fn give_up(b: &Batch) -> Res<()> {
     remember(&Batch { state: State::Going, room: Some(Room::default()), ..b.clone() });
     Ok(())
 }
+/// The same for the originals of a move. They aren't deleted, they are somewhere else: so the history has nothing about them.
+pub fn let_go(b: &Batch) -> Res<()> { let (bh, h) = open_batch(b)?; put(&h, &bh, &format!("{}.going", b.id)) }
+/// Whether what lies in a deletion is exactly what went in, by its marks, and nobody is writing to it.
+pub fn as_marked(b: &Batch, marks: &[(Item, u64)]) -> bool { let d = format!(r"{}\{}", b.bin, b.id); b.items.iter().enumerate().all(|(i, it)| match marks.iter().find(|m| m.0.name == it.name) { Some(m) => crate::courier::mark_alone(&d, &i.to_string()) == Some(m.1), /* It couldn't come, so it has to be missing here. */ None => fs::symlink_metadata(format!(r"{d}\{i}")).is_err() }) }
 /// Deletions that were given up and aren't gone yet, also from before the last restart.
 pub fn waiting() -> Vec<(String, String)> { let mut v = vec![]; for (p, h) in bins() { let _ = safe::list(&h, |e| { let n = String::from_utf16_lossy(e.name); if n.strip_suffix(".going").is_some_and(is_id) { v.push((p.clone(), n)); } }); } v.sort(); v }
 /// What became of one that was deleted for good: nothing of it is left, how much space it gave back, and what another program still has open, by number.
 #[derive(Default)]
-pub struct Ended { pub gone: bool, pub room: Option<Room>, pub open: Vec<(u64, u64)> }
+pub struct Ended { pub gone: bool, pub room: Option<Room>, pub open: Vec<(u64, u64)>, /** The originals of a move: nobody asked about these. */ pub moved: bool }
 /// Deletes one of `waiting` for good. True if nothing of it is left.
 #[cfg(test)]
 pub fn finish(bin: &str, name: &str, t: &Tally) -> bool { end(bin, name, t).gone }
@@ -299,7 +303,7 @@ pub fn end(bin: &str, name: &str, t: &Tally) -> Ended {
     let old = fs::read_to_string(past().join(format!("{id}.txt"))).ok().and_then(|s| read_note(id, bin, &s));
     // Its own notes go first. Whoever finds none knows that somebody began before, and what that one freed is only known if it could still write it down.
     let mut first = false; for _ in 0..10 { match safe::child(&h, "note.txt").and_then(|f| erase(&f)) { Ok(()) => { first = true; break; } Err(Why::Denied | Why::InUse) => thread::sleep(Duration::from_millis(50)), Err(_) => break } } let _ = safe::child(&h, "count.txt").and_then(|f| erase(&f));
-    let mut was = old.as_ref().and_then(|b| b.room).unwrap_or(Room { unread: 1, ..Default::default() }); if !first && was.parts == 0 { was.unread += 1; }
+    let moved = old.is_none(); let mut was = old.as_ref().and_then(|b| b.room).unwrap_or(Room { unread: 1, ..Default::default() }); if !first && was.parts == 0 { was.unread += 1; }
     if was.parts > 0 { was.parts = 0; if let Some(b) = &old { remember(&Batch { room: Some(was), ..b.clone() }); } }
     let g = Gauge::on(&on); sweep(h, t, g.as_ref()); let (mut room, open) = g.as_ref().map_or((Room { mute: true, ..Default::default() }, vec![]), |g| g.did(&|| t.stopped())); room.back += was.back; room.unread += was.unread;
     let gone = !t.stopped() && /* A drive that was pulled out is no proof. */ matches!(exactly(bin), Ok(b) if matches!(safe::child_dir(&b, name), Err(Why::NotThere)));
@@ -308,7 +312,7 @@ pub fn end(bin: &str, name: &str, t: &Tally) -> Ended {
         let sum = b.sum.or((first && gone).then(|| (t.files.load(Relaxed), t.bytes.load(Relaxed))));
         if gone { remember(&Batch { state: State::Gone(now()), sum, room: Some(room), ..b }); } else if t.stopped() { remember(&Batch { room: Some(Room { parts: 1, open: 0, held: 0, unread: room.unread + room.open, ..room }), ..b }); }
     }
-    Ended { gone, room: Some(room), open }
+    Ended { gone, room: Some(room), open, moved }
 }
 /// Another program let go of something that was deleted: so that much more came back.
 pub fn freed(id: &str, open: &[(u64, u64)]) { let Some(mut b) = fs::read_to_string(past().join(format!("{id}.txt"))).ok().and_then(|s| read_note(id, "", &s)) else { return }; if let (State::Gone(_), Some(r)) = (b.state, &mut b.room) { let n: u64 = open.iter().map(|f| f.1).sum(); r.back += r.held.saturating_sub(n); (r.open, r.held) = (open.len() as u64, n); remember(&b); } }

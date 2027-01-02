@@ -747,7 +747,7 @@
  "Moved {what} to “{to}”: {files}, checked, {long}.": "{what}を「{to}」へ移動しました: {files}、確認済み、{long}。",
  "The copy is whole, but not all of the originals could be taken away.": "コピーは完全ですが、元のファイルの一部は取り除けませんでした。",
  "Something on the stick is new or different from its copy, so it stayed there.": "USBメモリーに新しいもの、またはコピーと違うものがあるため、そのまま残しました。",
- "This move can't be taken back by itself, because a drive like that has no bin. Cut and paste it to bring it back.": "このようなドライブにはごみ箱がないため、この移動は自動では元に戻せません。切り取りと貼り付けで戻せます。",
+ "This move can't be taken back by itself, because the originals are gone for good. Cut and paste it to bring it back.": "元のファイルは完全に削除されているため、この移動は自動では元に戻せません。切り取りと貼り付けで戻せます。",
  "Copied and checked. The originals are leaving: {files}": "コピーと確認が終わりました。元のファイルを取り除いています: {files}",
  "Something is being deleted for good as well. What isn't gone yet then stays where it is.": "完全に削除している最中のものもあります。まだ消えていないものは元の場所に残ります。",
  "If you close it now, the rest stays where it is.": "いま閉じると、残りは元の場所に残ります。",

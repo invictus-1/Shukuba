@@ -751,7 +751,7 @@
  "Moved {what} to “{to}”: {files}, checked, {long}.": "{what} nach „{to}“ verschoben: {files}, geprüft, {long}.",
  "The copy is whole, but not all of the originals could be taken away.": "Die Kopie ist vollständig, aber nicht alle Originale konnten entfernt werden.",
  "Something on the stick is new or different from its copy, so it stayed there.": "Etwas auf dem Stick ist neu oder anders als seine Kopie und ist deshalb dort geblieben.",
- "This move can't be taken back by itself, because a drive like that has no bin. Cut and paste it to bring it back.": "Dieses Verschieben lässt sich nicht von selbst zurücknehmen, weil so ein Laufwerk keinen Papierkorb hat. Mit Ausschneiden und Einfügen kommt es zurück.",
+ "This move can't be taken back by itself, because the originals are gone for good. Cut and paste it to bring it back.": "Dieses Verschieben lässt sich nicht von selbst zurücknehmen, weil die Originale endgültig weg sind. Mit Ausschneiden und Einfügen kommt es zurück.",
  "Copied and checked. The originals are leaving: {files}": "Kopiert und geprüft. Die Originale gehen jetzt: {files}",
  "Something is being deleted for good as well. What isn't gone yet then stays where it is.": "Außerdem wird gerade etwas endgültig gelöscht. Was noch nicht weg ist, bleibt dann, wo es ist.",
  "If you close it now, the rest stays where it is.": "Wenn du es jetzt schließt, bleibt der Rest, wo er ist.",

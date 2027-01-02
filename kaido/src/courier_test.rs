@@ -1,5 +1,5 @@
 //! Copying and moving with made-up files. "Another drive" is played on one drive here: the order itself says that it is a move by copying. With a real second drive: `courier-test.ps1`.
-use crate::{app::*, bin::*, courier::{all_ours, Order}, safe_test::ground};
+use crate::{app::*, bin::*, courier::{all_ours, mark, Busy, Done, Order}, safe_test::ground};
 use std::{fs, os::windows::fs::OpenOptionsExt, path::Path, sync::{atomic::Ordering::*, Arc}, time::{Duration, Instant}};
 
 fn rest(a: &App) -> bool { a.work.courier.busy() || a.work.busy() || a.pics.busy() || a.waits.is_some() }
@@ -77,13 +77,27 @@ fn copying() {
     a.work.end(); a.pics.end();
 }
 
+/// Nothing waits in the bin, nothing is still on its way out, and the history says nothing about it.
+#[track_caller]
+fn emptied(a: &App) { let t = Instant::now(); while !crate::bin::waiting().is_empty() { assert!(t.elapsed() < Duration::from_secs(5), "{:?}", crate::bin::waiting()); std::thread::sleep(Duration::from_millis(5)); } assert!(!a.batches.iter().chain(&crate::bin::all()).any(|b| matches!(b.state, State::Here | State::Going | State::Gone(_))), "{:?}", a.batches); }
 #[test]
 fn moving_by_copying() {
     let (_g, d) = ground("Dock"); let to = d.join("There"); fs::create_dir_all(&to).unwrap(); for n in ["A", "B", "C"] { fs::create_dir(d.join(n)).unwrap(); fs::write(d.join(n).join("x.txt"), n).unwrap(); } fs::write(d.join("single.txt"), "s").unwrap();
     let mut a = open(&d); let there = |n: &str| text(to.join(n));
-    // All of it arrives, the originals are in the bin, and one step brings everything back.
-    a.work.courier.give(order(&d, &["A", "single.txt"], &to)); calm(&mut a); assert!(!d.join("A").exists() && !d.join("single.txt").exists() && there("A/x.txt") == "A" && there("single.txt") == "s", "{}", said(&a)); assert!(said(&a).contains("The originals are in Kaidō's bin"), "{}", said(&a)); assert_eq!(a.batches.iter().filter(|b| b.state == State::Here).count(), 1);
-    assert_eq!(a.undo_words().unwrap(), "Undo moving"); undo(&mut a); assert!(text(d.join("A/x.txt")) == "A" && text(d.join("single.txt")) == "s" && !to.join("A").exists() && !to.join("single.txt").exists(), "{}", said(&a));
+    // All of it arrives, and the originals make room: nothing of them is in the bin or in the history. Nobody can take that back, and trying leaves the only ones there are alone.
+    a.work.courier.give(order(&d, &["A", "single.txt"], &to)); calm(&mut a); assert!(!d.join("A").exists() && !d.join("single.txt").exists() && there("A/x.txt") == "A" && there("single.txt") == "s", "{}", said(&a)); assert!(said(&a).starts_with("Moved ") && said(&a).ends_with("This can't be undone.") && !said(&a).contains("bin"), "{}", said(&a)); emptied(&a);
+    assert_eq!(a.undo_words(), None); undo(&mut a); assert!(said(&a).contains("gone for good") && there("A/x.txt") == "A" && there("single.txt") == "s" && !d.join("A").exists(), "{}", said(&a));
+    // Only copied: the original stays where it is, and the bin has nothing of it.
+    fs::write(d.join("kept.txt"), "k").unwrap(); a.work.courier.give(Order { gone: false, ..order(&d, &["kept.txt", "B"], &to) }); calm(&mut a); assert!(text(d.join("kept.txt")) == "k" && text(d.join("B/x.txt")) == "B" && there("kept.txt") == "k" && there("B/x.txt") == "B" && said(&a).starts_with("Copied "), "{}", said(&a)); emptied(&a); undo(&mut a); assert!(text(d.join("kept.txt")) == "k" && text(d.join("B/x.txt")) == "B" && !to.join("B").exists(), "{}", said(&a));
+    // Somebody is writing to it: it isn't even copied, and stays.
+    fs::write(d.join("diary.txt"), "day 1").unwrap(); let pen = || fs::OpenOptions::new().append(true).share_mode(7).open(d.join("diary.txt")).unwrap(); let held = pen(); a.work.courier.give(order(&d, &["diary.txt"], &to)); calm(&mut a); assert_eq!(text(d.join("diary.txt")), "day 1", "{}", said(&a)); drop(held); let _ = fs::remove_file(to.join("diary.txt")); for l in std::mem::take(&mut a.lefts) { a.work.courier.forget(l); } calm(&mut a);
+    // Somebody begins to write right after it was copied, in a way that lets it be moved. Or the copy isn't there any more, or nobody knows whether it is written down. Then it isn't deleted: it stays in the bin, that is said, and one step brings it back.
+    let (from, over) = (d.to_str().unwrap().to_string(), to.to_str().unwrap().to_string()); for case in 0..4 { fs::write(to.join("diary.txt"), "day 1").unwrap(); let o = order(&d, &["diary.txt"], &to); let m = |d: &str| mark(d, "diary.txt").unwrap(); let (i, here, there_now) = (o.groups[0].1[0].clone(), m(&from), m(&over)); let held = (case == 0).then(pen); if case == 1 { fs::remove_file(to.join("diary.txt")).unwrap(); }
+        let done = Done { order: o, files: 1, bytes: 5, took: Duration::ZERO, stopped: false, failed: 0, first: None, skipped: 0, wrong: None, tops: if case == 1 { vec![] } else { vec![(i.clone(), there_now)] }, batches: vec![], stayed: 0, lacks: None, shed: 0, left: 0, newer: 0, went: false, frees: case != 2 };
+        a.work.give(crate::work::Do::Settle(done, vec![(from.clone(), vec![(i, here)])], Busy::new(&Arc::default()))); calm(&mut a); assert!(!d.join("diary.txt").exists());
+        if case == 3 { assert!(said(&a).ends_with("This can't be undone."), "{}", said(&a)); assert!(crate::bin::waiting().is_empty() && !crate::bin::all().iter().any(|b| b.state == State::Here && b.items[0].name == "diary.txt" && b.from == from)); } else { assert!(said(&a).contains("The originals are in Kaidō's bin") && !said(&a).contains("undone"), "{case} {}", said(&a)); drop(held); undo(&mut a); assert_eq!(text(d.join("diary.txt")), "day 1", "{case} {}", said(&a)); } }
+    // What lies in the bin has to be exactly what was copied: nothing changed, nothing new, nothing missing.
+    let p = d.join("Crew"); for case in 0..4 { fs::create_dir_all(p.join("in")).unwrap(); for n in ["a", "in/b"] { fs::write(p.join(n), n).unwrap(); } let i = Item { name: "Crew".into(), dir: true, size: 0 }; let marks = vec![(i.clone(), mark(&from, "Crew").unwrap())]; let r = away(&from, &[i], &Default::default()); let b = all().into_iter().find(|b| b.id == r.id).unwrap(); let at = Path::new(&b.bin).join(&b.id).join("0"); match case { 1 => fs::write(at.join("in/b"), "x").unwrap(), 2 => fs::write(at.join("in/new"), "x").unwrap(), 3 => fs::remove_file(at.join("a")).unwrap(), _ => {} } assert_eq!(as_marked(&b, &marks), case == 0, "{case}"); assert!(!as_marked(&b, &[])); }
     // A file nobody may read: its folder stays, the other one goes. It can be tried again, and then it goes too.
     let lock = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(d.join("B/x.txt")).unwrap(); a.work.courier.give(order(&d, &["B", "C"], &to)); calm(&mut a); assert!(d.join("B/x.txt").exists() && !d.join("C").exists() && there("C/x.txt") == "C" && !to.join("B/x.txt").exists(), "{}", said(&a)); assert!(said(&a).contains("“x.txt”") && said(&a).contains("still where it was"), "{}", said(&a)); assert_eq!(a.lefts.len(), 1); a.said = None; let out = d.parent().unwrap().parent().unwrap().join("shots"); fs::create_dir_all(&out).unwrap(); shot(&mut a, &out, "43 not everything");
     drop(lock); a.act(Act::GoOn, Mods::default()); calm(&mut a); assert!(a.lefts.is_empty() && there("B/x.txt") == "B" && !d.join("B").exists(), "{}", said(&a));
@@ -103,7 +117,7 @@ fn off_a_stick() {
     a.work.courier.give(order(&s, &["Nets", "Hollow", "single.txt"], &to)); calm(&mut a); assert!(!s.join("Nets").exists() && !s.join("Hollow").exists() && !s.join("single.txt").exists() && there("single.txt") == "single.txt" && (0..60).all(|i| there(&format!("Nets/deep/{i}.bin")) == format!("net {i}")) && to.join("Nets/empty").is_dir() && to.join("Hollow").is_dir(), "{}", said(&a));
     println!("     {}", said(&a)); assert!(said(&a).starts_with("Moved ") && said(&a).ends_with("This can't be undone.") && !said(&a).contains("Kaidō's bin") && a.batches.is_empty(), "{}", said(&a));
     // Taken back like a copy, nothing would be left anywhere.
-    assert_eq!(a.undo_words(), None); undo(&mut a); assert!(said(&a).contains("no bin") && there("single.txt") == "single.txt" && there("Nets/deep/3.bin") == "net 3", "{}", said(&a));
+    assert_eq!(a.undo_words(), None); undo(&mut a); assert!(said(&a).contains("gone for good") && there("single.txt") == "single.txt" && there("Nets/deep/3.bin") == "net 3", "{}", said(&a));
     // Somebody is writing to one of them: that one stays, and it is said.
     let pen = fs::OpenOptions::new().append(true).open(s.join("Held/b")).unwrap(); a.work.courier.give(order(&s, &["Held"], &to)); calm(&mut a); println!("     {}", said(&a)); let part = said(&a).contains("not all of the originals"); assert!(s.join("Held/b").exists() && (!part || there("Held/b") == "Held/b" && !s.join("Held/a").exists()) && (part || said(&a).contains("still where")), "{}", said(&a)); drop(pen);
     // Interrupted, and then on: what arrived the first time is compared once more, byte by byte.

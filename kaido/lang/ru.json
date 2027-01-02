@@ -755,7 +755,7 @@
  "Moved {what} to “{to}”: {files}, checked, {long}.": "{what} перемещено в «{to}»: {files}, проверено, {long}.",
  "The copy is whole, but not all of the originals could be taken away.": "Копия полная, но убрать удалось не все оригиналы.",
  "Something on the stick is new or different from its copy, so it stayed there.": "Что-то на флешке новое или отличается от копии, поэтому осталось там.",
- "This move can't be taken back by itself, because a drive like that has no bin. Cut and paste it to bring it back.": "Это перемещение нельзя отменить само по себе: на таком диске нет корзины. Вырежьте и вставьте, чтобы вернуть.",
+ "This move can't be taken back by itself, because the originals are gone for good. Cut and paste it to bring it back.": "Это перемещение нельзя отменить само по себе: оригиналы удалены навсегда. Вырежьте и вставьте, чтобы вернуть.",
  "Copied and checked. The originals are leaving: {files}": "Скопировано и проверено. Оригиналы убираются: {files}",
  "Something is being deleted for good as well. What isn't gone yet then stays where it is.": "Кроме того, что-то удаляется навсегда. То, что ещё не удалено, останется на месте.",
  "If you close it now, the rest stays where it is.": "Если закрыть сейчас, остальное останется на месте.",

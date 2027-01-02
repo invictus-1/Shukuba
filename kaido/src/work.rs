@@ -8,7 +8,7 @@ pub enum Do { /** Into the bin; for good if `good`. */ Away { from: String, item
 pub enum Did { Away, Good, /** On a drive without a bin. */ Burnt, Back, Give }
 #[derive(Clone)]
 pub struct Drive { pub at: String, pub free: u64, pub all: u64 }
-pub enum News { Listed(u64, Result<(String, Vec<Row>, Option<Why>), Why>, Option<bin::Card>), Did(Did, Report, Duration), Twins(crate::twins::Ended), Bin(Vec<Batch>), Drives(Vec<Drive>), /** Something was freed, or not all of it could be. */ Freed { left: u64, /** What is gone, but still open in another program: how many, and how much. */ open: (u64, u64) }, Unopened, Shifted { from: String, to: String, r: Shifted, undo: bool, v: Vec<Item> }, /** Put together with what was there, or taken apart again. */ Met { to: String, m: Met, undo: bool }, /** One folder got the name of another. */ Join(Meet), /** Of what was cut or copied, these are gone. */ Lost(HashSet<String>), Made(String, Result<String, Why>), Unmade(Result<(), Why>), Blank(String, Result<(String, u64), Why>), Unblank(Result<(), Why>), /** From the programs behind the right button. */ Others(crate::others::Said), Clash(Clash), Carried(courier::Done), /** What isn't finished and can go on. */ Lefts(Vec<Left>), Uncarried(bool, Result<(), Why>), Seen(String, crate::look::Seen), /** The key for "Save as" was pressed, for this folder. */ Saved(String, crate::saveas::How) }
+pub enum News { Listed(u64, Result<(String, Vec<Row>, Option<Why>), Why>, Option<bin::Card>), Did(Did, Report, Duration), Twins(crate::twins::Ended), Bin(Vec<Batch>), Drives(Vec<Drive>), /** Something was freed, or not all of it could be. */ Freed { left: u64, /** What is gone, but still open in another program: how many, and how much. */ open: (u64, u64), /** After a move, which has said all there is to say. */ quiet: bool }, Unopened, Shifted { from: String, to: String, r: Shifted, undo: bool, v: Vec<Item> }, /** Put together with what was there, or taken apart again. */ Met { to: String, m: Met, undo: bool }, /** One folder got the name of another. */ Join(Meet), /** Of what was cut or copied, these are gone. */ Lost(HashSet<String>), Made(String, Result<String, Why>), Unmade(Result<(), Why>), Blank(String, Result<(String, u64), Why>), Unblank(Result<(), Why>), /** From the programs behind the right button. */ Others(crate::others::Said), Clash(Clash), Carried(courier::Done), /** What isn't finished and can go on. */ Lefts(Vec<Left>), Uncarried(bool, Result<(), Why>), Seen(String, crate::look::Seen), /** The key for "Save as" was pressed, for this folder. */ Saved(String, crate::saveas::How) }
 /// What is being freed right now.
 #[derive(Clone)]
 pub struct Freeing { pub t: Arc<Tally>, pub all: Option<(u64, u64)> }
@@ -51,7 +51,7 @@ impl Work {
                         match todo.recv() { Ok(j) => j, Err(_) => break } }
                     } };
                     if over.load(Acquire) { break; }
-                    let t = Instant::now(); let mut then = None;
+                    let t = Instant::now(); let (mut then, mut free) = (None, false);
                     let done = match job {
                         Do::Away { from, items, good, card, wait } => {
                             if let Some(w) = wait { let _ = w.join(); }
@@ -80,9 +80,12 @@ impl Work {
                         Do::Blank(d, b) => { let r = crate::kin::make(&d, &b).and_then(|n| courier::mark(&d, &n).ok_or(Why::NotThere).map(|m| (n, m))); if let Err(w @ (Why::Denied | Why::Other(_))) = r { wrong(Problem::Shift, w); } Some(News::Blank(d, r)) }
                         Do::Unblank(d, n, m) => Some(News::Unblank(if courier::mark(&d, &n) != Some(m) { Err(Why::Since) } else { bin::away(&d, &[Item { name: n, dir: false, size: 0 }], &moving).failed.first().map_or(Ok(()), |f| Err(f.1)) })),
                         Do::Unmake(d, n) => Some(News::Unmade(shift::unmake(&d, &n))),
-                        Do::Settle(mut d, away, _busy) => { let quiet = crate::pics::hold(); for (from, items) in away {
+                        Do::Settle(mut d, away, _busy) => { let quiet = crate::pics::hold(); let mut put = vec![]; for (from, items) in away {
                             // It may have waited here for a while. What changed in that time stays.
-                            let n = items.len(); let items: Vec<Item> = items.into_iter().filter(|(i, m)| courier::mark(&from, &i.name) == Some(*m)).map(|i| i.0).collect(); d.stayed += n - items.len(); if items.is_empty() { continue; } let r = bin::away(&from, &items, &moving); d.stayed += r.failed.len(); if r.moved > 0 { d.batches.push(r.id); } for (_, w) in r.failed.iter().take(1) { wrong(Problem::Away, *w); } } drop(quiet); Some(News::Carried(d)) }
+                            let n = items.len(); let marks: Vec<(Item, u64)> = items.into_iter().filter(|(i, m)| courier::mark(&from, &i.name) == Some(*m)).collect(); let items: Vec<Item> = marks.iter().map(|i| i.0.clone()).collect(); d.stayed += n - items.len(); if items.is_empty() { continue; } let r = bin::away(&from, &items, &moving); d.stayed += r.failed.len(); if r.moved > 0 { d.batches.push(r.id.clone()); put.push((r.id, marks.into_iter().filter(|m| !r.failed.iter().any(|f| f.0 == m.0.name)).collect::<Vec<_>>())); } for (_, w) in r.failed.iter().take(1) { wrong(Problem::Away, *w); } }
+                            // A move frees its space. But only what is exactly what was copied, with nobody writing to it, and if the copies are there and written down. The rest stays in the bin.
+                            if d.frees && !put.is_empty() && courier::arrived(&d.order) { let all = bin::all(); for (id, marks) in &put { let Some(b) = all.iter().find(|b| b.id == *id).filter(|b| bin::as_marked(b, marks)) else { continue }; match bin::let_go(b) { Ok(()) => { d.shed += marks.len(); d.went = true; d.batches.retain(|i| i != id); free = true; } Err(w) => wrong(Problem::Free, w) } } }
+                            drop(quiet); Some(News::Carried(d)) }
                         Do::Uncarry { batches, to, tops } => {
                             // Somebody may have worked on the copies, or put something else under that name. Then nothing is touched.
                             let since = tops.iter().any(|(i, m)| courier::mark(&to, &i.name) != Some(*m)); let tops: Vec<Item> = tops.into_iter().map(|t| t.0).collect(); let r = if since { Err(Why::Since) } else { batches.iter().try_for_each(|b| bin::back(b).failed.first().map_or(Ok(()), |f| Err(f.1))).and_then(|_| if tops.is_empty() { Ok(()) } else { bin::away(&to, &tops, &moving).failed.first().map_or(Ok(()), |f| Err(f.1)) }) }; if let Err(w) = r { if w != Why::Since { wrong(Problem::Back, w); } } Some(News::Uncarried(!batches.is_empty(), r)) }
@@ -92,7 +95,7 @@ impl Work {
                     let hold = lists.lock().unwrap(); let all = bin::all();
                     uncounted = all.iter().filter(|b| b.state == State::Here && b.room.is_none()).rev().map(|b| (b.clone(), true)).collect(); uncounted.extend(all.iter().filter(|b| b.state == State::Here && b.sum.is_none()).rev().map(|b| (b.clone(), false)));
                     // The bin first: whoever hears that it is done must never put back an older thing instead.
-                    say(News::Bin(all)); drop(hold); if let Some(d) = done { say(d); } if let Some(d) = then { say(d); } say(News::Drives(drives())); pending.fetch_sub(1, AcqRel); wake();
+                    say(News::Bin(all)); drop(hold); if let Some(d) = done { say(d); } if let Some(d) = then { say(d); } if free { let _ = sweep.send(()); } say(News::Drives(drives())); pending.fetch_sub(1, AcqRel); wake();
                 }
             }));
         }
@@ -123,7 +126,7 @@ impl Work {
                         let e = bin::end(&p, &n, &t); let gone = e.gone; if gone && !e.open.is_empty() { open.push((p.clone(), n.trim_end_matches(".going").into(), e.open)); rest = Duration::from_secs(1); }
                         *freeing.lock().unwrap() = None;
                         if !gone && !t.stopped() { tried.insert(n); note(Problem::Free, Detail::None); }
-                        if !t.stopped() { let _ = tell.send(News::Freed { left: if gone { 0 } else { t.failed.load(Relaxed).max(1) }, open: open.iter().flat_map(|o| &o.2).fold((0, 0), |a, f| (a.0 + 1, a.1 + f.1)) }); }
+                        if !t.stopped() { let _ = tell.send(News::Freed { left: if gone { 0 } else { t.failed.load(Relaxed).max(1) }, open: open.iter().flat_map(|o| &o.2).fold((0, 0), |a, f| (a.0 + 1, a.1 + f.1)), quiet: e.moved }); }
                         { let _hold = lists.lock().unwrap(); let _ = tell.send(News::Bin(bin::all())); } let _ = tell.send(News::Drives(drives())); wake();
                         // A file may have had its last other name in there. Whoever shared it is counted again.
                         if bin::unsure() { pending.fetch_add(1, AcqRel); let _ = jobs.send(Do::Tell); }

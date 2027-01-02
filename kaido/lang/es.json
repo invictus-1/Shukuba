@@ -751,7 +751,7 @@
  "Moved {what} to “{to}”: {files}, checked, {long}.": "{what} movido a «{to}»: {files}, comprobado, {long}.",
  "The copy is whole, but not all of the originals could be taken away.": "La copia está completa, pero no se pudieron quitar todos los originales.",
  "Something on the stick is new or different from its copy, so it stayed there.": "Algo en la memoria USB es nuevo o distinto de su copia, así que se quedó allí.",
- "This move can't be taken back by itself, because a drive like that has no bin. Cut and paste it to bring it back.": "Este movimiento no se puede deshacer solo, porque una unidad así no tiene papelera. Córtalo y pégalo para devolverlo.",
+ "This move can't be taken back by itself, because the originals are gone for good. Cut and paste it to bring it back.": "Este movimiento no se puede deshacer solo, porque los originales se han eliminado para siempre. Córtalo y pégalo para devolverlo.",
  "Copied and checked. The originals are leaving: {files}": "Copiado y comprobado. Se quitan los originales: {files}",
  "Something is being deleted for good as well. What isn't gone yet then stays where it is.": "Además se está borrando algo para siempre. Lo que aún no se haya borrado se quedará donde está.",
  "If you close it now, the rest stays where it is.": "Si lo cierras ahora, el resto se queda donde está.",

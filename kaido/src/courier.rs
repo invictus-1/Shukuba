@@ -1,8 +1,10 @@
 //! Copying, and moving to another drive. Hikyaku's engine does the work and reads every copy back from the drive.
 //!
 //! A move is a checked copy first. Only what has arrived whole, and hasn't changed since, goes from its old place into Kaidō's bin.
-//! So nothing is ever replaced, and all of it can be taken back. Only a drive that can't have a bin (FAT32, exFAT) is different: there the
-//! originals go for good (`bin::shed`), exactly the files that arrived and were checked, and nothing that came or changed since.
+//! There it is looked at once more, with nobody able to write to it, and then it goes for good, so that a move frees its space (`Do::Settle`).
+//! If anything about that isn't sure, it stays in the bin. Only a drive that can't have a bin (FAT32, exFAT) is different: there the
+//! originals go at once (`bin::shed`), exactly the files that arrived and were checked, and nothing that came or changed since.
+//! A copy never touches its original.
 use crate::{words::{self, tr}, bin::{self, Item}, list, problem_list::Problem, problems::{note, Detail}, work::{Do, News, Wake}};
 use crate::safe::{settle, Known, Sure, Tally, Why};
 use hikyaku::transfer::{self, Conflict, Control, Entry, Job, Mode, Originals, Pending, RecoveryAction};
@@ -28,7 +30,7 @@ pub struct Clash { pub n: usize, pub first: String, pub gone: bool, pub to: Stri
 pub enum Tell { Engine(Sender<Conflict>), Near(crate::meet::Meet) }
 #[derive(Debug)]
 pub struct Done { pub order: Order, pub files: usize, pub bytes: u64, pub took: Duration, pub stopped: bool, pub failed: usize, /** The first that failed, and why. */ pub first: Option<(String, String)>, pub skipped: usize, /** Why it ended early. */ pub wrong: Option<String>,
-    /** What is new at the destination, for taking it back, each with its mark. Empty if something was there before. */ pub tops: Vec<(Item, u64)>, /** The deletions the originals are in. */ pub batches: Vec<String>, /** Things that stayed where they were, although they were to move. */ pub stayed: usize, /** One that carries something the other drive can't hold. */ pub lacks: Option<String>, /** Gone from a drive without a bin, so nothing can bring them back there. */ pub shed: usize, /** Arrived whole, but their originals couldn't go, or not all of them. */ pub left: usize, /** The same, because something in them is new or different from its copy. */ pub newer: usize, /** Whether anything at all went for good. */ pub went: bool }
+    /** What is new at the destination, for taking it back, each with its mark. Empty if something was there before. */ pub tops: Vec<(Item, u64)>, /** The deletions the originals are in. */ pub batches: Vec<String>, /** Things that stayed where they were, although they were to move. */ pub stayed: usize, /** One that carries something the other drive can't hold. */ pub lacks: Option<String>, /** Gone from a drive without a bin, so nothing can bring them back there. */ pub shed: usize, /** Arrived whole, but their originals couldn't go, or not all of them. */ pub left: usize, /** The same, because something in them is new or different from its copy. */ pub newer: usize, /** Whether anything at all went for good. */ pub went: bool, /** The copies are written down on their drive, so the originals may go for good. */ pub frees: bool }
 
 pub struct Haul { ctl: Arc<Control>, pub to: String, pub gone: bool, pub n: usize, pub paused: AtomicBool, by_hand: AtomicBool, marks: Mutex<VecDeque<(Instant, u64, u64)>>, /** The originals that leave a drive without a bin, and how many files that are. */ shed: Tally, sheds: AtomicUsize }
 impl Haul {
@@ -58,7 +60,7 @@ fn pace(bytes: f64, work: f64, left: u64) -> String {
 
 /// The originals are on their way into the bin. Counts down by itself.
 pub struct Busy(Arc<AtomicUsize>);
-impl Busy { fn new(n: &Arc<AtomicUsize>) -> Busy { n.fetch_add(1, AcqRel); Busy(n.clone()) } }
+impl Busy { pub(crate) fn new(n: &Arc<AtomicUsize>) -> Busy { n.fetch_add(1, AcqRel); Busy(n.clone()) } }
 impl Drop for Busy { fn drop(&mut self) { self.0.fetch_sub(1, AcqRel); } }
 
 pub struct Courier { settling: Arc<AtomicUsize>, load: Sender<Load>, pub now: Arc<Mutex<Option<Arc<Haul>>>>, waiting: Arc<AtomicUsize>, over: Arc<AtomicBool> }
@@ -125,7 +127,7 @@ pub type Away = Vec<(String, Vec<(Item, u64)>)>;
 fn carry(mut o: Order, on: Option<&Left>, h: &Haul, dir: &Path, tell: &Sender<News>, wake: &Wake) -> (Done, Away) {
     // The same folder by another name, a drive made from a folder for example. Nothing has to move there.
     if let Some(to) = real(&o.to).filter(|_| o.gone && on.is_none()).map(|t| t.to_lowercase()) { let all = o.groups.clone(); o.groups.retain(|g| real(&g.0).is_none_or(|d| d.to_lowercase() != to));
-        if o.groups.is_empty() { let n = all.iter().map(|g| g.1.len()).sum(); return (Done { order: Order { groups: all, ..o }, files: 0, bytes: 0, took: Duration::ZERO, stopped: false, failed: 0, first: None, skipped: 0, wrong: Some(tr("It is in this folder already.").into()), tops: vec![], batches: vec![], stayed: n, lacks: None, shed: 0, left: 0, newer: 0, went: false }, vec![]); } }
+        if o.groups.is_empty() { let n = all.iter().map(|g| g.1.len()).sum(); return (Done { order: Order { groups: all, ..o }, files: 0, bytes: 0, took: Duration::ZERO, stopped: false, failed: 0, first: None, skipped: 0, wrong: Some(tr("It is in this folder already.").into()), tops: vec![], batches: vec![], stayed: n, lacks: None, shed: 0, left: 0, newer: 0, went: false, frees: false }, vec![]); } }
     // Which of them lie on a drive that can't have a bin, and which drive that is, before anything is read.
     let cards: HashMap<String, bin::Card> = if o.gone { o.groups.iter().filter_map(|g| Some((g.0.clone(), crate::safe::exactly(&g.0).ok().and_then(|h| bin::card_in(&h, &g.0)).filter(|c| c.bare && bin::stick(&g.0))?))).collect() } else { HashMap::new() };
     let c = &*h.ctl; let t = Instant::now(); let began = std::time::SystemTime::now(); let sources: Vec<PathBuf> = o.groups.iter().flat_map(|(d, v)| v.iter().map(move |i| PathBuf::from(at(d, &i.name)))).collect();
@@ -154,6 +156,7 @@ fn carry(mut o: Order, on: Option<&Left>, h: &Haul, dir: &Path, tell: &Sender<Ne
     let good: Vec<&Entry> = log.iter().filter(|e| is_ok(e)).collect(); let tops = if on.is_some() { vec![] } else { tops(&o, &good, &old, log.iter().all(is_ok), began) };
     let (whole, lacks) = if o.gone && r.is_ok() && sure { settled(&o, &log) } else { (vec![], None) };
     let (mut away, mut shed, mut left, mut newer): (Away, usize, usize, usize) = (vec![], 0, 0, 0); let (bare, other): (Vec<_>, Vec<_>) = whole.into_iter().partition(|g| cards.contains_key(&g.0));
+    let frees = !other.is_empty() && real(&o.to).is_some_and(|to| firm(&to, &other));
     for (d, v) in other { away.push((d, v.into_iter().map(|w| { let m = w.tree.mark(&w.root); (w.item, m) }).collect())); }
     h.sheds.store(bare.iter().flat_map(|g| &g.1).map(|w| w.tree.files.len()).sum(), Release); if h.sheds() { wake(); }
     // Nothing can bring these back. So the other drive has to have written down everything first, and whatever could be different is read once more.
@@ -163,7 +166,7 @@ fn carry(mut o: Order, on: Option<&Left>, h: &Haul, dir: &Path, tell: &Sender<Ne
         let v: Vec<(Item, Known)> = v.into_iter().map(|w| w.known(on.is_some(), start)).collect();
         let r = bin::shed(&d, &v, cards[&d], &h.shed, &hold); shed += r.moved; let k = r.failed.iter().filter(|f| f.1 == Why::Changed).count(); newer += k; left += r.failed.len() - k; for (_, w) in r.failed.iter().filter(|f| !matches!(f.1, Why::Stopped | Why::Part | Why::Changed)).take(1) { note(Problem::Away, Detail::System(w.code() as i32)); } }
     let n: usize = o.groups.iter().map(|g| g.1.len()).sum(); let stayed = if o.gone { n.saturating_sub(away.iter().map(|g| g.1.len()).sum::<usize>() + shed + if r.is_ok() { gone.len() } else { 0 }) } else { 0 }; let went = shed + h.shed.files.load(Relaxed) as usize + h.shed.folders.load(Relaxed) as usize > 0;
-    (Done { files: good.len(), bytes: good.iter().map(|e| e.size).sum(), took: t.elapsed(), stopped, lacks, failed: log.iter().filter(|e| e.status == "Failed").count() + gap.0, first: bad.map(|e| (e.source.file_name().unwrap_or_default().to_string_lossy().into_owned(), e.detail.clone())).or(gap.1), skipped: log.iter().filter(|e| e.status == "Skipped").count(), wrong: if sure || c.is_stopped() { r.err().filter(|_| !stopped).map(|e| ours(&e.to_string())) } else { Some(tr("A copy that was finished earlier isn't the same as its original any more.").into()) }, tops, batches: vec![], stayed, shed, left, newer, went, order: o }, away)
+    (Done { files: good.len(), bytes: good.iter().map(|e| e.size).sum(), took: t.elapsed(), stopped, lacks, failed: log.iter().filter(|e| e.status == "Failed").count() + gap.0, first: bad.map(|e| (e.source.file_name().unwrap_or_default().to_string_lossy().into_owned(), e.detail.clone())).or(gap.1), skipped: log.iter().filter(|e| e.status == "Skipped").count(), wrong: if sure || c.is_stopped() { r.err().filter(|_| !stopped).map(|e| ours(&e.to_string())) } else { Some(tr("A copy that was finished earlier isn't the same as its original any more.").into()) }, tops, batches: vec![], stayed, shed, left, newer, went, frees, order: o }, away)
 }
 fn finish(d: Done, away: Away, h: &Haul, over: &AtomicBool, say: &dyn Fn(News), jobs: &Sender<Do>, pending: &AtomicUsize, settling: &Arc<AtomicUsize>) {
     if over.load(Acquire) && h.ctl.is_stopped() { return; }
@@ -253,6 +256,14 @@ impl Tree {
 }
 /// The mark of what stands there now. None if it can't be read whole.
 pub fn mark(d: &str, n: &str) -> Option<u64> { let root = PathBuf::from(long(&at(&real(d)?, n))); let m = fs::symlink_metadata(&root).ok()?; let mut t = Tree::default(); walk(&root, &m, &mut t).then(|| t.mark(&root)) }
+/// The same for what is about to go for good. Each file is asked itself, because a folder's list can be behind, and not while somebody may still be writing to it: then there is no mark.
+pub fn mark_alone(d: &str, n: &str) -> Option<u64> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt}; use windows_sys::Win32::Storage::FileSystem::*; let root = PathBuf::from(long(&at(d, n))); let m = fs::symlink_metadata(&root).ok()?; let mut t = Tree::default(); if !walk(&root, &m, &mut t) { return None; }
+    let end = Instant::now() + Duration::from_secs(2); let one = |f: &mut (PathBuf, u64, u64)| loop { match fs::OpenOptions::new().access_mode(DELETE | FILE_READ_ATTRIBUTES).share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&f.0).and_then(|h| h.metadata()) { Ok(m) => { (f.1, f.2) = (m.len(), m.last_write_time()); return m.is_file(); } Err(_) if Instant::now() < end => thread::sleep(Duration::from_millis(50)), Err(_) => return false } };
+    let k = t.files.len().div_ceil(8).max(1); let all = thread::scope(|s| t.files.chunks_mut(k).map(|c| { let one = &one; s.spawn(move || c.iter_mut().all(one)) }).collect::<Vec<_>>().into_iter().all(|h| h.join().unwrap_or(false))); all.then(|| t.mark(&root))
+}
+/// Whether all of it still stands where it was copied to.
+pub fn arrived(o: &Order) -> bool { o.groups.iter().flat_map(|g| &g.1).all(|i| fs::symlink_metadata(at(&o.to, &i.name)).is_ok()) }
 /// False if something can't be read or is a link.
 fn walk(p: &Path, m: &fs::Metadata, out: &mut Tree) -> bool {
     use std::os::windows::fs::MetadataExt; if m.file_type().is_symlink() { return false; } if !m.is_dir() { out.files.push((p.into(), m.len(), m.last_write_time())); return true; }

@@ -22,7 +22,7 @@ A *shukuba* (宿場) was a post town: the place on the old highways of Japan whe
 - **One box for everything.** Ctrl + P, then a word: a command, a setting or a folder.
 - **What takes up the space**, as a map. A whole drive in seconds, if you allow it to read the drive's table. The next time it also shows what grew.
 - **Files that are there twice.** It compares them byte by byte and only shows them. Nothing goes into the bin unless you put it there.
-- **Copies that are checked.** To another drive, Hikyaku's engine copies and reads everything back before an original goes into the bin.
+- **Copies that are checked.** To another drive, Hikyaku's engine copies and reads everything back. Only then does a move take the originals away and free their space. A copy never touches them.
 - **Windows' own menu** is the last line of Kaidō's, for whatever other programs put there.
 - **A preview** beside the list or with the space bar, eight views, pictures of videos.
 - **Details of everything:** a small box when the mouse rests on a file, more beside the list, all of it in Properties: camera and date of photos, length and codec of videos, artist and album of music, author and pages of documents, maker and signature of programs, what is in an archive or a folder, and checksums that are compared with the one you copied.

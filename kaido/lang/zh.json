@@ -747,7 +747,7 @@
  "Moved {what} to “{to}”: {files}, checked, {long}.": "已将{what}移动到“{to}”：{files}，已核对，{long}。",
  "The copy is whole, but not all of the originals could be taken away.": "副本是完整的，但未能移除所有原件。",
  "Something on the stick is new or different from its copy, so it stayed there.": "U盘上有新的内容或与副本不同的内容，因此已保留在原处。",
- "This move can't be taken back by itself, because a drive like that has no bin. Cut and paste it to bring it back.": "此移动无法自动撤销，因为这类驱动器没有回收站。剪切并粘贴即可移回。",
+ "This move can't be taken back by itself, because the originals are gone for good. Cut and paste it to bring it back.": "此移动无法自动撤销，因为原文件已被永久删除。剪切并粘贴即可移回。",
  "Copied and checked. The originals are leaving: {files}": "已复制并核对。正在移除原件：{files}",
  "Something is being deleted for good as well. What isn't gone yet then stays where it is.": "另外还有内容正在永久删除。尚未删除的会留在原处。",
  "If you close it now, the rest stays where it is.": "如果现在关闭，其余的会留在原处。",

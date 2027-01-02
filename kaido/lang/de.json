@@ -1154,6 +1154,7 @@
  "That frees at least {a}. Not everything could be read.": "Das macht mindestens {a} frei. Nicht alles ließ sich lesen.",
  "That frees no space worth mentioning.": "Das macht keinen nennenswerten Platz frei.",
  "That frees {a} on the drive.": "Das macht {a} auf dem Laufwerk frei.",
+ "On the drive that takes up only {a}.": "Auf dem Laufwerk belegt das nur {a}.",
  "Some of these files are also somewhere else on the drive and stay there.": "Einige dieser Dateien liegen auch noch woanders auf dem Laufwerk und bleiben dort.",
  "counting what it frees": "zählt, was es frei macht",
  "{a} still open in another program": "{a} noch in einem anderen Programm offen",

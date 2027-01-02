@@ -1199,6 +1199,7 @@
  "That frees at least {a}. Not everything could be read.": "Это освободит не менее {a}. Не всё удалось прочитать.",
  "That frees no space worth mentioning.": "Это почти не освободит места.",
  "That frees {a} on the drive.": "Это освободит {a} на диске.",
+ "On the drive that takes up only {a}.": "На диске это занимает всего {a}.",
  "Some of these files are also somewhere else on the drive and stay there.": "Некоторые из этих файлов есть и в другом месте на диске и останутся там.",
  "counting what it frees": "подсчёт освобождаемого места",
  "{a} still open in another program": "{a} ещё открыто в другой программе",

@@ -52,11 +52,12 @@ fn there(on: &Handle, id: u64) -> There { unsafe {
 pub fn still(on: &Handle, v: &[(u64, u64)]) -> Vec<(u64, u64)> { v.iter().filter(|f| matches!(there(on, f.0), There::Open | There::Unknown)).copied().collect() }
 
 /// How long the files are, each of them once, under how many names it may be met.
-pub struct Once { asks: bool, met: Mutex<HashSet<u64>> }
+pub struct Once { unit: Option<u64>, met: Mutex<HashSet<u64>> }
 impl Once {
-    pub fn on(h: &Handle) -> Once { Once { asks: unit(h).is_some(), met: Default::default() } }
-    /// What this one adds. A folder can say something old about a file with several names, so the file is asked itself.
-    pub fn size(&self, dir: &Handle, name: &[u16], said: u64) -> u64 { match self.asks.then(|| by_name(dir, name)).flatten() { None => said, Some((n, _, id, z)) => if n > 1 && !self.met.lock().unwrap().insert(id) { 0 } else { z } } }
+    pub fn on(h: &Handle) -> Once { Once { unit: unit(h), met: Default::default() } }
+    /// What this one adds: how long it is, and what it takes up on the drive. A file can claim to be far longer than the whole drive and take up nothing.
+    /// A folder can say something old about a file with several names, so the file is asked itself. Where nobody can tell what it takes up, that is as much as it is long.
+    pub fn size(&self, dir: &Handle, name: &[u16], said: u64) -> (u64, u64) { match self.unit.and_then(|u| Some((u, by_name(dir, name)?))) { None => (said, said), Some((u, (n, took, id, z))) => if n > 1 && !self.met.lock().unwrap().insert(id) { (0, 0) } else { (z, whole(took, u)) } } }
 }
 /// Adds up, from many threads at once, either what would come back or what does.
 pub struct Gauge { on: Handle, /** Files get space in pieces of this size. What is smaller lies in the drive's own list, and frees nothing. */ unit: u64, back: AtomicU64, unread: AtomicU64, /** Files with several names: how many of them were seen, how many there are, and what it takes up. */ many: Mutex<HashMap<u64, (u32, u32, u64)>>, /** Of those, the ones whose length is counted already. */ met: Mutex<HashSet<u64>>, several: AtomicBool, /** Deleted, by number. */ gone: Mutex<Vec<(u64, u64)>>, turns: [Mutex<()>; 64] }

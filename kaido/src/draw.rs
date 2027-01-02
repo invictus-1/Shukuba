@@ -495,6 +495,8 @@ impl App {
                 let one = items.len() == 1; let p = if one { join(from, &items[0].name) } else { from.clone() }; let ready = done.load(Acquire);
                 let (f, d, b, l) = (t.files.load(Relaxed), t.folders.load(Relaxed), t.bytes.load(Relaxed), t.links.load(Relaxed));
                 let mut s = held(f, d + items.iter().filter(|i| i.dir).count() as u64, b); if !ready { s = fill!("Counting: {what}", what = s); }
+                // A file can claim far more than it takes up, even more than the drive holds. Before it goes for good, the line below says what it gives back.
+                let k = t.disk.load(Relaxed); if !*good && k < b && (crate::room::Room { back: k, ..Default::default() }).differs(b) { s = words::sentences(&[&words::ended(&s), &fill!("On the drive that takes up only {a}.", a = list::size(k))]); }
                 if l > 0 { s = words::sentences(&[&words::ended(&s), &count!("{n} links: only the links go, not what they lead to.", l)]); }
                 if *good && !card.is_some_and(|c| c.bare) { s = frees(s, ready.then(|| w.room.get()).flatten()); }
                 (if *good { fill!("Delete {what} for good?", what = names(items)) } else { fill!("Delete {what}?", what = names(items)) }, p, s, if card.is_some_and(|c| c.bare) { tr("A drive like this can't have a bin, so this can't be undone.").to_string() } else if *good { tr("This can't be undone.").to_string() } else { tr("It goes into Kaidō's bin and can be put back. The space is free once you empty the bin.").into() }, if *good { tr("Delete for good") } else { tr("Delete") })

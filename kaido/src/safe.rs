@@ -184,7 +184,7 @@ pub fn list_known(h: &Handle, mut each: impl FnMut(Entry)) -> Res<()> { unsafe {
 
 /// How far something is, for the window to show while it runs.
 #[derive(Default)]
-pub struct Tally { pub files: AtomicU64, pub bytes: AtomicU64, pub folders: AtomicU64, pub links: AtomicU64, pub failed: AtomicU64, pub stop: AtomicBool }
+pub struct Tally { pub files: AtomicU64, pub bytes: AtomicU64, /** What those take up on the drive, if it was only counted. */ pub disk: AtomicU64, pub folders: AtomicU64, pub links: AtomicU64, pub failed: AtomicU64, pub stop: AtomicBool }
 impl Tally {
     pub fn stopped(&self) -> bool { self.stop.load(Relaxed) }
     fn add(&self, a: u32, t: u32, size: u64) { if is_link(a, t) { self.links.fetch_add(1, Relaxed); } else if a & DIR != 0 { self.folders.fetch_add(1, Relaxed); } else { self.files.fetch_add(1, Relaxed); self.bytes.fetch_add(size, Relaxed); } }
@@ -229,7 +229,7 @@ pub(crate) fn through(top: Handle, threads: usize, t: &Tally, delete: bool, g: O
     };
     let look = |d: Arc<Dir>| {
         let (mut jobs, mut files) = (vec![], vec![]);
-        let r = list(&d.h, |e| if e.attr & DIR != 0 && !is_link(e.attr, e.tag) { jobs.push(Job::Look(d.clone(), e.name.to_vec())); } else if delete || weigh.is_some() { files.push((e.name.to_vec(), e.size, e.attr, e.tag)); } else { t.add(e.attr, e.tag, o.filter(|_| !is_link(e.attr, e.tag)).map_or(e.size, |o| o.size(&d.h, e.name, e.size))); });
+        let r = list(&d.h, |e| if e.attr & DIR != 0 && !is_link(e.attr, e.tag) { jobs.push(Job::Look(d.clone(), e.name.to_vec())); } else if delete || weigh.is_some() { files.push((e.name.to_vec(), e.size, e.attr, e.tag)); } else { let (size, disk) = o.filter(|_| !is_link(e.attr, e.tag)).map_or((e.size, 0), |o| o.size(&d.h, e.name, e.size)); t.disk.fetch_add(disk, Relaxed); t.add(e.attr, e.tag, size); });
         if r.is_err() { lost(); d.kept.store(true, Release); }
         d.left.fetch_add(jobs.len() + files.len(), AcqRel);
         let mut slow: Vec<_> = if delete && later.lock().unwrap().len() < WAITING { let (s, f) = files.into_iter().partition(|f| watched(&f.0)); files = f; s } else { vec![] };

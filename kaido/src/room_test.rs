@@ -108,6 +108,24 @@ fn never_a_guess() {
 fn calm(a: &mut App) { let t = Instant::now(); let mut quiet = Instant::now(); while quiet.elapsed() < Duration::from_millis(350) { if a.news() | a.work.busy() | a.waits.is_some() | a.work.freeing.lock().unwrap().is_some() { quiet = Instant::now(); } assert!(t.elapsed() < Duration::from_secs(60), "never calm"); std::thread::sleep(Duration::from_millis(2)); } }
 fn shot(a: &mut App, d: &Path, n: &str) -> String { a.cv.told = Some(vec![]); a.draw(1180, 760); let v = a.cv.told.take().unwrap(); a.cv.png(&d.join(format!("{n}.png"))); v.iter().map(|x| x.1.clone()).collect::<Vec<_>>().join(" | ") }
 
+/// A file can claim more than the whole drive holds and take up nothing. Before it goes into the bin, the question says both.
+#[test]
+fn the_question_says_what_it_takes_up() {
+    let (_g, d) = ground("Claims"); let out = d.parent().unwrap().parent().unwrap().join("shots"); fs::create_dir_all(&out).unwrap(); crate::theme::load(); let sum = pile(&d, "Harbour plans"); let p = d.join("Harbour plans"); fs::create_dir(d.join("Old boats")).unwrap(); fs::write(d.join("Old boats").join("boat.dat"), noise(2_500_000)).unwrap(); let none = Mods::default();
+    let f = fs::OpenOptions::new().write(true).open(p.join("hollow.dat")).unwrap(); f.set_len(8 << 40).unwrap(); drop(f); assert!(takes(&p.join("hollow.dat")) < 200_000);
+    // What is attached to a file isn't asked for here, and the one that also has a name outside takes up its room as well.
+    let real = sum - 102_400 + takes(&p.join("shared.dat")); let h = exactly(s(&d)).unwrap(); let t = Tally::default(); count(child_dir(&h, "Harbour plans").unwrap(), &t, &room::Once::on(&h)); assert_eq!((t.files.load(Relaxed), t.disk.load(Relaxed)), (11, real)); assert!(t.bytes.load(Relaxed) > 8 << 40);
+    let mut a = App::new(Arc::new(|| {}), 1.0); a.go(s(&d)); calm(&mut a); like::set(K::Ask, 0); let ask = |a: &mut App, n: &str| { let i = a.shown.iter().position(|i| a.rows[*i as usize].name == n).unwrap(); a.act(Act::Row(i), none); a.key(Key::Delete, none); calm(a); };
+    ask(&mut a, "Harbour plans"); let s1 = shot(&mut a, &out, "q1 claims"); let w = format!("8.00 TB. On the drive that takes up only {}.", crate::list::size(real)); assert!(s1.replace(" | ", " ").contains(&w) && !s1.contains("Counting"), "{w}: {s1}");
+    if let Some(Question { about: About::Delete { w, .. }, .. }) = &a.question { w.done.store(false, Release); } let s2 = shot(&mut a, &out, "q2 counting"); assert!(s2.contains("Counting: 11 files") && s2.contains("takes up only"), "{s2}"); if let Some(Question { about: About::Delete { w, .. }, .. }) = &a.question { w.done.store(true, Release); }
+    for l in crate::words::Lang::ALL { crate::words::set(l); let w = shot(&mut a, &out, &format!("q3 {}", l.tag())); assert!(l.tag() == "en" || !w.contains("On the drive that"), "{w}"); } crate::words::set(crate::words::Lang::En); a.act(Act::No, none);
+    // Where both are the same, one number is enough.
+    ask(&mut a, "Old boats"); let s4 = shot(&mut a, &out, "q4 plain"); assert!(s4.contains("2.38 MB") && !s4.contains("takes up only"), "{s4}"); a.act(Act::No, none);
+    // It goes into the bin in a moment, however long it claims to be, and comes back whole.
+    ask(&mut a, "Harbour plans"); let t = Instant::now(); a.act(Act::Yes, none); calm(&mut a); println!("in the bin after {:.1?}", t.elapsed()); assert!(!p.exists() && d.join("stays").join("Harbour plans.dat").exists()); let b = a.batches[0].clone(); assert!(matches!(b.state, State::Here)); a.key(Key::Letter('Z'), Mods { ctrl: true, ..none }); calm(&mut a); assert_eq!(fs::metadata(p.join("hollow.dat")).unwrap().len(), 8 << 40);
+    a.leaves(); a.work.end();
+}
+
 /// The question, the list and the history say it, in every language, and the buttons stay where they are while it counts.
 #[test]
 fn the_bin_says_it() {

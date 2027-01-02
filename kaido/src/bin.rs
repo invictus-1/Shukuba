@@ -319,7 +319,7 @@ pub fn freed(id: &str, open: &[(u64, u64)]) { let Some(mut b) = fs::read_to_stri
 /// Counts a deletion and writes it down, for the list. The third sign says that each file was counted once: before 1.1.11 there was none, and those are counted again. Stops when `t.stop` is set.
 pub fn measure(b: &Batch, t: &Tally) -> Option<(u64, u64)> {
     let (_bh, h) = open_batch(b).ok()?; let o = room::Once::on(&h);
-    for (i, it) in b.items.iter().enumerate() { if t.stopped() { return None; } if it.dir { if let Ok(x) = safe::child_dir(&h, &i.to_string()) { count(x, t, &o); } } else if safe::child(&h, &i.to_string()).is_ok() { t.files.fetch_add(1, Relaxed); t.bytes.fetch_add(o.size(&h, &i.to_string().encode_utf16().collect::<Vec<_>>(), it.size), Relaxed); } }
+    for (i, it) in b.items.iter().enumerate() { if t.stopped() { return None; } if it.dir { if let Ok(x) = safe::child_dir(&h, &i.to_string()) { count(x, t, &o); } } else if safe::child(&h, &i.to_string()).is_ok() { t.files.fetch_add(1, Relaxed); t.bytes.fetch_add(o.size(&h, &i.to_string().encode_utf16().collect::<Vec<_>>(), it.size).0, Relaxed); } }
     if t.stopped() { return None; }
     let s = (t.files.load(Relaxed), t.bytes.load(Relaxed));
     let _ = keep(&PathBuf::from(format!(r"{}\{}\count.txt", b.bin, b.id)), &format!("{} {} -\n", s.0, s.1));

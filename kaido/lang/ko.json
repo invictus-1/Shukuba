@@ -1109,6 +1109,7 @@
  "That frees at least {a}. Not everything could be read.": "최소 {a}가 확보됩니다. 일부는 읽을 수 없었습니다.",
  "That frees no space worth mentioning.": "확보되는 공간이 거의 없습니다.",
  "That frees {a} on the drive.": "드라이브에 {a}가 확보됩니다.",
+ "On the drive that takes up only {a}.": "드라이브에서 실제로 차지하는 공간은 {a}뿐입니다.",
  "Some of these files are also somewhere else on the drive and stay there.": "이 파일 중 일부는 드라이브의 다른 곳에도 있으며 그곳에 남습니다.",
  "counting what it frees": "확보될 공간 계산 중",
  "{a} still open in another program": "{a}는 다른 프로그램에서 아직 열려 있음",

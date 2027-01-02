@@ -85,10 +85,20 @@ fn walk(d: &Path, out: &mut Vec<PathBuf>, deep: u8) {
 }
 fn aside(n: &str) -> bool { let n = plain(n); ["uninstall", "deinstall", "readme", "read me", "release notes", "website", "license", "desinstal", "удал", "卸载", "アンインストール", "제거"].iter().any(|k| n.contains(k)) }
 fn from_link(p: &Path, loose: bool) -> Option<App> {
+    if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")) { return Some(App { stamp: stamp(p), loose, ..file(&p.to_string_lossy()) }); }
     let key = p.to_string_lossy().into_owned(); let name = p.file_stem()?.to_string_lossy().into_owned();
     let how = if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) { link(&key)? } else { How::Shell(key.clone()) };
     Some(App { plain: plain(&name), aside: aside(&name), stamp: stamp(p), key, name, how, pic: None, loose })
 }
+/// Whether a file can be pinned though it stands in no Start menu: a program, or a shortcut. Only its name is looked at.
+pub fn runs(p: &str) -> bool { let b = p.as_bytes(); p.len() < 4096 && (b.get(1) == Some(&b':') && b.get(2) == Some(&b'\\') || p.starts_with(r"\\")) && !p.contains(['\t', '\n', '\r']) && Path::new(p).extension().is_some_and(|x| ["exe", "bat", "cmd", "lnk"].iter().any(|k| x.eq_ignore_ascii_case(k))) }
+/// Such a file as a program, without asking the drive. A shortcut is read the next time all programs are looked at.
+pub fn file(p: &str) -> App {
+    let name = Path::new(p).file_stem().map_or(String::new(), |n| n.to_string_lossy().into_owned()); let exe = Path::new(p).extension().is_some_and(|x| x.eq_ignore_ascii_case("exe"));
+    App { key: p.into(), plain: plain(&name), aside: aside(&name), name, how: if exe { How::Direct { exe: p.into(), args: String::new(), dir: String::new(), show: 1, link: p.into() } } else { How::Shell(p.into()) }, stamp: 0, pic: None, loose: true }
+}
+/// Whether this program is that file: by its own place, or because its shortcut starts just that and nothing more.
+pub fn is_file(a: &App, p: &str) -> bool { a.key.eq_ignore_ascii_case(p) || matches!(&a.how, How::Direct { exe, args, .. } if args.is_empty() && exe.eq_ignore_ascii_case(p)) }
 /// Windows' own list of apps: Store apps, and whatever has no shortcut.
 fn windows_list() -> Vec<(String, String)> { unsafe {
     let mut v = vec![];

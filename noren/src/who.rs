@@ -60,7 +60,7 @@ pub fn lasting(id: &str, a: &App) -> App {
 }
 /// What is written for one of them, and the program it is. None if it is gone.
 pub fn app(key: &str, name: &str) -> Option<App> {
-    if key == apps::BIN { return Some(apps::bin()); } let p = Path::new(key); let how = if key.starts_with(LIST) || key.to_lowercase().ends_with(".lnk") && apps::away(key) { How::Shell(key.into()) } else if key.contains('!') && !p.is_file() { How::Store(key.into()) } else if !apps::away(key) && !p.is_file() { return None } else if key.to_lowercase().ends_with(".lnk") { apps::link(key)? } else { How::Direct { exe: key.into(), args: String::new(), dir: String::new(), show: 1, link: key.into() } };
+    if key == apps::BIN { return Some(apps::bin()); } let p = Path::new(key); let how = if key.starts_with(LIST) || key.to_lowercase().ends_with(".lnk") && apps::away(key) || [".bat", ".cmd"].iter().any(|e| key.to_lowercase().ends_with(e)) && (apps::away(key) || p.is_file()) { How::Shell(key.into()) } else if key.contains('!') && !p.is_file() { How::Store(key.into()) } else if !apps::away(key) && !p.is_file() { return None } else if key.to_lowercase().ends_with(".lnk") { apps::link(key)? } else { How::Direct { exe: key.into(), args: String::new(), dir: String::new(), show: 1, link: key.into() } };
     Some(App { key: key.into(), name: name.into(), plain: apps::plain(name), how, stamp: 0, pic: None, aside: false, loose: false })
 }
 pub fn pinned() -> Vec<App> { unsafe {

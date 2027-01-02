@@ -171,6 +171,8 @@ impl Menu {
             Some(Item::Kin(k)) => { let Some(n) = self.kins.get(k).map(|k| k.ways.len()) else { return }; if n == 1 { self.kindred(k, 0); } else { self.small = Some(Small { items: (0..n).map(|w| Item::Way(k, w)).collect(), pick: s.pick.map(|_| 0), ..s }); } return; } Some(Item::Way(k, w)) => { self.kindred(k, w); return; }
             Some(Item::Remove) => { match self.kin.remove.as_ref().zip(self.link.as_ref()).and_then(|(w, l)| Some((w.exe.clone(), crate::kin::words(w, l)?))) { Some((e, a)) => self.jobs.push(Job::Run(e, a)), None => self.jobs.push(Job::Place("ms-settings:appsfeatures".into())) } self.jobs.push(Job::Hide); return; }
             Some(x @ (Item::With | Item::Props | Item::More | Item::Delete)) => { self.jobs.push(Job::Theirs(match x { Item::With => What::With, Item::Props => What::Properties, Item::Delete => What::Delete, _ => What::Menu }, self.about.clone(), self.called.clone(), s.x, s.y)); self.jobs.push(Job::Hide); return; }
+            Some(x @ (Item::Pin | Item::Unpin)) if matches!(s.on, Row::File(_) | Row::Recent(_)) => { let p = self.about.clone(); self.toggled(&p, x == Item::Pin); return; }
+            Some(x @ (Item::BarPin | Item::BarUnpin)) if matches!(s.on, Row::File(_) | Row::Recent(_)) => { let a = self.as_program(&self.about); self.jobs.push(Job::OnBar(x == Item::BarPin, a.key, a.name)); return; }
             Some(x @ (Item::Copy | Item::Cut | Item::Desk)) => { self.jobs.push(Job::Theirs(match x { Item::Copy => What::Copy, Item::Cut => What::Cut, _ => What::Desktop }, self.about.clone(), self.called.clone(), s.x, s.y)); return; }
             Some(Item::Path) => { self.jobs.push(Job::Copy(self.about.clone())); return; }
             Some(Item::Others) => { self.had = s.items.clone(); self.theirs.clear(); self.asked += 1; self.jobs.push(Job::Others(self.asked, self.about.clone())); self.small = Some(Small { items: vec![Item::Waits, Item::More], pick: s.pick.map(|_| 1), ..s }); return; }
@@ -218,7 +220,7 @@ impl Menu {
             Key::Tab => {}
             Key::Enter => match self.sel { Some(i) if self.view == View::Find => self.open_row(i, m.ctrl && m.shift), Some(i) => { let a = self.app_of(i); self.open(a, m.ctrl && m.shift) } None => if self.view == View::Find { self.said = Some((if self.waits { tr("Still looking for files.") } else { tr("Nothing was found that could be opened.") }.into(), false)); } },
             Key::Digit(n) => if self.view == View::Find && n >= 1 { if let Some(i) = self.nth(n - 1) { self.act(Act::Row(i)); } },
-            Key::Letter('P') => if let Some(a) = self.sel.and_then(|i| self.app_of(i)) { let k = self.apps[a].key.clone(); let there = self.pins.iter().any(|p| p.key == k); self.small = Some(Small { x: 0, y: 0, on: Row::App(a), items: vec![if there { Item::Unpin } else { Item::Pin }], pick: None }); self.act(Act::Item(0)); } else if self.sel.is_some() && self.view == View::Find { self.said = Some((tr("Only programs can be pinned.").into(), false)); },
+            Key::Letter('P') => if let Some(a) = self.sel.and_then(|i| self.app_of(i)) { let k = self.apps[a].key.clone(); let there = self.pins.iter().any(|p| p.key == k); self.small = Some(Small { x: 0, y: 0, on: Row::App(a), items: vec![if there { Item::Unpin } else { Item::Pin }], pick: None }); self.act(Act::Item(0)); } else if let Some(p) = self.sel.and_then(|i| match self.found.get(i) { Some(Row::File(f)) if self.view == View::Find && !self.files[*f].dir => Some(self.files[*f].path()), _ => None }).filter(|p| apps::runs(p)) { let on = !self.has_file(&p); self.toggled(&p, on); } else if self.sel.is_some() && self.view == View::Find { self.said = Some((tr("Only programs can be pinned.").into(), false)); },
             Key::Letter(_) => {}
             Key::Menu => if let Some(a) = self.ring.clone() { if matches!(a, Act::Recent(_) | Act::Group(_) | Act::Place(_)) { if let Some(r) = self.spot_of(&a) { self.right(r.x + r.w / 3, r.y + r.h / 2); if let Some(s) = &mut self.small { s.pick = Some(0); } } } } else if let Some(i) = self.sel { let r = self.spots.iter().find(|s| s.1 == Act::Row(i) || s.1 == Act::Pin(i)).map(|s| s.0); if let Some(r) = r { self.right(r.x + r.w / 3, r.y + r.h / 2); if let Some(s) = &mut self.small { s.pick = Some(0); } } },
             _ => self.walk(k),
@@ -276,11 +278,28 @@ impl Menu {
     }
     /// The lines for a program that isn't one of the pinned ones there.
     fn app_lines(&mut self, app: usize) -> Vec<Item> { let mut last = self.of_app(app); let a = &self.apps[app]; let mut v = vec![Item::Open]; if crate::launch::may_admin(&a.how) { v.push(Item::Admin); } v.push(if self.pins.iter().any(|p| p.key == a.key) { Item::Unpin } else { Item::Pin }); v.extend(self.on_bar(app)); if matches!(&a.how, How::Direct { .. }) { v.push(Item::Show); } v.append(&mut last); v }
+    /// Whether a file is pinned here, by itself or as the program of the Start menu that it is.
+    pub fn has_file(&self, path: &str) -> bool { self.pins.iter().any(|p| self.pins_it(p, path)) }
+    fn pins_it(&self, p: &Pin, path: &str) -> bool { p.key.eq_ignore_ascii_case(path) || self.at.get(&p.key).is_some_and(|i| apps::is_file(&self.apps[*i], path)) }
+    /// What a file is pinned as: its entry in the Start menu if it has one, with that one's name, and otherwise the file itself.
+    pub fn as_program(&self, path: &str) -> App { let it = |a: &&App| apps::is_file(a, path); self.apps.iter().filter(|a| !a.loose && !a.aside).find(it).or_else(|| self.apps.iter().find(it)).cloned().unwrap_or_else(|| apps::file(path)) }
+    /// Pins a file, or takes it off.
+    pub fn pin_file(&mut self, path: &str, on: bool) {
+        if self.has_file(path) == on { return; }
+        if on { let a = self.as_program(path); let (key, name) = (a.key.clone(), a.name.clone()); if !self.at.contains_key(&key) { self.at.insert(key.clone(), self.apps.len()); self.apps.push(a); } self.pins.push(Pin { key, name, group: String::new() }); self.regroup(); }
+        else { let gone: Vec<String> = self.pins.iter().filter(|p| self.pins_it(p, path)).map(|p| p.key.clone()).collect(); self.pins.retain(|p| !gone.contains(&p.key)); if self.view == View::Home { self.sel = None; } }
+        self.jobs.push(Job::Pins(self.pins.clone()));
+    }
+    /// The same by a hand in the menu: then it is said.
+    fn toggled(&mut self, path: &str, on: bool) { let n = self.as_program(path).name; self.pin_file(path, on); if on { self.said = Some((fill!("{n} is pinned.", n = n), false)); } }
+    /// The lines for pinning a file, if it is one that runs.
+    fn pins_of(&self, path: &str) -> Vec<Item> { if !apps::runs(path) { return vec![]; } let a = self.as_program(path); let mut v = vec![if self.has_file(path) { Item::Unpin } else { Item::Pin }]; v.extend(self.on_bar_as(&a.key, &a.name)); v }
     /// The line for our taskbar. None where that isn't.
-    fn on_bar(&self, app: usize) -> Option<Item> { let a = &self.apps[app]; let has = if cfg!(test) { self.bar_has } else { crate::bar::has(&a.key, &a.name) }; has.map(|h| if h { Item::BarUnpin } else { Item::BarPin }) }
+    fn on_bar(&self, app: usize) -> Option<Item> { let a = &self.apps[app]; self.on_bar_as(&a.key, &a.name) }
+    fn on_bar_as(&self, key: &str, name: &str) -> Option<Item> { let has = if cfg!(test) { self.bar_has } else { crate::bar::has(key, name) }; has.map(|h| if h { Item::BarUnpin } else { Item::BarPin }) }
     /// The lines for a file or a folder, and what they are about.
     fn of_file(&mut self, name: &str, path: String, dir: bool) -> Vec<Item> {
-        let mut v = vec![Item::Open]; let runs = !dir && program(name); if runs { v.push(Item::Admin); } if !dir && !runs { v.push(Item::With); } v.extend([Item::Show, Item::Path]); if !dir && crate::wall::is_one(name) { v.push(Item::Behind); }
+        let mut v = vec![Item::Open]; let runs = !dir && program(name); if runs { v.push(Item::Admin); } if !dir && !runs { v.push(Item::With); } if !dir { v.extend(self.pins_of(&path)); } v.extend([Item::Show, Item::Path]); if !dir && crate::wall::is_one(name) { v.push(Item::Behind); }
         // A program that is installed is taken off properly. One that isn't may be deleted, or installed under Shimatsu's eyes.
         let app = self.apps.iter().find(|a| matches!(&a.how, How::Direct { exe, .. } if exe.eq_ignore_ascii_case(&path))).map(|a| a.key.clone()); let kind = if runs { self.installed.of(&path, name.rsplit_once('.').map_or(name, |x| x.0)) } else { Kind::Loose };
         self.kins = self.kin.of(name, dir); if kind != Kind::Loose { self.kins.retain(|k| k.name != "Shimatsu"); } v.extend((0..self.kins.len()).map(Item::Kin)); v.extend([Item::Copy, Item::Cut, Item::Desk]);

@@ -334,6 +334,17 @@ unsafe fn put_down(h: HWND, put: bool, x: i32, y: i32) { unsafe {
 } }
 fn mods() -> (Mods, bool) { let d = |k: u16| unsafe { GetKeyState(k as i32) < 0 }; (Mods { ctrl: d(VK_CONTROL), shift: d(VK_SHIFT) }, d(VK_MENU)) }
 
+/// Another program of ours (Kaidō) asks whether a file is pinned, or wants it pinned: a WM_COPYDATA with its whole path in UTF-16. These numbers never change.
+const ASKS: usize = 0x4e80; const PIN: usize = 0x4e81; const UNPIN: usize = 0x4e82; const BAR_PIN: usize = 0x4e83; const BAR_UNPIN: usize = 0x4e84;
+/// The answer, as it is afterwards. 0: Noren can't just now, or that file can't be pinned. Otherwise 1, and 2 if it is pinned in the menu, 4 if our taskbar is there, 8 if it is pinned to that.
+unsafe fn from_outside(h: HWND, l: LPARAM) -> LRESULT { unsafe {
+    if l == 0 { return 0; } let c = &*(l as *const COPYDATASTRUCT); if !(ASKS..=BAR_UNPIN).contains(&c.dwData) || c.lpData.is_null() || c.cbData > 8192 || c.cbData % 2 != 0 { return 0; }
+    let v: Vec<u16> = (0..c.cbData as usize / 2).map(|i| (c.lpData as *const u16).add(i).read_unaligned()).collect(); let Ok(p) = String::from_utf16(&v) else { return 0 }; let p = p.trim_end_matches('\0');
+    if !apps::runs(p) || matches!(c.dwData, PIN | BAR_PIN) && !apps::away(p) && !std::path::Path::new(p).is_file() { return 0; }
+    let Some(a) = with(|m| { if matches!(c.dwData, PIN | UNPIN) { m.pin_file(p, c.dwData == PIN); } m.as_program(p) }) else { return 0 };
+    if matches!(c.dwData, PIN | UNPIN) { after(h, "news", 0); if !SHOWN.load(SeqCst) { ready(h); } } else if c.dwData != ASKS { bar::pinned(&a.key, &a.name, c.dwData == BAR_PIN); }
+    1 + if with(|m| m.has_file(p)).unwrap_or(false) { 2 } else { 0 } + match bar::has(&a.key, &a.name) { None => 0, Some(false) => 4, Some(true) => 12 }
+} }
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT { unsafe {
     let (x, y) = ((l & 0xffff) as i16 as i32, (l >> 16 & 0xffff) as i16 as i32); let t = now();
     match m {
@@ -342,6 +353,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         button::CLICK => { if SHOWN.load(SeqCst) { hide(h); } else { SCREEN.store(w as isize, SeqCst); THERE.store(l != 0, SeqCst); open(h, t); } return 0; }
         button::SIDE => { MIDDLE.store(w != 0, SeqCst); if !SHOWN.load(SeqCst) { ready(h); } return 0; }
         LEAVE => { shut(h); PostQuitMessage(0); return 0; }
+        WM_COPYDATA => return from_outside(h, l),
         OPEN => { if !SHOWN.load(SeqCst) { open(h, t); } if w == 1 && SHOWN.load(SeqCst) { with(|m| m.go(menu::View::Set)); after(h, "news", 0); } return 0; }
         NEWS => {
             let v = std::mem::take(&mut *POST.lock().unwrap_or_else(|e| e.into_inner()));
@@ -415,7 +427,8 @@ fn keeper(rx: mpsc::Receiver<Work>, px: i32) { unsafe {
                 let got = got.into_inner().unwrap(); let new = !got.is_empty(); for (i, p) in got { v[i].pic = Some(std::sync::Arc::new(p)); } apps = v; if new || !same { apps::keep(&home, &apps); } log("icons", &[now(), new as i64]); todo = Some(Work::Bin);
             }
             Work::Bin => if let Some(a) = apps.iter_mut().find(|a| a.key == apps::BIN) { let s = 1 + apps::bin_full() as u64; if s != a.stamp { if let Some(p) = apps::icon(a, px) { tell(News::Icon(a.key.clone(), Pic { w: p.w, h: p.h, px: p.px.clone() })); a.pic = Some(std::sync::Arc::new(p)); a.stamp = s; log("bin", &[s as i64]); apps::keep(&home, &apps); } } },
-            Work::Pins(v) => pins = v,
+            // One that was pinned from a file is no program of the list yet.
+            Work::Pins(v) => { if v.iter().any(|p| pins.iter().all(|o| o.key != p.key) && apps.iter().all(|a| a.key != p.key)) { todo = Some(Work::Look); } pins = v; }
             Work::Recent => lately(),
             Work::Behind(None) => { if wall::keep(&home, None) { tell(News::Behind(None)); } else { tell(News::Say(key("The picture couldn't be taken away."))); } }
             Work::Behind(Some(f)) => match wall::make(&f) { Some(p) => { if !wall::keep(&home, Some(&p)) { tell(News::Say(key("The picture couldn't be kept."))); } tell(News::Behind(Some(p))); } None => tell(News::Say(key("Windows can't read that picture."))) },
